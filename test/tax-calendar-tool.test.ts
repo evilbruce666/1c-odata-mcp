@@ -330,7 +330,7 @@ describe("режим решает, какие сроки из справочни
     expect(npd.regime).not.toHaveProperty("ausn");
     expect(npd.notes.join(" ")).not.toContain("взносы ИП за себя");
     const osno = await calendar({ [SET.settings]: [setting({ СистемаНалогообложения: "Общая" })] });
-    expect(osno.notes.join(" ")).toContain("есть только взносы ИП за себя");
+    expect(osno.notes.join(" ")).toContain("своих сроков налогов для этого режима в справочнике нет");
   });
 
   it("режим не определён — об этом сказано и предложен параметр", async () => {
@@ -967,7 +967,7 @@ describe("отчёты за сотрудников", () => {
       {},
       { type: "ЮридическоеЛицо" },
     );
-    expect(osno.notes.join(" ")).toContain("есть только отчёты за сотрудников");
+    expect(osno.notes.join(" ")).toContain("своих сроков налогов для этого режима в справочнике нет");
   });
 
   it("АУСН — отчётов за сотрудников нет, и об этом сказано со статьями", async () => {
@@ -977,7 +977,7 @@ describe("отчёты за сотрудников", () => {
       [SET.settings]: [setting({ ПрименяетсяАУСН: true })],
     });
     expect(employerItems(c)).toEqual([]);
-    expect(c.notes.join(" ")).toContain("На АУСН отчётов за сотрудников нет");
+    expect(c.notes.join(" ")).toContain("за периоды на АУСН не показаны");
   });
 
   it("признаков нет и всё прочитано — ни сроков, ни предупреждений", async () => {
@@ -1043,4 +1043,148 @@ describe("отчёты за сотрудников", () => {
     expect(failed.missing.join(" ")).toContain("Не проверено, есть ли выплаты сотрудникам");
     expect(failed.warnings.join(" ")).toContain("Не прочитаны журнал отчётов");
   });
+});
+
+describe("тексты об отчётах за сотрудников не спорят со строками", () => {
+  const NDFL = ref(20);
+  const IPNDFL = ref(22);
+  const UNKNOWN = ref(21);
+  const chart = [
+    ...ACCOUNTS,
+    { Ref_Key: NDFL, Code: "68.01", Description: "НДФЛ" },
+    { Ref_Key: IPNDFL, Code: "68.21", Description: "НДФЛ ИП" },
+  ];
+  const EMP = /6-НДФЛ|страховым взносам|Персонифицированные|ЕФС-1/;
+  const ndfl = accrual(NDFL, "2026-12-31", "2027-01-28", 1300);
+  const AUSN = { Period: "2027-01-01T00:00:00", ПрименяетсяАУСН: true };
+  const ORGANIZATION = { type: "ЮридическоеЛицо" };
+
+  it("переход на АУСН с 1 января: отчёты за 2026 год показаны, и ни одна заметка их не отрицает", async () => {
+    // Записи настроек — новыми первыми, как их отдаёт 1С по orderby: фейк не сортирует.
+    const c = await calendar(
+      { [SET.chart]: chart, [SET.accruals]: [ndfl], [SET.settings]: [setting(AUSN), setting()] },
+      { from: "2027-01-01", to: "2027-02-28" },
+      ORGANIZATION,
+    );
+    expect(find(c, /6-НДФЛ за 2026 год/)).toHaveLength(1);
+    expect(find(c, /за январь 2027/)).toEqual([]);
+    const notes = c.notes.join(" ");
+    expect(notes).toContain("за периоды на АУСН не показаны");
+    expect(notes).not.toContain("есть только");
+    expect(notes).not.toContain("На АУСН отчётов за сотрудников нет");
+  });
+
+  it("скрытый на АУСН отчёт сразу за краем окна — заметки о нём нет, а за краем внутри — есть", async () => {
+    // В окне только отчёты за 2026 год (тогда была УСН); январские персонифицированные (АУСН) — со сроком 25.02.
+    const rows = { [SET.chart]: chart, [SET.accruals]: [ndfl], [SET.settings]: [setting(AUSN), setting()] };
+    const before = await calendar(rows, { from: "2027-01-01", to: "2027-02-24" }, ORGANIZATION);
+    expect(before.items.filter((i) => EMP.test(i.title)).length).toBeGreaterThan(0);
+    expect(before.notes.join(" ")).not.toContain("за периоды на АУСН");
+    const after = await calendar(rows, { from: "2027-01-01", to: "2027-02-25" }, ORGANIZATION);
+    expect(after.notes.join(" ")).toContain("за периоды на АУСН");
+  });
+
+  it("узкое окно: заметка о режиме не обещает отчётов, которых в окне нет", async () => {
+    const c = await calendar(
+      {
+        [SET.chart]: chart,
+        [SET.accruals]: [ndfl],
+        [SET.settings]: [setting({ СистемаНалогообложения: "Общая" })],
+      },
+      { from: "2027-01-01", to: "2027-01-20" },
+      ORGANIZATION,
+    );
+    expect(c.items.filter((i) => EMP.test(i.title))).toEqual([]);
+    expect(c.notes.join(" ")).not.toContain("отчёты за сотрудников");
+    expect(c.notes.join(" ")).not.toContain("взносы ИП");
+  });
+
+  it("журнал не читается, а зарплата подтверждает выплаты — «не проверено» не говорится", async () => {
+    const c = await calendar(
+      {
+        [SET.journal]: new Error("сбой 1С"),
+        [SET.payroll]: [{ Ref_Key: ref(30), Date: "2026-11-30T00:00:00" }],
+      },
+      {},
+      ORGANIZATION,
+    );
+    expect(c.items.filter((i) => EMP.test(i.title)).length).toBeGreaterThan(0);
+    expect(c.missing.join(" ")).not.toContain("есть ли выплаты");
+  });
+
+  it("на АУСН сбой журнала не даёт «не проверено, есть ли выплаты»", async () => {
+    const c = await calendar({
+      [SET.journal]: new Error("сбой 1С"),
+      [SET.settings]: [setting({ ПрименяетсяАУСН: true })],
+    });
+    expect(c.missing.join(" ")).not.toContain("есть ли выплаты");
+  });
+
+  it("НДФЛ самого ИП (68.21) — не признак выплат", async () => {
+    const c = await calendar({
+      [SET.chart]: chart,
+      [SET.accruals]: [accrual(IPNDFL, "2026-12-31", "2027-01-28", 700)],
+    });
+    expect(c.items.filter((i) => EMP.test(i.title))).toEqual([]);
+  });
+
+  it("план счетов не прочитан совсем — не «части начислений»", async () => {
+    const c = await calendar({ [SET.chart]: new Error("сбой 1С"), [SET.accruals]: [ndfl] });
+    const [warning] = c.warnings.filter((w) => /сотрудник/.test(w));
+    expect(warning).toContain("счета начислений");
+    expect(warning).not.toContain("части начислений");
+  });
+
+  // Матрица: режим в периоде и сегодня, источник признака, окно. Ни один текст не спорит со строками.
+  const regimes: Array<[string, Array<Record<string, unknown>>]> = [
+    ["УСН", [setting()]],
+    ["Общая", [setting({ СистемаНалогообложения: "Общая" })]],
+    ["АУСН давно", [setting({ ПрименяетсяАУСН: true })]],
+    ["АУСН с 1 января", [setting(AUSN), setting()]],
+    ["с АУСН на УСН", [setting({ Period: "2027-01-01T00:00:00" }), setting({ ПрименяетсяАУСН: true })]],
+    ["нет настроек", []],
+  ];
+  const signals: Array<[string, Rows]> = [
+    ["начисление НДФЛ", { [SET.accruals]: [ndfl] }],
+    ["зарплата", { [SET.payroll]: [{ Ref_Key: ref(30), Date: "2026-11-30T00:00:00" }] }],
+    [
+      "сбой журнала + зарплата",
+      {
+        [SET.journal]: new Error("сбой 1С"),
+        [SET.payroll]: [{ Ref_Key: ref(30), Date: "2026-11-30T00:00:00" }],
+      },
+    ],
+    ["сбой журнала", { [SET.journal]: new Error("сбой 1С") }],
+    ["непрочитанный счёт", { [SET.accruals]: [accrual(UNKNOWN, "2026-12-31", "2027-01-28", 5)] }],
+    ["признаков нет", {}],
+  ];
+  const windows: Array<[string, string]> = [
+    ["2027-01-01", "2027-04-30"],
+    ["2027-01-01", "2027-01-20"],
+    ["2027-09-01", "2027-11-30"],
+  ];
+  it("матрица: режим × признак × окно", async () => {
+    for (const [regimeName, rows] of regimes)
+      for (const [signalName, signal] of signals)
+        for (const [from, to] of windows) {
+          const label = `${regimeName} / ${signalName} / ${from}..${to}`;
+          const c = await calendar(
+            { [SET.chart]: chart, [SET.settings]: rows, ...signal },
+            { from, to },
+            ORGANIZATION,
+          );
+          const shown = c.items.filter((i) => EMP.test(i.title));
+          const notes = c.notes.join(" ");
+          expect(notes, label).not.toContain("есть только");
+          expect(notes, label).not.toContain("На АУСН отчётов за сотрудников нет");
+          // Скрытые по неизвестности названы только те, которых нет в строках.
+          for (const w of c.warnings.filter((w) => /выплаты сотрудникам/.test(w)))
+            for (const i of shown) expect(w, label).not.toContain(`«${i.title}»`);
+          // «Не проверено» — только когда отчётов нет, и рядом названы скрытые сроки.
+          if (c.missing.some((m) => m.includes("есть ли выплаты"))) {
+            expect(shown, label).toEqual([]);
+            expect(c.warnings.join(" "), label).toContain("Если они есть, остаются сроки");
+          }
+        }
+  }, 60_000);
 });
