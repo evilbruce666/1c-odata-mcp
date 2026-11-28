@@ -1,10 +1,17 @@
 import type { Connection } from "../context.js";
-import { CATALOGS, REGISTERS, TAX_NOTICES, TAX_REPORTS, resolveEntity } from "../config/mapping.js";
+import {
+  CATALOGS,
+  PAYROLL_DOCUMENTS,
+  REGISTERS,
+  TAX_NOTICES,
+  TAX_REPORTS,
+  resolveEntity,
+} from "../config/mapping.js";
 import { accountingChart } from "../config/accounting.js";
 import { readByRefs, num } from "./accounting.js";
 import { fetchAll } from "./pagination.js";
 import { describeObject, requireEntity } from "./publication.js";
-import { and, cmp, odataGuid } from "./query.js";
+import { and, cmp, odataGuid, odataString } from "./query.js";
 import { taxRules, type TaxRule } from "./tax-calendar-rules.js";
 import {
   taxRegimeReader,
@@ -243,6 +250,77 @@ function usnUnknown({ regime }: TaxRegimeResult): boolean {
   return regime.source === "inferred" && !regime.regimes.some((k) => k.startsWith("usn"));
 }
 
+/** Счета НДФЛ и взносов за сотрудников; 69.06 — взносы ИП за себя. */
+const payrollAccount = (code: string) =>
+  code === "68.01" || (code.startsWith("69.") && !code.startsWith("69.06"));
+/** Признаки выплат ищутся с запасом до окна: за год отчёты сдают в январе и феврале. */
+const EMPLOYER_LOOKBACK_DAYS = 400;
+
+type Employer = { state: "yes" | "no" } | { state: "unknown"; why: string };
+
+/**
+ * Есть ли выплаты физлицам — кому показывать отчёты за сотрудников. Главный признак — начисления НДФЛ и взносов за
+ * сотрудников в регистре ЕНС, который календарь читает всегда. Журнал отчётов и начисления зарплаты только
+ * добавляют признак: их нет в «Составе» — не повод для предупреждения, а ошибка чтения — повод.
+ */
+async function readEmployer(
+  s: Sources,
+  accrualAccounts: Array<string | undefined>,
+  unidentified: boolean,
+  reportSources: string[],
+  since: string,
+): Promise<Employer> {
+  if (accrualAccounts.some((code) => !!code && payrollAccount(code))) return { state: "yes" };
+  const available = await s.conn.available();
+  const unread: string[] = [];
+  const any = async (candidates: readonly string[], label: string, filter: string) => {
+    const set = resolveEntity(candidates, available);
+    if (!set) return false;
+    try {
+      const { rows } = await fetchAll(
+        s.conn.client,
+        set,
+        {
+          filter: and(cmp("Организация_Key", "eq", odataGuid(s.orgRef)), "DeletionMark eq false", filter),
+          select: ["Ref_Key"],
+        },
+        1,
+        1,
+      );
+      return rows.length > 0;
+    } catch (e) {
+      unread.push(label);
+      s.missing.push(
+        `Не проверено, есть ли выплаты сотрудникам: ${describeObject(set)} прочитать не удалось (${reason(e)}).`,
+      );
+      return false;
+    }
+  };
+  const sources = reportSources.map((src) => cmp("ИсточникОтчета", "eq", odataString(src))).join(" or ");
+  if (
+    await any(
+      TAX_REPORTS,
+      "журнал отчётов",
+      and(cmp("ДатаОкончания", "ge", startOfDay(since)), `(${sources})`),
+    )
+  )
+    return { state: "yes" };
+  if (await any(PAYROLL_DOCUMENTS, "начисления зарплаты", cmp("Date", "ge", startOfDay(since))))
+    return { state: "yes" };
+  if (unidentified) unread.unshift("счета части начислений");
+  return unread.length
+    ? {
+        state: "unknown",
+        why: `Не прочитаны ${unread.join(", ")} — есть ли выплаты сотрудникам, по 1С не понять`,
+      }
+    : { state: "no" };
+}
+
+/** АУСН: 6-НДФЛ, РСВ, персонифицированные сведения и ЕФС-1 о травматизме не сдаются. */
+const AUSN_NO_EMPLOYER_REPORTS =
+  "На АУСН отчётов за сотрудников нет: п. 11 ст. 17, ч. 2 ст. 18 Закона № 17-ФЗ, п. 1 ст. 24 Закона № 125-ФЗ.";
+const isAusn = ({ regime }: TaxRegimeResult) => !!regime?.ausn || regime?.system === "АУСН";
+
 const ruleItem = (rule: TaxRule, status: CalendarItem["status"]): CalendarItem => ({
   kind: rule.kind,
   title: rule.title,
@@ -304,6 +382,18 @@ export async function buildTaxCalendar(conn: Connection, input: CalendarInput): 
   /** Периоды, за которые есть начисление неизвестно по какому счёту: «не начислено» о них сказать нельзя. */
   const unclear = new Set(unidentified.map((a) => a.periodEnd));
 
+  // ─── Работодатель ─────────────────────────────────────────────────────────
+  const employerRules = reference.rules.filter((r) => r.employer && r.taxpayers.includes(taxpayer));
+  const employer: Employer = employerRules.length
+    ? await readEmployer(
+        s,
+        [...net.due, ...net.excess].map((a) => accounts.get(a.accountKey)?.code),
+        unidentified.length > 0,
+        [...new Set(employerRules.map((r) => r.match?.reportSource).filter((x): x is string => !!x))],
+        shift(from, -EMPLOYER_LOOKBACK_DAYS),
+      )
+    : { state: "no" };
+
   // ─── Режим ────────────────────────────────────────────────────────────────
   // Справочные сроки — кандидаты в окне и рядом: срок начисления в 1С может чуть отличаться.
   const candidates = reference.rules.filter(
@@ -347,11 +437,21 @@ export async function buildTaxCalendar(conn: Connection, input: CalendarInput): 
   const applicable: TaxRule[] = [];
   /** Сроки УСН, про которые не известно, относятся ли они к организации: не показываются, но называются. */
   const undecided: Array<{ rule: TaxRule; why: string }> = [];
+  /** Отчёты за сотрудников, когда не понять, есть ли выплаты: не показываются, но называются. */
+  const unknownEmployer: TaxRule[] = [];
+  let ausnSkipped = false;
   for (const rule of candidates) {
     // Режим — тот, что был в периоде обязанности: декларацию за год сдаёт тот, кто был на УСН в этом году.
     const at = await regimeAt(rule.period.to < today ? rule.period.to : today).catch((): TaxRegimeResult => ({
       notes: [],
     }));
+    // Отчёты за сотрудников от режима не зависят, кроме АУСН.
+    if (rule.employer) {
+      if (isAusn(at)) ausnSkipped = ausnSkipped || employer.state === "yes";
+      else if (employer.state === "yes") applicable.push(rule);
+      else if (employer.state === "unknown") unknownEmployer.push(rule);
+      continue;
+    }
     // Взносы за себя ИП платит при любом режиме, кроме НПД и АУСН.
     // Без объекта показывается только то, что одинаково для обоих объектов УСН.
     const applies = rule.obligation.startsWith("ip_")
@@ -375,15 +475,22 @@ export async function buildTaxCalendar(conn: Connection, input: CalendarInput): 
       "На сегодня в настройках 1С — УСН без объекта налогообложения. Сроки УСН показаны: они одинаковы для обоих " +
         "объектов.",
     );
-  else if (!regime.regimes.length)
+  else if (!regime.regimes.length) {
+    // Что из справочника всё-таки показано — по самим правилам, а не по режиму.
+    const extras = [
+      applicable.some((r) => r.obligation.startsWith("ip_")) && "взносы ИП за себя",
+      applicable.some((r) => r.employer) && "отчёты за сотрудников",
+    ].filter((x): x is string => !!x);
     notes.push(
       regime.system
         ? `Режим на сегодня по настройкам 1С — ${regime.ausn ? `АУСН («${regime.system}» с признаком «Применяется АУСН»)` : `«${regime.system}»`}: ` +
-            `сроков для него в справочнике нет${now.noContributions ? "" : ", кроме взносов ИП за себя"}. ` +
+            `сроков налогов по нему в справочнике нет${extras.length ? `, есть только ${extras.join(" и ")}` : ""}. ` +
             "Показано начисленное в 1С."
         : "Режим не определён — сроки УСН из справочника не показаны. Назовите режим параметром regime " +
             "(usn_income, usn_income_expense, psn, osno).",
     );
+  }
+  if (ausnSkipped) notes.push(AUSN_NO_EMPLOYER_REPORTS);
 
   // ─── Платежи ──────────────────────────────────────────────────────────────
   const items: CalendarItem[] = [];
@@ -448,6 +555,15 @@ export async function buildTaxCalendar(conn: Connection, input: CalendarInput): 
             .join("; ") +
           ". Если режим известен, назовите его параметром regime.",
       );
+  const employerUnshown = unknownEmployer
+    .filter((r) => inWindow(r.due))
+    .sort((a, b) => a.due.localeCompare(b.due) || a.title.localeCompare(b.title, "ru"));
+  if (employerUnshown.length && employer.state === "unknown")
+    warnings.push(
+      `${employer.why}. Если они есть, остаются сроки: ` +
+        employerUnshown.map((r) => `«${r.title}» — ${r.due}`).join("; ") +
+        ".",
+    );
 
   // ─── Отчёты ───────────────────────────────────────────────────────────────
   const reports = applicable.filter((r) => r.kind === "report" && inWindow(r.due));

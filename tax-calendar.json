@@ -1,14 +1,14 @@
 {
-  "description": "Сроки отчётов, уведомлений и платежей, которых в 1С может ещё не быть. Только сроки, статьи НК РФ и пороги НДС на УСН, без сумм налогов: суммы считает 1С. Срок уже начисленного налога берите из 1С. nominal — дата по статье, due — с переносом по п. 7 ст. 6.1 НК РФ.",
+  "description": "Сроки отчётов, уведомлений и платежей, которых в 1С может ещё не быть. Только сроки, статьи НК РФ и пороги НДС на УСН, без сумм налогов: суммы считает 1С. Срок уже начисленного налога берите из 1С. nominal — дата по статье, due — с переносом по п. 7 ст. 6.1 НК РФ (ЕФС-1 — по ст. 193 ГК РФ, тот же перенос на ближайший рабочий день).",
   "checkedAt": "2026-11-28",
   "dueYears": [
     2026,
     2027
   ],
-  "covers": "Российские организации на УСН (декларация, авансы, уведомления, налог за год) и ИП на УСН (то же и взносы за себя), ИП на патенте и ОСНО — только взносы за себя.",
+  "covers": "Российские организации на УСН (декларация, авансы, уведомления, налог за год) и ИП на УСН (то же и взносы за себя), ИП на патенте и ОСНО — только взносы за себя. Работодатели (организации и ИП), кроме АУСН: 6-НДФЛ, расчёт по страховым взносам, персонифицированные сведения и ЕФС-1 о взносах на травматизм — если в 1С есть признаки выплат сотрудникам.",
   "notCovered": [
     "Сроки патента: они зависят от дат патента — берутся из начислений 1С (п. 2 ст. 346.51 НК РФ). У уведомления об уменьшении налога по патенту срока в статье нет.",
-    "Отчётность и налоги за сотрудников (6-НДФЛ, РСВ, ЕФС-1, персонифицированные сведения).",
+    "Сроки уплаты НДФЛ и взносов за сотрудников — только из начислений 1С. ЕФС-1 о стаже (подраздел 1.2) и о кадровых мероприятиях, нулевой расчёт по страховым взносам у организации без выплат: отчёты за сотрудников показываются, только если в 1С есть признаки выплат.",
     "ОСНО, НДС (кроме сравнения дохода на УСН с порогом), налог на прибыль, имущественные налоги, ЕСХН, АУСН, налог на профессиональный доход.",
     "Бухгалтерская отчётность организаций и статистика.",
     "Прекращение деятельности, потеря права на спецрежим, отсрочки по регионам и отраслям (постановления Правительства)."
@@ -71,7 +71,13 @@
     "ст. 346.51": "https://www.consultant.ru/document/cons_doc_LAW_28165/d64434f3895da64e749c616b0f8368962a7ad139/",
     "ст. 432": "https://www.consultant.ru/document/cons_doc_LAW_28165/61cf20d6fef78624729113dab2aad81847aa701a/",
     "производственный календарь 2026": "https://www.consultant.ru/law/ref/calendar/proizvodstvennye/2026/",
-    "производственный календарь 2027": "https://www.consultant.ru/law/ref/calendar/proizvodstvennye/2027/"
+    "производственный календарь 2027": "https://www.consultant.ru/law/ref/calendar/proizvodstvennye/2027/",
+    "ст. 230": "https://www.consultant.ru/document/cons_doc_LAW_28165/7262accf6a3d67f9ced3a3dceb38c7bda15d539d/",
+    "ст. 431": "https://www.consultant.ru/document/cons_doc_LAW_28165/0ed5a3663457a89de56229ffbe2cba0b25f42111/",
+    "ст. 24 Закона № 125-ФЗ": "https://www.consultant.ru/document/cons_doc_LAW_19559/7dc5fe67b021a5a0a406ae780613f225a9f6d7a7/",
+    "ст. 22.1 Закона № 125-ФЗ (отчётные периоды)": "https://www.consultant.ru/document/cons_doc_LAW_19559/9a52104d802999a771fb6b4c294774af9766b6af/",
+    "письмо ФНС от 28.03.2023 № БС-4-11/3700@ (персонифицированные сведения за 3-й месяц квартала)": "https://www.nalog.gov.ru/rn41/about_fts/about_nalog/13318743/",
+    "ст. 17 и ст. 18 Закона № 17-ФЗ (АУСН: отчётов за сотрудников нет)": "https://www.consultant.ru/document/cons_doc_LAW_410240/2b0b692126884b7f6d0b5fe89f8faca373865695/"
   },
   "rules": [
     {
@@ -685,6 +691,1126 @@
         "periodEnd": "2027-12-31"
       },
       "condition": "Уведомление по фиксированным взносам не подаётся. АУСН и самозанятые ИП их не платят."
+    },
+    {
+      "id": "efs1_injury-all-2025-12-31",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за 2025 год",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2025-01-01",
+        "to": "2025-12-31"
+      },
+      "nominal": "2026-01-25",
+      "due": "2026-01-26",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "rsv-all-2025-12-31",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за 2025 год",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2025-01-01",
+        "to": "2025-12-31"
+      },
+      "nominal": "2026-01-25",
+      "due": "2026-01-26",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "ndfl6-all-2025-12-31",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за 2025 год",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2025-01-01",
+        "to": "2025-12-31"
+      },
+      "nominal": "2026-02-25",
+      "due": "2026-02-25",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-01-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за январь 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-01-31"
+      },
+      "nominal": "2026-02-25",
+      "due": "2026-02-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-02-28",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за февраль 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-02-01",
+        "to": "2026-02-28"
+      },
+      "nominal": "2026-03-25",
+      "due": "2026-03-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2026-03-31",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за 1 квартал 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-03-31"
+      },
+      "nominal": "2026-04-25",
+      "due": "2026-04-27",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "ndfl6-all-2026-03-31",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за 1 квартал 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-03-31"
+      },
+      "nominal": "2026-04-25",
+      "due": "2026-04-27",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "rsv-all-2026-03-31",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за 1 квартал 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-03-31"
+      },
+      "nominal": "2026-04-25",
+      "due": "2026-04-27",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-04-30",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за апрель 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-04-01",
+        "to": "2026-04-30"
+      },
+      "nominal": "2026-05-25",
+      "due": "2026-05-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-05-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за май 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-05-01",
+        "to": "2026-05-31"
+      },
+      "nominal": "2026-06-25",
+      "due": "2026-06-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2026-06-30",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за полугодие 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-06-30"
+      },
+      "nominal": "2026-07-25",
+      "due": "2026-07-27",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "ndfl6-all-2026-06-30",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за полугодие 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-06-30"
+      },
+      "nominal": "2026-07-25",
+      "due": "2026-07-27",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "rsv-all-2026-06-30",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за полугодие 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-06-30"
+      },
+      "nominal": "2026-07-25",
+      "due": "2026-07-27",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-07-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за июль 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-07-01",
+        "to": "2026-07-31"
+      },
+      "nominal": "2026-08-25",
+      "due": "2026-08-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-08-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за август 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-08-01",
+        "to": "2026-08-31"
+      },
+      "nominal": "2026-09-25",
+      "due": "2026-09-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2026-09-30",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за 9 месяцев 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-09-30"
+      },
+      "nominal": "2026-10-25",
+      "due": "2026-10-26",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "ndfl6-all-2026-09-30",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за 9 месяцев 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-09-30"
+      },
+      "nominal": "2026-10-25",
+      "due": "2026-10-26",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "rsv-all-2026-09-30",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за 9 месяцев 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-09-30"
+      },
+      "nominal": "2026-10-25",
+      "due": "2026-10-26",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-10-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за октябрь 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-10-01",
+        "to": "2026-10-31"
+      },
+      "nominal": "2026-11-25",
+      "due": "2026-11-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2026-11-30",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за ноябрь 2026",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-11-01",
+        "to": "2026-11-30"
+      },
+      "nominal": "2026-12-25",
+      "due": "2026-12-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2026-12-31",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за 2026 год",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-12-31"
+      },
+      "nominal": "2027-01-25",
+      "due": "2027-01-25",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "rsv-all-2026-12-31",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за 2026 год",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-12-31"
+      },
+      "nominal": "2027-01-25",
+      "due": "2027-01-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "ndfl6-all-2026-12-31",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за 2026 год",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2026-01-01",
+        "to": "2026-12-31"
+      },
+      "nominal": "2027-02-25",
+      "due": "2027-02-25",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-01-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за январь 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-01-31"
+      },
+      "nominal": "2027-02-25",
+      "due": "2027-02-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-02-28",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за февраль 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-02-01",
+        "to": "2027-02-28"
+      },
+      "nominal": "2027-03-25",
+      "due": "2027-03-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2027-03-31",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за 1 квартал 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-03-31"
+      },
+      "nominal": "2027-04-25",
+      "due": "2027-04-26",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "ndfl6-all-2027-03-31",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за 1 квартал 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-03-31"
+      },
+      "nominal": "2027-04-25",
+      "due": "2027-04-26",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "rsv-all-2027-03-31",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за 1 квартал 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-03-31"
+      },
+      "nominal": "2027-04-25",
+      "due": "2027-04-26",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-04-30",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за апрель 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-04-01",
+        "to": "2027-04-30"
+      },
+      "nominal": "2027-05-25",
+      "due": "2027-05-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-05-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за май 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-05-01",
+        "to": "2027-05-31"
+      },
+      "nominal": "2027-06-25",
+      "due": "2027-06-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2027-06-30",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за полугодие 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-06-30"
+      },
+      "nominal": "2027-07-25",
+      "due": "2027-07-26",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "ndfl6-all-2027-06-30",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за полугодие 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-06-30"
+      },
+      "nominal": "2027-07-25",
+      "due": "2027-07-26",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "rsv-all-2027-06-30",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за полугодие 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-06-30"
+      },
+      "nominal": "2027-07-25",
+      "due": "2027-07-26",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-07-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за июль 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-07-01",
+        "to": "2027-07-31"
+      },
+      "nominal": "2027-08-25",
+      "due": "2027-08-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-08-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за август 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-08-01",
+        "to": "2027-08-31"
+      },
+      "nominal": "2027-09-25",
+      "due": "2027-09-27",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "efs1_injury-all-2027-09-30",
+      "obligation": "efs1_injury",
+      "kind": "report",
+      "title": "ЕФС-1, взносы на травматизм (подраздел 2.1) за 9 месяцев 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-09-30"
+      },
+      "nominal": "2027-10-25",
+      "due": "2027-10-25",
+      "basis": "п. 1 ст. 24 Закона № 125-ФЗ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетЕФС1ОСС"
+      }
+    },
+    {
+      "id": "ndfl6-all-2027-09-30",
+      "obligation": "ndfl6",
+      "kind": "report",
+      "title": "6-НДФЛ за 9 месяцев 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-09-30"
+      },
+      "nominal": "2027-10-25",
+      "due": "2027-10-25",
+      "basis": "п. 2 ст. 230 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчет6_НДФЛ"
+      }
+    },
+    {
+      "id": "rsv-all-2027-09-30",
+      "obligation": "rsv",
+      "kind": "report",
+      "title": "Расчёт по страховым взносам за 9 месяцев 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-01-01",
+        "to": "2027-09-30"
+      },
+      "nominal": "2027-10-25",
+      "due": "2027-10-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетРасчетПоСтраховымВзносам"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-10-31",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за октябрь 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-10-01",
+        "to": "2027-10-31"
+      },
+      "nominal": "2027-11-25",
+      "due": "2027-11-25",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
+    },
+    {
+      "id": "persinfo-all-2027-11-30",
+      "obligation": "persinfo",
+      "kind": "report",
+      "title": "Персонифицированные сведения о физлицах за ноябрь 2027",
+      "taxpayers": [
+        "ip",
+        "organization"
+      ],
+      "regimes": [
+        "usn_income",
+        "usn_income_expense",
+        "psn",
+        "osno"
+      ],
+      "employer": true,
+      "period": {
+        "from": "2027-11-01",
+        "to": "2027-11-30"
+      },
+      "nominal": "2027-12-25",
+      "due": "2027-12-27",
+      "basis": "п. 7 ст. 431 НК РФ",
+      "condition": "Если есть выплаты сотрудникам или другим физлицам.",
+      "match": {
+        "reportSource": "РегламентированныйОтчетПерсонифицированныеСведенияОФизическихЛицах"
+      }
     }
   ]
 }

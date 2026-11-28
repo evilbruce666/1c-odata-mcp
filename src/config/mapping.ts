@@ -110,6 +110,8 @@ export const TAX_PATENT_DOCUMENTS = ["Document_ОперацияСПатенто�
 /** Журнал подготовленных отчётов и уведомления об исчисленных суммах. */
 export const TAX_REPORTS = ["Document_РегламентированныйОтчет"] as const;
 export const TAX_NOTICES = ["Document_УведомлениеОбИсчисленныхСуммахНалогов"] as const;
+/** Начисление зарплаты: признак работодателя для отчётов за сотрудников. */
+export const PAYROLL_DOCUMENTS = ["Document_НачислениеЗарплаты"] as const;
 
 /**
  * Префиксы счетов плана счетов БП 3.0 для аналитики через регистр Хозрасчетный.

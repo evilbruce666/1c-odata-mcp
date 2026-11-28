@@ -22,6 +22,7 @@ const SET = {
   usnBook: "AccumulationRegister_КнигаУчетаДоходовИРасходов",
   patentBook: "AccumulationRegister_КнигаУчетаДоходовПатент",
   patents: TAX_PATENT_DOCUMENTS[0],
+  payroll: "Document_НачислениеЗарплаты",
 } as const;
 const ACCOUNTS = [
   { Ref_Key: USN, Code: "68.12", Description: "Налог при УСН" },
@@ -124,6 +125,7 @@ async function calendar(
     [SET.usnBook]: [],
     [SET.patentBook]: [],
     [SET.patents]: [],
+    [SET.payroll]: [],
     ...rows,
   };
   const { result, violations, fake } = await callTool(
@@ -321,14 +323,14 @@ describe("режим решает, какие сроки из справочни
     const ausnNote = ausn.notes.join(" ");
     expect(ausnNote).toContain("АУСН");
     expect(ausnNote).not.toContain("по настройкам 1С — «Упрощенная»");
-    expect(ausnNote).not.toContain("кроме взносов");
+    expect(ausnNote).not.toContain("взносы ИП за себя");
     const npd = await calendar({
       [SET.settings]: [setting({ СистемаНалогообложения: "НалогНаПрофессиональныйДоход" })],
     });
     expect(npd.regime).not.toHaveProperty("ausn");
-    expect(npd.notes.join(" ")).not.toContain("кроме взносов");
+    expect(npd.notes.join(" ")).not.toContain("взносы ИП за себя");
     const osno = await calendar({ [SET.settings]: [setting({ СистемаНалогообложения: "Общая" })] });
-    expect(osno.notes.join(" ")).toContain("кроме взносов ИП за себя");
+    expect(osno.notes.join(" ")).toContain("есть только взносы ИП за себя");
   });
 
   it("режим не определён — об этом сказано и предложен параметр", async () => {
@@ -426,9 +428,9 @@ describe("уведомления", () => {
 
 describe("запросы к 1С", () => {
   // Основной тест норм проходит короткую ветку: у синтетических настроек нет УСН. Здесь — все источники.
-  it("полная ветка ИП — не больше тринадцати (из них четыре — книги доходов за два года), режим одним запросом на все периоды", async () => {
+  it("полная ветка ИП — не больше пятнадцати (четыре — книги доходов за два года, два — признаки выплат сотрудникам), режим одним запросом на все периоды", async () => {
     await calendar({ [SET.accruals]: [accrual(USN, "2026-12-31", "2027-04-28", 1)] }, { from: "2026-01-01" });
-    expect(requests).toBeLessThanOrEqual(13);
+    expect(requests).toBeLessThanOrEqual(15);
   });
 
   it("без регистра настроек — расчёт и патенты читаются по разу, а не на каждую дату", async () => {
@@ -906,5 +908,139 @@ describe("сверка уведомления с начислением", () => 
     );
     expect(mismatch(c)).toHaveLength(1);
     expect(noticeItem(c).note).toBeUndefined();
+  });
+});
+
+describe("отчёты за сотрудников", () => {
+  const NDFL = ref(20);
+  const UNKNOWN = ref(21);
+  const chart = [...ACCOUNTS, { Ref_Key: NDFL, Code: "68.01", Description: "НДФЛ" }];
+  const ndfl = accrual(NDFL, "2026-12-31", "2027-01-28", 1300);
+  const employerItems = (c: Calendar) =>
+    c.items.filter((i) => /6-НДФЛ|страховым взносам|Персонифицированные|ЕФС-1/.test(i.title));
+  const quiet = (c: Calendar) => [...c.warnings, ...c.missing].filter((t) => /сотрудник/.test(t));
+
+  it("начислен НДФЛ — сроки 6-НДФЛ, РСВ, персонифицированных и ЕФС-1 со статусом из журнала", async () => {
+    const c = await calendar({
+      [SET.chart]: chart,
+      [SET.accruals]: [ndfl],
+      [SET.journal]: [
+        report(2026, {
+          ИсточникОтчета: "РегламентированныйОтчетРасчетПоСтраховымВзносам",
+          ДатаОтправки: "2027-01-20T00:00:00",
+        }),
+      ],
+    });
+    const got = employerItems(c).map((i) => [i.due, i.title, i.status]);
+    expect(got).toEqual([
+      ["2027-01-25", "ЕФС-1, взносы на травматизм (подраздел 2.1) за 2026 год", "not_found"],
+      ["2027-01-25", "Расчёт по страховым взносам за 2026 год", "sent"],
+      ["2027-02-25", "6-НДФЛ за 2026 год", "not_found"],
+      ["2027-02-25", "Персонифицированные сведения о физлицах за январь 2027", "not_found"],
+      ["2027-03-25", "Персонифицированные сведения о физлицах за февраль 2027", "not_found"],
+      ["2027-04-26", "6-НДФЛ за 1 квартал 2027", "not_found"],
+      ["2027-04-26", "ЕФС-1, взносы на травматизм (подраздел 2.1) за 1 квартал 2027", "not_found"],
+      ["2027-04-26", "Расчёт по страховым взносам за 1 квартал 2027", "not_found"],
+    ]);
+    // За март — в разделе 3 РСВ.
+    expect(find(c, /за март/)).toEqual([]);
+    expect(quiet(c)).toEqual([]);
+  });
+
+  it("режим не важен: неизвестный, ОСНО, названный пользователем — сроки те же", async () => {
+    for (const [rows, args] of [
+      [{ [SET.settings]: [] }, {}],
+      [{ [SET.settings]: [setting({ СистемаНалогообложения: "Общая" })] }, {}],
+      [{}, { regime: ["psn"] }],
+    ] as const) {
+      const c = await calendar({ [SET.chart]: chart, [SET.accruals]: [ndfl], ...rows }, args, {
+        type: "ЮридическоеЛицо",
+      });
+      expect(employerItems(c), JSON.stringify(args)).toHaveLength(8);
+    }
+    const osno = await calendar(
+      {
+        [SET.chart]: chart,
+        [SET.accruals]: [ndfl],
+        [SET.settings]: [setting({ СистемаНалогообложения: "Общая" })],
+      },
+      {},
+      { type: "ЮридическоеЛицо" },
+    );
+    expect(osno.notes.join(" ")).toContain("есть только отчёты за сотрудников");
+  });
+
+  it("АУСН — отчётов за сотрудников нет, и об этом сказано со статьями", async () => {
+    const c = await calendar({
+      [SET.chart]: chart,
+      [SET.accruals]: [ndfl],
+      [SET.settings]: [setting({ ПрименяетсяАУСН: true })],
+    });
+    expect(employerItems(c)).toEqual([]);
+    expect(c.notes.join(" ")).toContain("На АУСН отчётов за сотрудников нет");
+  });
+
+  it("признаков нет и всё прочитано — ни сроков, ни предупреждений", async () => {
+    const c = await calendar();
+    expect(employerItems(c)).toEqual([]);
+    expect(quiet(c)).toEqual([]);
+    expect(c.notes.join(" ")).not.toContain("АУСН");
+  });
+
+  it("журнал и зарплата только добавляют признак: их нет в «Составе» — молча", async () => {
+    const c = await calendar({}, {}, { hidden: [SET.journal, SET.payroll] });
+    expect(employerItems(c)).toEqual([]);
+    expect(quiet(c)).toEqual([]);
+  });
+
+  it("признак по журналу: отчёт за сотрудников за прошлый период", async () => {
+    const c = await calendar({
+      [SET.journal]: [
+        report(2026, {
+          ИсточникОтчета: "РегламентированныйОтчет6_НДФЛ",
+          ДатаОкончания: "2026-09-30T00:00:00",
+        }),
+      ],
+    });
+    expect(employerItems(c)).toHaveLength(8);
+  });
+
+  it("взносы ИП за себя и помеченные на удаление документы — не признак", async () => {
+    const own = await calendar({ [SET.accruals]: [accrual(IPFIX, "2026-12-31", "2027-01-28", 500)] });
+    expect(employerItems(own)).toEqual([]);
+    // Фейк не применяет $filter — проверяем сам отбор: организация, без помеченных, только отчёты за сотрудников.
+    const { queries } = await callTool(TOOL, { from: "2027-01-01", to: "2027-04-30" }, (q) =>
+      q.base === SET.org ? undefined : [],
+    );
+    const probes = queries.filter(
+      (q) => q.base === SET.payroll || (q.base === SET.journal && q.params.get("$top") === "1"),
+    );
+    expect(probes.map((q) => q.base).sort()).toEqual([SET.journal, SET.payroll].sort());
+    for (const q of probes) {
+      expect(q.params.get("$filter")).toContain("DeletionMark eq false");
+      expect(q.params.get("$filter")).toContain("Организация_Key eq guid'");
+    }
+    expect(probes.find((q) => q.base === SET.journal)!.params.get("$filter")).toContain(
+      "ИсточникОтчета eq 'РегламентированныйОтчет6_НДФЛ'",
+    );
+  });
+
+  it("признак по начислению зарплаты", async () => {
+    const c = await calendar({ [SET.payroll]: [{ Ref_Key: ref(30), Date: "2026-11-30T00:00:00" }] });
+    expect(employerItems(c)).toHaveLength(8);
+  });
+
+  it("не понять, есть ли выплаты — сроки не показаны, но названы с причиной", async () => {
+    const unread = await calendar({ [SET.accruals]: [accrual(UNKNOWN, "2026-12-31", "2027-01-28", 5)] });
+    expect(employerItems(unread)).toEqual([]);
+    const [warning] = unread.warnings.filter((w) => /сотрудник/.test(w));
+    expect(warning).toContain("Не прочитаны счета части начислений");
+    expect(warning).toContain("«6-НДФЛ за 2026 год» — 2027-02-25");
+    expect(warning).not.toContain("за март");
+
+    const failed = await calendar({ [SET.journal]: new Error("сбой 1С") });
+    expect(employerItems(failed)).toEqual([]);
+    expect(failed.missing.join(" ")).toContain("Не проверено, есть ли выплаты сотрудникам");
+    expect(failed.warnings.join(" ")).toContain("Не прочитаны журнал отчётов");
   });
 });

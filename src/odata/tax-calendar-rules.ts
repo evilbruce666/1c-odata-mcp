@@ -17,6 +17,8 @@ export interface TaxRule {
   due: string;
   basis: string;
   condition?: string;
+  /** Отчёт работодателя: показывается при признаках выплат физлицам, режим не важен (кроме АУСН). */
+  employer?: true;
   match?: { account?: string; periodEnd?: string; reportSource?: string; kbk?: string[] };
 }
 

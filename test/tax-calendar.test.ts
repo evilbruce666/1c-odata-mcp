@@ -18,6 +18,7 @@ type Rule = {
   due: string;
   basis: string;
   condition?: string;
+  employer?: true;
   match?: Record<string, unknown>;
 };
 const raw = readFileSync("tax-calendar.json", "utf8");
@@ -109,7 +110,10 @@ describe("tax-calendar.json", () => {
   });
 
   it("у каждого года полный набор обязанностей организации и ИП", () => {
-    const common = { usn_declaration: 1, usn_tax: 1, usn_advance_notice: 3, usn_advance: 3 };
+    // Отчёты работодателя — у обоих: 6-НДФЛ, РСВ и ЕФС-1 четыре раза, персонифицированные сведения восемь
+    // (за 3-й месяц квартала — в разделе 3 РСВ).
+    const employer = { ndfl6: 4, rsv: 4, efs1_injury: 4, persinfo: 8 };
+    const common = { usn_declaration: 1, usn_tax: 1, usn_advance_notice: 3, usn_advance: 3, ...employer };
     const expected = {
       organization: common,
       ip: { ...common, ip_fixed_contributions: 1, ip_extra_contribution: 1 },
@@ -137,7 +141,7 @@ describe("tax-calendar.json", () => {
       if (r.obligation === "ip_fixed_contributions")
         expect(r.nominal, r.id).toBe(`${r.period.to.slice(0, 4)}-12-28`);
       else expect(r.period.to < r.nominal, r.id).toBe(true);
-      const articles = r.basis.match(/ст\. \d+(\.\d+)?/g) ?? [];
+      const articles = r.basis.match(/ст\. \d+(\.\d+)?( Закона № \d+-ФЗ)?/g) ?? [];
       expect(articles.length, r.id).toBeGreaterThan(0);
       // ст. 430 задаёт сам взнос 1%, срок — в ст. 432.
       expect(
@@ -155,7 +159,9 @@ describe("tax-calendar.json", () => {
 
   it("сумм налогов в правилах нет: суммы считает 1С", () => {
     const allowed = new Set(
-      "id obligation kind title taxpayers regimes period nominal due basis condition match".split(" "),
+      "id obligation kind title taxpayers regimes employer period nominal due basis condition match".split(
+        " ",
+      ),
     );
     for (const r of data.rules)
       expect(
@@ -165,6 +171,29 @@ describe("tax-calendar.json", () => {
     // Фиксированный взнос и предел 1% меняются каждый год; единственное допустимое число — порог 300 000 ₽.
     const rubles = raw.match(/\d[\d  ]{2,}\s?(₽|руб)/g) ?? [];
     expect(rubles.filter((s) => !s.replace(/\D/g, "").startsWith("300000"))).toEqual([]);
+  });
+
+  it("отчёты работодателя: по журналу 1С, с условием о выплатах, без 3-го месяца квартала у персонифицированных", () => {
+    const employer = data.rules.filter((r) => r.employer);
+    expect(employer.length).toBeGreaterThan(0);
+    for (const r of employer) {
+      expect(r.kind, r.id).toBe("report");
+      expect(r.taxpayers.sort(), r.id).toEqual(["ip", "organization"]);
+      expect(r.condition, r.id).toContain("выплаты");
+      expect(String(r.match?.["reportSource"]), r.id).toMatch(/^РегламентированныйОтчет/);
+      // Нарастающим итогом с 1 января — так их хранит журнал 1С; персонифицированные — помесячно.
+      if (r.obligation === "persinfo") {
+        expect(r.period.from.slice(0, 7), r.id).toBe(r.period.to.slice(0, 7));
+        expect(Number(r.period.to.slice(5, 7)) % 3, r.id).not.toBe(0);
+      } else expect(r.period.from.slice(5), r.id).toBe("01-01");
+    }
+    // 6-НДФЛ за год — до 25 февраля, остальное за год — до 25 января (25.01.2026 — воскресенье).
+    const due = Object.fromEntries(data.rules.map((r) => [r.id, r.due]));
+    expect(due["ndfl6-all-2025-12-31"]).toBe("2026-02-25");
+    expect(due["rsv-all-2025-12-31"]).toBe("2026-01-26");
+    expect(due["efs1_injury-all-2026-09-30"]).toBe("2026-10-26");
+    expect(due["persinfo-all-2027-11-30"]).toBe("2027-12-27");
+    expect(data.rules.filter((r) => !r.employer && r.obligation.match(/ndfl|rsv|persinfo|efs/))).toEqual([]);
   });
 
   it("сроки патента не записаны датами: они зависят от самого патента", () => {
