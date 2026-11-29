@@ -120,5 +120,7 @@ incompatibly only in a major version — [docs/VERSIONING.md](docs/VERSIONING.md
 (write only on the user's explicit request, after warning about the risk) and follow
 [docs/INSTALL-WITH-AI.md](docs/INSTALL-WITH-AI.md).
 
+Project website (in Russian): [1c.homeio.ru](https://1c.homeio.ru/).
+
 Issues and pull requests are welcome — [CONTRIBUTING.md](CONTRIBUTING.md); vulnerabilities — [SECURITY.md](SECURITY.md).
 License: [MIT](LICENSE).

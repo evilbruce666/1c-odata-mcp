@@ -219,6 +219,8 @@ MCP-клиент (Claude, Codex, Cursor…) ⇄ stdio ⇄ 1c-odata-mcp на ва
 - Вопросы и опыт на своих базах — [Discussions](https://github.com/evilbruce666/1c-odata-mcp/discussions), ошибки —
   [issue](https://github.com/evilbruce666/1c-odata-mcp/issues). Особенно ценны находки на реальных базах: конфигурации
   1С различаются. Как прислать PR — [CONTRIBUTING.md](CONTRIBUTING.md).
+- Сайт проекта [1c.homeio.ru](https://1c.homeio.ru/): простыми словами о возможностях, безопасности и подключении; там же — помощь,
+  если не хочется разбираться самим.
 - Совместимость версий — [docs/VERSIONING.md](docs/VERSIONING.md), история изменений — [CHANGELOG.md](CHANGELOG.md).
 
 **Благодарности.** [@Alexsab](https://github.com/Alexsab) — работа с документами в 0.4.0 (`copy_document`,
