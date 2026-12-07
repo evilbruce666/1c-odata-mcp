@@ -226,7 +226,15 @@ function largestList(value: unknown, path: string, skip?: string): NestedList | 
   );
 }
 
-type ListCut = { path: string; total: number; returned: number };
+type ListCut = { path: string; total: number; returned: number; nextOffset?: number };
+
+/**
+ * Инструменты, у которых срезанный список верхнего уровня читается дальше тем же вызовом: get_document — табличная
+ * часть по table и offset (строки отдаются по LineNumber, срез оставляет первые returned).
+ */
+const TABLE_CONTINUATION: Record<string, string> = {
+  "read.document.get_document": "тот же вызов с table=«имя списка» и offset",
+};
 
 /** Срезов за один ответ: защита от квадратичной работы на отчёте из тысяч мелких списков. */
 const MAX_LIST_CUTS = 200;
@@ -274,7 +282,14 @@ function fitNestedLists(data: Record<string, unknown>, maxChars: number, skip?: 
  */
 export function limitResponseSize(
   result: CallToolResult,
-  o: { offset?: number; continuable?: boolean; limit?: number | undefined; page?: PageList | undefined } = {},
+  o: {
+    offset?: number;
+    continuable?: boolean;
+    limit?: number | undefined;
+    page?: PageList | undefined;
+    /** Как читать срезанный список верхнего уровня дальше (TABLE_CONTINUATION). */
+    continuation?: string | undefined;
+  } = {},
 ): CallToolResult {
   const data = result.structuredContent as Record<string, unknown> | undefined;
   const first = result.content[0];
@@ -340,11 +355,15 @@ export function limitResponseSize(
       const more = kept.length > 0 && (next < (knownTotal ?? list.length) || windowFull);
       staleNote = more && !!o.continuable;
       const range = `${offset + 1}–${next}${total === undefined ? "" : ` из ${total}`} списка ${field}`;
+      // Список верхнего уровня, который инструмент умеет дочитать (табличная часть get_document): с продолжением.
+      const resumable = !o.continuable && !!o.continuation;
       hint = !more
         ? ""
         : o.continuable
           ? `Показаны строки ${range}. Следующая страница: offset=${next}.`
-          : `Показаны строки ${range}, больше не помещается. Уточните отбор или период.`;
+          : resumable
+            ? `Показаны строки ${range}. Остальное — ${o.continuation?.replace("«имя списка»", field)}=${next}.`
+            : `Показаны строки ${range}, больше не помещается. Уточните отбор или период.`;
       structured = {
         ...rest,
         [field]: kept,
@@ -355,7 +374,7 @@ export function limitResponseSize(
         offset,
         returned: kept.length,
         truncated: more || data["truncated"] === true,
-        ...(more && o.continuable ? { nextOffset: next } : {}),
+        ...(more && (o.continuable || resumable) ? { nextOffset: next } : {}),
       };
     }
   }
@@ -371,13 +390,23 @@ export function limitResponseSize(
           ),
         }
       : cut;
-  const cuts = [...(before?.cuts ?? []), ...after.cuts.map(shift)];
+  const continued = (cut: ListCut): ListCut =>
+    o.continuation && !ownPage && !/[.[]/.test(cut.path) ? { ...cut, nextOffset: cut.returned } : cut;
+  const cuts = [...(before?.cuts ?? []), ...after.cuts.map(shift)].map(continued);
   if (!field && !cuts.length && renderJson(after.fitted).length <= trigger) return result;
-  const cutHint = cuts.length
-    ? `Списки показаны не полностью, продолжения нет: ${cuts
-        .map((c) => `${c.path} — ${c.returned} из ${c.total}`)
-        .join(", ")}. Уточните отбор или период.`
-    : "";
+  const open = cuts.filter((c) => c.nextOffset !== undefined);
+  const closed = cuts.filter((c) => c.nextOffset === undefined);
+  const listed = (list: ListCut[]) => list.map((c) => `${c.path} — ${c.returned} из ${c.total}`).join(", ");
+  const cutHint = [
+    open.length
+      ? `Списки показаны не полностью: ${listed(open)}. Остальное — ${o.continuation}=nextOffset из truncatedLists.`
+      : "",
+    closed.length
+      ? `Списки показаны не полностью, продолжения нет: ${listed(closed)}. Уточните отбор или период.`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   // Текст инструмента называет страницу, которой больше нет, или говорит, что продолжения нет: рядом с новым
   // диапазоном это сбило бы клиента.
   const baseNote = staleNote
@@ -774,6 +803,7 @@ export function createServer(ctx: ServerContext): McpServer {
               continuable,
               limit: continuable && typeof args.limit === "number" ? args.limit : undefined,
               page: PAGE_LISTS[name],
+              continuation: TABLE_CONTINUATION[name],
             }),
           );
         });

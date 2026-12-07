@@ -4,17 +4,7 @@ import { USERS } from "../odata/users.js";
 import { RESPONSIBLE_FIELDS } from "../odata/responsible-context.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import {
-  ok,
-  guard,
-  offsetField,
-  pageOf,
-  databaseField,
-  organizationField,
-  fitToChars,
-  pageCharsLimit,
-  renderJson,
-} from "./_shared.js";
+import { ok, guard, offsetField, pageOf, databaseField, organizationField } from "./_shared.js";
 import { ANALYTICS_PAGE } from "../odata/aggregate.js";
 import { fetchAll } from "../odata/pagination.js";
 import { and, cmp, contains, odataGuid, odataString, or, buildQuery } from "../odata/query.js";
@@ -513,8 +503,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         "служебных ключей, с названиями рядом со ссылками (Контрагент_Название, Номенклатура_Название…): так короче " +
         "и понятнее; без него — сущность 1С как есть. У Document_РегламентнаяОперация выполнение показывает " +
         "Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary. " +
-        "Длинная табличная часть не помещается в ответ целиком: тогда в tableParts — сколько строк в ней всего и " +
-        "сколько показано; остальные читайте с table=<имя табличной части> и offset=nextOffset.",
+        "Длинная табличная часть не помещается в ответ целиком: тогда в truncatedLists — сколько строк в ней всего, " +
+        "сколько показано и nextOffset; остальные читайте с table=<имя табличной части> и offset=nextOffset.",
       inputSchema: z.object({
         database: databaseField,
         entitySet: z.string().describe("Имя документа, напр. Document_РеализацияТоваровУслуг"),
@@ -539,7 +529,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           .optional()
           .describe(
             "Только строки этой табличной части (напр. Товары) по страницам, без шапки: offset и limit. Имя — из " +
-              "tableParts или из полей документа",
+              "truncatedLists или из полей документа",
           ),
         offset: offsetField.describe("С какой строки табличной части table начать; значение из nextOffset"),
         limit: z
@@ -561,9 +551,11 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         const read = includeBinary ? { entity, omitted: [] } : withoutBinary(entity);
         if (table !== undefined)
           return ok(await tablePage(conn, entitySet, ref, read.entity, { table, offset, limit, compact }));
-        const shown = compact ? await compactDocument(conn, read.entity) : read.entity;
-        const fitted = fitTableParts(read.omitted.length ? { ...shown, omittedBinary: read.omitted } : shown);
-        return ok(fitted);
+        // Строки табличных частей — по LineNumber: срез длинного ответа оставляет первые, и продолжение по table и
+        // offset (страница тоже по LineNumber) начинается ровно с первой срезанной.
+        const ordered = byLineNumber(read.entity);
+        const shown = compact ? await compactDocument(conn, ordered) : ordered;
+        return ok(read.omitted.length ? { ...shown, omittedBinary: read.omitted } : shown);
       }),
   );
 }
@@ -620,9 +612,7 @@ async function tablePage(
     throw new InputError(
       `У документа нет табличной части «${o.table}». Есть: ${names.join(", ") || "нет табличных частей"}.`,
     );
-  const rows = (entity[name] as Array<Record<string, unknown>>)
-    .slice()
-    .sort((a, b) => Number(a["LineNumber"] ?? 0) - Number(b["LineNumber"] ?? 0));
+  const rows = sortLines(entity[name] as Array<Record<string, unknown>>);
   const head = { database: conn.cfg.name, entitySet, ref, table: name, count: rows.length };
   const { items, page, note } = pageOf(rows, { offset: o.offset, limit: o.limit, head, unit: "строки" });
   const shown = o.compact
@@ -631,42 +621,13 @@ async function tablePage(
   return { ...head, ...page, ...(note ? { note } : {}), rows: shown ?? [] };
 }
 
-/**
- * Документ в пределе ответа: табличные части, начиная с коротких, получают строки, пока помещаются. Срезанные — в
- * tableParts с продолжением через table и offset; общая обрезка ответа сказала бы «продолжения нет».
- */
-function fitTableParts(doc: Record<string, unknown>): Record<string, unknown> {
-  const limit = pageCharsLimit();
-  if (renderJson(doc).length <= limit) return doc;
-  const names = tableNames(doc).sort(
-    (a, b) => (doc[a] as unknown[]).length - (doc[b] as unknown[]).length || a.localeCompare(b),
-  );
-  const header = Object.fromEntries(Object.entries(doc).filter(([k]) => !names.includes(k)));
-  // Запас — на tableParts и note.
-  let used = renderJson(header).length + 600 + names.length * 120;
-  const out: Record<string, unknown> = { ...doc };
-  const parts: Array<{ name: string; total: number; returned: number; nextOffset?: number }> = [];
-  for (const n of names) {
-    const all = doc[n] as unknown[];
-    const kept = fitToChars(all, used, limit);
-    used += renderJson(kept).length;
-    out[n] = kept;
-    parts.push({
-      name: n,
-      total: all.length,
-      returned: kept.length,
-      ...(kept.length < all.length ? { nextOffset: kept.length } : {}),
-    });
-  }
-  const cut = parts.filter((p) => p.nextOffset !== undefined);
-  if (!cut.length) return doc;
-  return {
-    ...out,
-    tableParts: parts,
-    truncated: true,
-    note:
-      "Табличные части показаны не полностью: " +
-      cut.map((p) => `${p.name} — ${p.returned} из ${p.total}`).join(", ") +
-      `. Остальное: тот же вызов с table=«имя» и offset=nextOffset из tableParts.`,
-  };
+const sortLines = (rows: Array<Record<string, unknown>>) =>
+  rows.slice().sort((a, b) => Number(a["LineNumber"] ?? 0) - Number(b["LineNumber"] ?? 0));
+
+/** Документ с табличными частями по LineNumber (1С обычно так и отдаёт; порядок важен для продолжения по offset). */
+function byLineNumber(entity: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...entity };
+  for (const name of tableNames(entity))
+    out[name] = sortLines(entity[name] as Array<Record<string, unknown>>);
+  return out;
 }
