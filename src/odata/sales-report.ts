@@ -196,7 +196,7 @@ export async function isTradeReport(conn: Connection): Promise<boolean> {
 
 // ─── Управление торговлей ───
 
-const KEY_ITEM = "АналитикаУчетаНоменклатуры";
+export const KEY_ITEM = "АналитикаУчетаНоменклатуры";
 const KEY_PARTNER = "АналитикаУчетаПоПартнерам";
 
 /** Регистр оборотов УТ для разрезов: продажи или закупки (1.1). */

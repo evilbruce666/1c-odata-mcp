@@ -18,6 +18,7 @@ import { registerRegisterTools } from "../tools/registers.js";
 import { registerReadRegisterTools } from "../tools/read-register.js";
 import { registerStockTools } from "../tools/stock.js";
 import { registerSupplierOrdersTools } from "../tools/supplier-orders.js";
+import { registerLastPurchasePricesTools } from "../tools/last-purchase-prices.js";
 import { registerItemSalesTools } from "../tools/item-sales.js";
 import { registerPartnerSettlementTools } from "../tools/partner-settlements.js";
 import { registerItemTools } from "../tools/items.js";
@@ -941,6 +942,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerReadRegisterTools(server, ctx);
   registerStockTools(server, ctx);
   registerSupplierOrdersTools(server, ctx);
+  registerLastPurchasePricesTools(server, ctx);
   registerItemSalesTools(server, ctx);
   registerPartnerSettlementTools(server, ctx);
   registerWarehouseTools(server, ctx);

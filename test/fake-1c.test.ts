@@ -50,6 +50,8 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
   // groups — вместо group, не вместе с ним: список групп проверяют test/stock.test.ts и test/items.test.ts.
   "read.analytics.get_warehouse_stock": { warehouses: [id], groups: undefined },
   "read.analytics.get_open_supplier_orders": { warehouses: [id], partners: [id] },
+  // Массив ссылок с минимумом одного элемента — подобрать по имени нельзя.
+  "read.analytics.get_last_purchase_prices": { items: [id] },
   "read.analytics.get_sales_register": {
     warehouses: [id],
     groups: undefined,
@@ -255,6 +257,7 @@ type Tools = Record<
 const TOOL_SCHEMA: Record<string, FakeSchema> = {
   "read.analytics.get_warehouse_stock": "ut11",
   "read.analytics.get_open_supplier_orders": "ut11",
+  "read.analytics.get_last_purchase_prices": "ut11",
   "read.analytics.get_sales_register": "ut11",
   "read.analytics.get_prices": "ut11",
   "write.pricing.create_price_setting": "ut11",

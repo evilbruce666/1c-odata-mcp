@@ -1063,6 +1063,37 @@ export const getOpenSupplierOrdersResultSchema = z
   })
   .passthrough();
 
+export const getLastPurchasePricesResultSchema = z
+  .object({
+    database: z.string(),
+    from: z.string(),
+    to: z.string().optional(),
+    skippedZero: z.number(),
+    note: z.string().optional(),
+    items: z.array(
+      z
+        .object({
+          item: z.string(),
+          itemRef: z.string(),
+          characteristic: z.string().optional(),
+          characteristicRef: z.string().optional(),
+          price: z.number(),
+          priceExVat: z.number(),
+          quantity: z.number(),
+          date: z.string(),
+          partner: z.string().optional(),
+          partnerRef: z.string().optional(),
+          documentRef: z.string(),
+          documentType: z.string(),
+          operation: z.string(),
+        })
+        .passthrough(),
+    ),
+    notFound: z.array(z.string()),
+    scan: scanSchema,
+  })
+  .passthrough();
+
 export const getInventoryResultSchema = z
   .object({
     byItemGroup: z
