@@ -24,7 +24,7 @@ you don't read Russian, your assistant can read it for you.
   transfers between own accounts and card acquiring receipts. Also 1C:Accounting for Belarus through the
   chart-of-accounts settings.
 - **1C:Trade Management 11** (verified on 11.5) — stock by warehouse and item group (with cost from the «Себестоимость
-  товаров» register), unit sales and gross margin in any breakdown (store, department, manager, customer, item group,
+  товаров» register) with goods in transit and on order, open supplier orders, last purchase prices, unit sales and gross margin in any breakdown (store, department, manager, customer, item group,
   period) with year-over-year comparison, including retail with revenue and returns, customer and supplier balances by
   due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs, warehouse,
   cash and bank documents, payment requests, sales and purchases, with posting checked against the stock, cash and
