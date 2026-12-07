@@ -19,11 +19,13 @@ import {
   aggregateWarehouseStock,
   describeWarehouses,
   qty,
+  readExpectedBalance,
   readStockBalance,
   readWarehouses,
   type Warehouse,
   type WarehouseStockLine,
 } from "../odata/stock.js";
+import { localToday } from "../odata/settlements-aging.js";
 import { getStockResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok, snapshotField, snapshotFields } from "./_shared.js";
 
@@ -31,8 +33,16 @@ const GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 
 type Line = WarehouseStockLine & { itemRef: string };
 
-const sum = (lines: readonly WarehouseStockLine[], field: "inStock" | "toShip") =>
-  qty(lines.reduce((t, l) => t + l[field], 0));
+type QtyField = "inStock" | "toShip" | "expected" | "inTransit" | "onOrder" | "onOrderOverdue";
+const sum = (lines: readonly WarehouseStockLine[], field: QtyField) =>
+  qty(lines.reduce((t, l) => t + (l[field] ?? 0), 0));
+
+/** «Поступит» с разбивкой — итог по строкам (группа, склад, весь отбор). */
+const expectedTotals = (lines: readonly WarehouseStockLine[]) => ({
+  expected: sum(lines, "expected"),
+  inTransit: sum(lines, "inTransit"),
+  onOrder: sum(lines, "onOrder"),
+});
 
 export function registerStockTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -51,7 +61,11 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
         "(несколько совпадений — отказ со списком путей); groups — несколько групп за один вызов, итоги каждой в byGroup, " +
         "у позиции matchedGroupRef. query — часть названия или артикул, как в get_inventory. " +
         "Характеристика — characteristicRef, название — если справочник характеристик опубликован; пустая характеристика " +
-        "обычна (товар без характеристик). Товары в пути между складами в остаток не входят. count — всего позиций; " +
+        "обычна (товар без характеристик). Товары в пути между складами в остаток не входят; includeExpected=true добавляет " +
+        "expected — «Поступит» регистра «Запасы и потребности» (колонка «Ожидается» отчёта «Остатки и доступность " +
+        "товаров»), отдельно от inStock: inTransit — перемещения в пути на этот склад, onOrder — заказы поставщикам " +
+        "(товар ещё не куплен), onOrderOverdue — часть onOrder с прошедшей датой поступления (незакрытый заказ), " +
+        "expectedDate — самая ранняя дата поступления. count — всего позиций; " +
         "длинный список читайте с offset=nextOffset, пока он есть: следующие страницы в течение минуты берут строки " +
         "первой, регистр заново не читается.",
       inputSchema: z.object({
@@ -95,12 +109,30 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
           .max(200)
           .optional()
           .describe("Поиск товара: части слов из названия или артикул. Можно вместе с group или groups"),
+        includeExpected: z
+          .boolean()
+          .default(false)
+          .describe(
+            "true — добавить expected: сколько поступит на склад, как «Ожидается» в отчёте УТ, с разбивкой на " +
+              "inTransit (в пути) и onOrder (заказано у поставщиков). Ещё один запрос к 1С",
+          ),
         limit: z.number().int().positive().max(1000).default(200).describe("Сколько позиций вернуть"),
         snapshot: snapshotField,
       }),
       outputSchema: getStockResultSchema,
     },
-    ({ database, asOf, warehouses, groupBy, group, groups: groupList, query, limit, snapshot }) =>
+    ({
+      database,
+      asOf,
+      warehouses,
+      groupBy,
+      group,
+      groups: groupList,
+      query,
+      includeExpected,
+      limit,
+      snapshot,
+    }) =>
       guard("read.analytics.get_warehouse_stock", async () => {
         const t0 = Date.now();
         const conn = ctx.db(database);
@@ -109,13 +141,20 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
         const filter: Warehouse[] | undefined = warehouses
           ? await readWarehouses(conn, warehouses)
           : undefined;
-        const rows = await readStockBalance(conn, { asOf, warehouses: filter?.map((w) => w.ref) });
+        const where = { asOf, warehouses: filter?.map((w) => w.ref) };
+        const rows = await readStockBalance(conn, where);
+        const expectedRows = includeExpected ? await readExpectedBalance(conn, where) : undefined;
         const nomSet = await nomenclatureSet(conn);
-        const sel = await selectByItem(conn, nomSet, aggregateWarehouseStock(rows, byWarehouse), {
-          group,
-          groups: groupList,
-          query,
-        });
+        const sel = await selectByItem(
+          conn,
+          nomSet,
+          aggregateWarehouseStock(rows, byWarehouse, expectedRows, asOf ?? localToday()),
+          {
+            group,
+            groups: groupList,
+            query,
+          },
+        );
         const { attributes, selectedGroup, selectedGroups, matchedGroup, groups, otherSimilar } = sel;
         const pageStart = callPageStart();
 
@@ -126,6 +165,7 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
             (a, b) =>
               b.inStock - a.inStock ||
               b.toShip - a.toShip ||
+              (b.expected ?? 0) - (a.expected ?? 0) ||
               a.itemRef.localeCompare(b.itemRef) ||
               (a.characteristicRef ?? "").localeCompare(b.characteristicRef ?? "") ||
               (a.warehouseRef ?? "").localeCompare(b.warehouseRef ?? ""),
@@ -182,6 +222,15 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
               : {}),
             inStock: l.inStock,
             toShip: l.toShip,
+            ...(includeExpected
+              ? {
+                  expected: l.expected ?? 0,
+                  inTransit: l.inTransit ?? 0,
+                  onOrder: l.onOrder ?? 0,
+                  ...(l.onOrderOverdue ? { onOrderOverdue: l.onOrderOverdue } : {}),
+                  ...(l.expectedDate ? { expectedDate: l.expectedDate } : {}),
+                }
+              : {}),
           };
         });
 
@@ -197,6 +246,7 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
                   positions: own.length,
                   inStock: sum(own, "inStock"),
                   toShip: sum(own, "toShip"),
+                  ...(includeExpected ? expectedTotals(own) : {}),
                 };
               })
             : undefined;
@@ -214,20 +264,23 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
         }
         // Метка итогов: страница через минуту читает регистр заново, и если в 1С провели документы, склеивать нельзя.
         const changes = snapshotFields(
-          { count: withItem.length, inStock: sum(sel.lines, "inStock"), toShip: sum(sel.lines, "toShip") },
+          {
+            count: withItem.length,
+            inStock: sum(sel.lines, "inStock"),
+            toShip: sum(sel.lines, "toShip"),
+            ...(includeExpected ? { expected: sum(sel.lines, "expected") } : {}),
+          },
           snapshot,
         );
         if (changes.note) notes.unshift(changes.note);
         const noItem = sel.lines.filter((l) => !l.itemRef);
         if (noItem.length) notes.push("Строки без номенклатуры не показаны, но входят в итоги.");
 
-        const byWarehouseTotals = new Map<string, { positions: number; inStock: number; toShip: number }>();
+        const byWarehouseLines = new Map<string, WarehouseStockLine[]>();
         for (const l of sel.lines) {
-          const t = byWarehouseTotals.get(l.warehouseRef ?? "") ?? { positions: 0, inStock: 0, toShip: 0 };
-          if (l.itemRef) t.positions += 1;
-          t.inStock += l.inStock;
-          t.toShip += l.toShip;
-          byWarehouseTotals.set(l.warehouseRef ?? "", t);
+          const own = byWarehouseLines.get(l.warehouseRef ?? "") ?? [];
+          own.push(l);
+          byWarehouseLines.set(l.warehouseRef ?? "", own);
         }
 
         return ok({
@@ -264,21 +317,30 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
             : {}),
           totalInStock: sum(sel.lines, "inStock"),
           totalToShip: sum(sel.lines, "toShip"),
+          ...(includeExpected
+            ? {
+                totalExpected: sum(sel.lines, "expected"),
+                totalInTransit: sum(sel.lines, "inTransit"),
+                totalOnOrder: sum(sel.lines, "onOrder"),
+                totalOnOrderOverdue: sum(sel.lines, "onOrderOverdue"),
+              }
+            : {}),
           // Всего, а не на странице: сколько в этом ответе — длина списка и returned.
           count: withItem.length,
           ...changes.fields,
           ...(totalsShown
             ? {
-                byWarehouse: [...byWarehouseTotals]
-                  .map(([ref, t]) => {
+                byWarehouse: [...byWarehouseLines]
+                  .map(([ref, own]) => {
                     const w = ref ? warehouseOf(ref) : undefined;
                     return {
                       warehouse: ref ? (w?.name ?? ref) : null,
                       ...(ref ? { warehouseRef: ref } : {}),
                       ...(w?.type ? { type: w.type } : {}),
-                      positions: t.positions,
-                      inStock: qty(t.inStock),
-                      toShip: qty(t.toShip),
+                      positions: own.filter((l) => l.itemRef).length,
+                      inStock: sum(own, "inStock"),
+                      toShip: sum(own, "toShip"),
+                      ...(includeExpected ? expectedTotals(own) : {}),
                     };
                   })
                   .sort(
@@ -289,7 +351,7 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
             : {}),
           ...(notes.length ? { note: notes.join(" ") } : {}),
           items,
-          scan: { rowsScanned: rows.length, elapsedMs: Date.now() - t0 },
+          scan: { rowsScanned: rows.length + (expectedRows?.length ?? 0), elapsedMs: Date.now() - t0 },
         });
       }),
   );

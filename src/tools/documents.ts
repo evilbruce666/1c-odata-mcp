@@ -4,7 +4,17 @@ import { USERS } from "../odata/users.js";
 import { RESPONSIBLE_FIELDS } from "../odata/responsible-context.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import { ok, guard, offsetField, pageOf, databaseField, organizationField } from "./_shared.js";
+import {
+  ok,
+  guard,
+  offsetField,
+  pageOf,
+  databaseField,
+  organizationField,
+  fitToChars,
+  pageCharsLimit,
+  renderJson,
+} from "./_shared.js";
 import { ANALYTICS_PAGE } from "../odata/aggregate.js";
 import { fetchAll } from "../odata/pagination.js";
 import { and, cmp, contains, odataGuid, odataString, or, buildQuery } from "../odata/query.js";
@@ -502,7 +512,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         "Ref_Key берётся из search_documents или истории взаиморасчётов. compact=true — без пустых значений и " +
         "служебных ключей, с названиями рядом со ссылками (Контрагент_Название, Номенклатура_Название…): так короче " +
         "и понятнее; без него — сущность 1С как есть. У Document_РегламентнаяОперация выполнение показывает " +
-        "Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary.",
+        "Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary. " +
+        "Длинная табличная часть не помещается в ответ целиком: тогда в tableParts — сколько строк в ней всего и " +
+        "сколько показано; остальные читайте с table=<имя табличной части> и offset=nextOffset.",
       inputSchema: z.object({
         database: databaseField,
         entitySet: z.string().describe("Имя документа, напр. Document_РеализацияТоваровУслуг"),
@@ -520,18 +532,38 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             "true — вернуть и двоичные поля («…_Base64Data»). Нужно программе, а не модели: они могут занимать " +
               "десятки тысяч знаков",
           ),
+        table: z
+          .string()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe(
+            "Только строки этой табличной части (напр. Товары) по страницам, без шапки: offset и limit. Имя — из " +
+              "tableParts или из полей документа",
+          ),
+        offset: offsetField.describe("С какой строки табличной части table начать; значение из nextOffset"),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(1000)
+          .default(200)
+          .describe("Сколько строк табличной части table вернуть (без table не действует)"),
       }),
       outputSchema: odataEntitySchema,
     },
-    ({ database, entitySet, ref, compact, includeBinary }) =>
+    ({ database, entitySet, ref, compact, includeBinary, table, offset, limit }) =>
       guard("read.document.get_document", async () => {
         const conn = ctx.db(database);
         await requirePublished(conn, entitySet);
         const path = `${entitySet}(guid'${ref.replace(/[{}']/g, "")}')${buildQuery({})}`;
         const entity = await conn.client.getEntity(path);
         const read = includeBinary ? { entity, omitted: [] } : withoutBinary(entity);
+        if (table !== undefined)
+          return ok(await tablePage(conn, entitySet, ref, read.entity, { table, offset, limit, compact }));
         const shown = compact ? await compactDocument(conn, read.entity) : read.entity;
-        return ok(read.omitted.length ? { ...shown, omittedBinary: read.omitted } : shown);
+        const fitted = fitTableParts(read.omitted.length ? { ...shown, omittedBinary: read.omitted } : shown);
+        return ok(fitted);
       }),
   );
 }
@@ -559,4 +591,82 @@ async function withResponsibleNames(conn: Connection, rows: DocumentSummary[]): 
 function byNumberMatchThenDate(a: DocumentSummary, b: DocumentSummary): number {
   const rank = (d: DocumentSummary) => (d["matchedBy"] === "incomingNumber" ? 1 : 0);
   return rank(a) - rank(b) || String(b.date ?? "").localeCompare(String(a.date ?? ""));
+}
+
+/** Табличные части документа: массивы строк-объектов в сущности 1С (не omittedBinary — список имён). */
+function tableNames(entity: Record<string, unknown>): string[] {
+  return Object.keys(entity).filter((k) => {
+    const v = entity[k];
+    return (
+      Array.isArray(v) && v.every((row) => typeof row === "object" && row !== null && !Array.isArray(row))
+    );
+  });
+}
+
+/**
+ * Страница строк одной табличной части. Документ читается целиком (1С отдаёт табличные части только с ним или
+ * отдельным набором, а не всякий набор опубликован), строки режутся здесь — по LineNumber, как в 1С.
+ */
+async function tablePage(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+  entity: Record<string, unknown>,
+  o: { table: string; offset: number; limit: number; compact?: boolean | undefined },
+): Promise<Record<string, unknown>> {
+  const names = tableNames(entity);
+  const name = names.find((n) => n.toLowerCase() === o.table.toLowerCase());
+  if (!name)
+    throw new InputError(
+      `У документа нет табличной части «${o.table}». Есть: ${names.join(", ") || "нет табличных частей"}.`,
+    );
+  const rows = (entity[name] as Array<Record<string, unknown>>)
+    .slice()
+    .sort((a, b) => Number(a["LineNumber"] ?? 0) - Number(b["LineNumber"] ?? 0));
+  const head = { database: conn.cfg.name, entitySet, ref, table: name, count: rows.length };
+  const { items, page, note } = pageOf(rows, { offset: o.offset, limit: o.limit, head, unit: "строки" });
+  const shown = o.compact
+    ? ((await compactDocument(conn, { rows: items })) as { rows?: Array<Record<string, unknown>> }).rows
+    : items;
+  return { ...head, ...page, ...(note ? { note } : {}), rows: shown ?? [] };
+}
+
+/**
+ * Документ в пределе ответа: табличные части, начиная с коротких, получают строки, пока помещаются. Срезанные — в
+ * tableParts с продолжением через table и offset; общая обрезка ответа сказала бы «продолжения нет».
+ */
+function fitTableParts(doc: Record<string, unknown>): Record<string, unknown> {
+  const limit = pageCharsLimit();
+  if (renderJson(doc).length <= limit) return doc;
+  const names = tableNames(doc).sort(
+    (a, b) => (doc[a] as unknown[]).length - (doc[b] as unknown[]).length || a.localeCompare(b),
+  );
+  const header = Object.fromEntries(Object.entries(doc).filter(([k]) => !names.includes(k)));
+  // Запас — на tableParts и note.
+  let used = renderJson(header).length + 600 + names.length * 120;
+  const out: Record<string, unknown> = { ...doc };
+  const parts: Array<{ name: string; total: number; returned: number; nextOffset?: number }> = [];
+  for (const n of names) {
+    const all = doc[n] as unknown[];
+    const kept = fitToChars(all, used, limit);
+    used += renderJson(kept).length;
+    out[n] = kept;
+    parts.push({
+      name: n,
+      total: all.length,
+      returned: kept.length,
+      ...(kept.length < all.length ? { nextOffset: kept.length } : {}),
+    });
+  }
+  const cut = parts.filter((p) => p.nextOffset !== undefined);
+  if (!cut.length) return doc;
+  return {
+    ...out,
+    tableParts: parts,
+    truncated: true,
+    note:
+      "Табличные части показаны не полностью: " +
+      cut.map((p) => `${p.name} — ${p.returned} из ${p.total}`).join(", ") +
+      `. Остальное: тот же вызов с table=«имя» и offset=nextOffset из tableParts.`,
+  };
 }

@@ -221,6 +221,9 @@ export const healthCheckResultSchema = z
     odataVersion: z.string().optional(),
     entityCount: z.number(),
     baseUrl: z.string().optional(),
+    publication: z.string().optional(),
+    login: z.string().optional(),
+    organizations: z.array(z.object({ name: z.string(), inn: z.string().optional() })).optional(),
     readOnly: z.boolean(),
     writeEnabled: z.boolean().optional(),
     previewMaxAgeMinutes: z.number().optional(),
@@ -954,6 +957,9 @@ export const getStockResultSchema = z
             positions: z.number(),
             inStock: z.number(),
             toShip: z.number(),
+            expected: z.number().optional(),
+            inTransit: z.number().optional(),
+            onOrder: z.number().optional(),
           })
           .passthrough(),
       )
@@ -965,6 +971,10 @@ export const getStockResultSchema = z
       .optional(),
     totalInStock: z.number(),
     totalToShip: z.number(),
+    totalExpected: z.number().optional(),
+    totalInTransit: z.number().optional(),
+    totalOnOrder: z.number().optional(),
+    totalOnOrderOverdue: z.number().optional(),
     count: z.number(),
     snapshot: z.string().optional(),
     dataChanged: z.boolean().optional(),
@@ -978,6 +988,9 @@ export const getStockResultSchema = z
             positions: z.number(),
             inStock: z.number(),
             toShip: z.number(),
+            expected: z.number().optional(),
+            inTransit: z.number().optional(),
+            onOrder: z.number().optional(),
           })
           .passthrough(),
       )
@@ -997,6 +1010,11 @@ export const getStockResultSchema = z
           warehouse: z.string().optional(),
           warehouseRef: z.string().optional(),
           inStock: z.number(),
+          expected: z.number().optional(),
+          inTransit: z.number().optional(),
+          onOrder: z.number().optional(),
+          onOrderOverdue: z.number().optional(),
+          expectedDate: z.string().optional(),
           toShip: z.number(),
         })
         .passthrough(),

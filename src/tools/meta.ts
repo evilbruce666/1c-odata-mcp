@@ -67,6 +67,8 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
       description:
         "Проверяет доступность OData-сервиса 1С и корректность авторизации для выбранной базы. " +
         "Перечитывает $metadata и обновляет кеш схемы; возвращает версию OData и число видимых объектов. " +
+        "Какая это база: publication — имя публикации 1С, login — пользователь 1С, под которым работает коннектор, " +
+        "organizations — организации базы с ИНН (интеграция может сверить их с ожидаемыми перед работой). " +
         "Вызывайте первым, если другие инструменты выдают ошибки.",
       inputSchema: z.object({ database: databaseField }),
       outputSchema: healthCheckResultSchema,
@@ -76,6 +78,8 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
         const conn = ctx.db(database);
         const meta = await conn.client.refreshMetadata();
         const journal = await conn.client.journalSummary();
+        // Сбой справочника организаций не делает базу недоступной: проверка соединения уже прошла.
+        const organizations = await listOrganizations(conn).catch(() => undefined);
         // По сети клиент видит только факт сбоя журнала — полный текст (с путями) здесь, в журнале сервера.
         if (journal?.error)
           logger.warn({ db: conn.cfg.name, err: journal.error }, "журнал записи недоступен");
@@ -89,6 +93,15 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
           entityCount: meta.entities.size,
           // Адрес базы нужен при настройке на своём компьютере; держателю токена и модели в сети он ни к чему.
           ...(conn.behavior.networkTransport ? {} : { baseUrl: conn.cfg.baseUrl }),
+          // Какая это база и под кем: имя публикации без адреса сервера и логин без пароля — видно и по сети, чтобы
+          // интеграция не перепутала тестовую базу с рабочей.
+          ...(publicationOf(conn.cfg.baseUrl) ? { publication: publicationOf(conn.cfg.baseUrl) } : {}),
+          login: conn.cfg.username,
+          ...(organizations
+            ? {
+                organizations: organizations.map((o) => ({ name: o.name, ...(o.inn ? { inn: o.inn } : {}) })),
+              }
+            : {}),
           readOnly: conn.behavior.readOnly,
           // Режим записи этой базы (#67): включена ли запись и срок предпросмотра — видно и по HTTP.
           writeEnabled: !conn.behavior.readOnly && conn.cfg.writable,
@@ -254,4 +267,15 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
         });
       }),
   );
+}
+
+/** Имя публикации 1С — сегмент пути перед /odata/ («utm» из http://host/utm/odata/standard.odata/). */
+export function publicationOf(baseUrl: string): string | undefined {
+  try {
+    const parts = new URL(baseUrl).pathname.split("/").filter(Boolean);
+    const at = parts.findIndex((p) => p.toLowerCase() === "odata");
+    return at > 0 ? decodeURIComponent(parts[at - 1]!) : undefined;
+  } catch {
+    return undefined;
+  }
 }

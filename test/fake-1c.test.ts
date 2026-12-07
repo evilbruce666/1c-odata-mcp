@@ -94,7 +94,8 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     filters: undefined,
     orderBy: "Period",
   },
-  "read.document.get_document": { entitySet: "Document_РеализацияТоваровУслуг", ref: id },
+  // table — имя табличной части из документа, а не произвольная строка.
+  "read.document.get_document": { entitySet: "Document_РеализацияТоваровУслуг", ref: id, table: "Товары" },
   "read.document.search_documents": { entitySet: "Document_РеализацияТоваровУслуг" },
   "read.accounting.get_document_postings": {
     documentEntity: "Document_РеализацияТоваровУслуг",

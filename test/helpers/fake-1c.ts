@@ -236,6 +236,8 @@ export interface FakeOptions {
   schema?: FakeSchema;
   /** Свои строки коллекции; undefined — синтетическая строка, как без опции. */
   data?: (q: FakeQuery) => Record<string, unknown>[] | undefined;
+  /** Объекты, не включённые в «Состав OData»: нет в $metadata, запрос к ним — 404. */
+  hidden?: readonly string[];
 }
 
 /** Параметры функции «Имя=значение,…»: запятая и скобка внутри кавычек — часть значения, '' — кавычка. */
@@ -250,6 +252,11 @@ function functionArgs(text: string): Record<string, string> {
 
 export function fake1C(env: Record<string, string> = {}, options: FakeOptions = {}): Fake1C {
   const schema = options.schema ?? "bp30";
+  const hidden = new Set(options.hidden ?? []);
+  const hide = (xml: string) =>
+    hidden.size
+      ? xml.replace(/<EntitySet Name="([^"]+)"[^>]*\/>/g, (m, name: string) => (hidden.has(name) ? "" : m))
+      : xml;
   const requests: FakeRequest[] = [];
   const violations: string[] = [];
   const kinds = operationKinds();
@@ -264,7 +271,7 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     const path = decodeURIComponent(pathPart);
     const params = new URLSearchParams(query);
     if (path === "$metadata")
-      return new Response(SCHEMAS[schema].xml, {
+      return new Response(hide(SCHEMAS[schema].xml), {
         status: 200,
         headers: { "Content-Type": "application/xml" },
       });
@@ -273,7 +280,7 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     requests.push({ method, resource: base });
     if (process.env.FAKE_1C_TRACE)
       process.stderr.write(`[fake-1c] ${method} ${path}?${decodeURIComponent(query)}\n`);
-    const fields = entityFields(base, schema);
+    const fields = hidden.has(base) ? undefined : entityFields(base, schema);
     if (!fields) return odataError(404, `Сущность '${base}' не найдена`);
 
     // Виртуальная таблица регистра: поля — из её типа; действие документа — без полей.

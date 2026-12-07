@@ -23,6 +23,7 @@ export const SYNONYMS: Readonly<Record<string, { bp?: string; ut?: string }>> = 
   AccumulationRegister_РасчетыСПоставщикамиПоСрокам: { ut: "Расчеты с поставщиками по срокам" },
   AccumulationRegister_СебестоимостьТоваров: { ut: "Себестоимость товаров" },
   AccumulationRegister_ТоварыНаСкладах: { ut: "Товары на складах" },
+  AccumulationRegister_ЗапасыИПотребности: { ut: "Запасы и потребности" },
   AccumulationRegister_ТоварыОрганизаций: { ut: "Товары организаций" },
   Catalog_Банки: { bp: "Банки" },
   Catalog_БанковскиеСчета: { bp: "Банковские счета" },

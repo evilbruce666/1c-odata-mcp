@@ -116,6 +116,16 @@ describe("точная диагностика OData", () => {
   });
 });
 
+/**
+ * health_check читает и организации базы: считаем только запросы схемы, остальные — пустой ответ мимо счётчика.
+ */
+const metadataOnly =
+  (fetchMock: ReturnType<typeof vi.fn>) =>
+  (url: unknown, init?: unknown): Promise<Response> =>
+    String(url).includes("$metadata")
+      ? (fetchMock(url, init) as Promise<Response>)
+      : Promise.resolve(new Response(JSON.stringify({ value: [] })));
+
 describe("health_check перечитывает общую схему", () => {
   it("делает один свежий запрос на вызов и обновляет schema/tools cache", async () => {
     const { ctx, conn } = fake1C();
@@ -124,7 +134,7 @@ describe("health_check перечитывает общую схему", () => {
       .mockResolvedValueOnce(response(WITHOUT_ENTITY))
       .mockResolvedValueOnce(response())
       .mockResolvedValueOnce(response(WITHOUT_ENTITY));
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", metadataOnly(fetchMock));
     expect((await conn.available()).has(ENTITY)).toBe(false);
     const registered = tools(ctx);
     expect((await registered["read.system.health_check"]!.handler({}, {})).isError).toBeUndefined();
@@ -146,7 +156,7 @@ describe("health_check перечитывает общую схему", () => {
       .mockResolvedValueOnce(response())
       .mockResolvedValueOnce(denied(403))
       .mockResolvedValueOnce(response(WITHOUT_ENTITY));
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", metadataOnly(fetchMock));
     await conn.getMetadata();
     const result = await tools(ctx)["read.system.health_check"]!.handler({}, {});
     expect(result.isError).toBe(true);
@@ -160,7 +170,7 @@ describe("health_check перечитывает общую схему", () => {
       rejectOld = reject;
     });
     const fetchMock = vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce(response());
-    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", metadataOnly(fetchMock));
     const first = conn.getMetadata().catch(() => undefined);
     const result = await tools(ctx)["read.system.health_check"]!.handler({}, {});
     expect(result.isError).toBeUndefined();

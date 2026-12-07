@@ -85,10 +85,46 @@ const BALANCE = [
 const guidsIn = (text: string) =>
   [...text.matchAll(/guid'([0-9a-f-]{36})'/gi)].map((m) => m[1]!.toLowerCase());
 
+// «Поступит» (регистр «Запасы и потребности»): склад составной — поле «Склад», не «Склад_Key».
+const TRANSFER = "StandardODATA.Document_ПеремещениеТоваров";
+const SUPPLIER_ORDER = "StandardODATA.Document_ЗаказПоставщику";
+const exp = (
+  item: string,
+  wh: string,
+  expected: number,
+  o: { ch?: string; order?: string; date?: string; whType?: string } = {},
+) => ({
+  Номенклатура_Key: item,
+  Характеристика_Key: o.ch ?? EMPTY,
+  Склад: wh,
+  Склад_Type: o.whType ?? "StandardODATA.Catalog_Склады",
+  Заказ_Type: o.order ?? TRANSFER,
+  ДатаСобытия: o.date ?? "2026-03-01T00:00:00",
+  ПоступитBalance: expected,
+});
+const EXPECTED = [
+  exp(I(1), W(1), 2), // перемещение в пути на основной магазина
+  exp(I(1), W(4), 30, { order: SUPPLIER_ORDER, date: "2026-02-01T00:00:00" }), // заказ поставщику на офисный склад
+  exp(I(2), W(1), 1, { ch: C(1), order: SUPPLIER_ORDER, date: "2026-05-01T00:00:00" }), // к 2 в наличии
+  exp(I(5), W(2), 3), // в наличии на подменном фонде нет — позиция появляется только с «поступит»
+  exp(I(3), EMPTY, 5, {
+    order: "StandardODATA.Document_ВозвратТоваровОтКлиента",
+    date: "0001-01-01T00:00:00",
+  }),
+  // Заказ поставщику на подразделение: склад составной, это не остаток склада — в итог не входит.
+  exp(I(3), W(1), 100, { order: SUPPLIER_ORDER, whType: "StandardODATA.Catalog_СтруктураПредприятия" }),
+];
+
+const expectedQueries: FakeQuery[] = [];
+
 /** Ответы «базы»: остатки с отбором Condition по складам и справочники по $filter. */
-function data(balance: typeof BALANCE, balanceOnDate?: typeof BALANCE) {
+function data(balance: typeof BALANCE, balanceOnDate?: typeof BALANCE, expected = EXPECTED) {
   return (q: FakeQuery) => {
     const filter = q.params.get("$filter") ?? "";
+    if (q.fn === "Balance" && q.base.includes("ЗапасыИПотребности")) {
+      expectedQueries.push(q);
+      return expected;
+    }
     if (q.fn === "Balance") {
       const rows = q.args["Period"] && balanceOnDate ? balanceOnDate : balance;
       const condition = q.args["Condition"];
@@ -146,8 +182,17 @@ async function setup({
   schema = "ut11",
   balance = BALANCE,
   balanceOnDate,
-}: { schema?: FakeSchema; balance?: typeof BALANCE; balanceOnDate?: typeof BALANCE } = {}) {
-  const fake = fake1C({ READ_ONLY: "true" }, { schema, data: data(balance, balanceOnDate) });
+  hidden,
+}: {
+  schema?: FakeSchema;
+  balance?: typeof BALANCE;
+  balanceOnDate?: typeof BALANCE;
+  hidden?: string[];
+} = {}) {
+  const fake = fake1C(
+    { READ_ONLY: "true" },
+    { schema, data: data(balance, balanceOnDate), ...(hidden ? { hidden } : {}) },
+  );
   const [a, b] = InMemoryTransport.createLinkedPair();
   await createServer(fake.ctx).connect(a);
   const client = new Client({ name: "t", version: "1" });
@@ -408,6 +453,76 @@ describe("get_warehouse_stock: страницы", () => {
     }
     expect(seen).toHaveLength(7);
     expect(new Set(seen).size).toBe(7);
+  });
+});
+
+describe("get_warehouse_stock: includeExpected — «Поступит», как «Ожидается» в отчёте УТ", () => {
+  it("expected отдельно от inStock, итоги по складам и всего; без параметра ответ прежний", async () => {
+    const { call, fake } = await setup();
+    const plain = (await call({ warehouses: [W(1), W(2)], groupBy: "warehouse" })).structuredContent;
+    expect(plain.items.some((i) => "expected" in i)).toBe(false);
+    expect(fake.requests.some((q) => q.resource.includes("ЗапасыИПотребности"))).toBe(false);
+
+    const r = await call({
+      warehouses: [W(1), W(2)],
+      groupBy: "warehouse",
+      includeExpected: true,
+      asOf: "2026-04-01",
+    });
+    expect(r.isError, r.text).toBeFalsy();
+    const s = r.structuredContent as Stock & {
+      totalExpected: number;
+      items: (StockItem & { expected: number })[];
+    };
+    // Офисный склад W(4) и строка без склада не в отборе: 2 + 1 + 3 = 6.
+    expect(s.totalExpected).toBe(6);
+    expect(s.totalInStock).toBe(plain.totalInStock);
+    const line = (ref: string, wh: string, ch?: string) =>
+      s.items.find((i) => i.ref === ref && i.warehouseRef === wh && (ch ? i.characteristicRef === ch : true));
+    expect(line(I(1), W(1))).toMatchObject({ inStock: 5, expected: 2 });
+    expect(line(I(1), W(1))).toMatchObject({ inTransit: 2, onOrder: 0, expectedDate: "2026-03-01" });
+    // Заказ поставщику с датой после даты остатков — не просрочен.
+    expect(line(I(2), W(1), C(1))).toMatchObject({ inStock: 2, expected: 1, inTransit: 0, onOrder: 1 });
+    expect(line(I(2), W(1), C(1))).not.toHaveProperty("onOrderOverdue");
+    expect(line(I(5), W(2))).toMatchObject({ inStock: 0, expected: 3, inTransit: 3 });
+    expect(s).toMatchObject({ totalInTransit: 5, totalOnOrder: 1, totalOnOrderOverdue: 0 });
+    expect(s.count).toBe(plain.count + 1);
+    expect(s.byWarehouse?.map((w) => [w.warehouseRef, (w as { expected?: number }).expected])).toEqual(
+      expect.arrayContaining([
+        [W(1), 3],
+        [W(2), 3],
+      ]),
+    );
+    // 1С отбирает строки сама, склады — в коде (составной «Склад»).
+    expect(expectedQueries.at(-1)?.params.get("$filter")).toBe("ПоступитBalance ne 0");
+    expect(expectedQueries.at(-1)?.args["Condition"]).toBeUndefined();
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("все склады: заказ поставщику на офисный склад и строка без склада входят, подразделение — нет", async () => {
+    const { call } = await setup();
+    const r = await call({ includeExpected: true, asOf: "2026-04-01" });
+    const s = r.structuredContent as Stock & Record<string, number>;
+    // 2 + 30 + 1 + 3 + 5; заказ на подразделение (100) не остаток склада.
+    expect(s.totalExpected).toBe(41);
+    // Прочее (возврат от клиента, 5) — только в expected: в пути 2 + 3, заказано 30 + 1.
+    expect(s).toMatchObject({ totalInTransit: 5, totalOnOrder: 31, totalOnOrderOverdue: 30 });
+    const item = (s.items as unknown as (StockItem & Record<string, unknown>)[]).find((i) => i.ref === I(1))!;
+    expect(item).toMatchObject({ expected: 32, inTransit: 2, onOrder: 30, onOrderOverdue: 30 });
+    expect(item["expectedDate"]).toBe("2026-02-01");
+    // Пустая дата 1С — без expectedDate.
+    expect(
+      (s.items as unknown as Record<string, unknown>[]).find((i) => i["ref"] === I(3)),
+    ).not.toHaveProperty("expectedDate");
+  });
+
+  it("регистр «Запасы и потребности» не опубликован в УТ — отказ с названием регистра, а не тихий ноль", async () => {
+    const { call } = await setup({ hidden: ["AccumulationRegister_ЗапасыИПотребности"] });
+    const r = await call({ includeExpected: true });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("Запасы и потребности");
+    // Без параметра регистр не нужен.
+    expect((await call({})).isError).toBeFalsy();
   });
 });
 

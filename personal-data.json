@@ -211,6 +211,24 @@
       "when": "individual"
     },
     {
+      "tool": "read.system.health_check",
+      "path": "organizations[].name",
+      "category": "organization",
+      "when": "individual"
+    },
+    {
+      "tool": "read.system.health_check",
+      "path": "organizations[].inn",
+      "category": "organization",
+      "when": "individual"
+    },
+    {
+      "tool": "read.system.health_check",
+      "path": "login",
+      "category": "employee",
+      "when": "always"
+    },
+    {
       "tool": "read.organization.get_organization_card",
       "path": "name",
       "category": "organization",
