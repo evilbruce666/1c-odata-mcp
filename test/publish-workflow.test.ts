@@ -107,6 +107,17 @@ describe("sign-release.yml: подписи файлов релиза", () => {
     expect(sign).toMatch(/gh release upload[^\n]*\*\.sigstore\.json/);
   });
 
+  it("ждёт сам архив и контрольную сумму в npm, а не только страницу версии; скачивание с повторами", () => {
+    // 1.4.0: страница версии уже была, а архив по своей ссылке через секунду отдал 404 — подпись упала.
+    const wait = sign.slice(sign.indexOf("Дождаться пакета"), sign.indexOf("Скачать npm-архив"));
+    expect(wait).toMatch(/registry\.npmjs\.org\/1c-odata-mcp\/-\/1c-odata-mcp-\$version\.tgz/);
+    expect(wait).toContain("--head");
+    expect(wait).toContain(".dist.integrity");
+    expect(wait).toMatch(/grep -qx sbom\.cdx\.json/);
+    const download = sign.slice(sign.indexOf("Скачать npm-архив"));
+    expect(download).toMatch(/curl -fsSL --retry \d+ [^\n]*-o "\$file"/);
+  });
+
   it("publish.yml и реестр подписи не трогают: сбой подписи не мешает выпуску", () => {
     expect(npm).not.toContain("cosign");
     expect(job).not.toContain("cosign");

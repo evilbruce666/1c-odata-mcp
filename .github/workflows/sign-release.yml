@@ -4,7 +4,7 @@ name: Sign release
 # привязана к этому workflow и репозиторию через сертификат GitHub OIDC; ключей и секретов нет. Проверка —
 # SECURITY.md, «Сборка и выпуск».
 #
-# По тегу ждёт, пока publish.yml опубликует пакет и создаст релиз. Вручную (Run workflow, tag) подписывает уже
+# По тегу ждёт, пока publish.yml опубликует пакет (страница версии и сам архив в npm) и создаст релиз. Вручную (Run workflow, tag) подписывает уже
 # выпущенный релиз. Код репозитория не скачивается и не исполняется: только файлы релиза и npm.
 on:
   push:
@@ -39,14 +39,19 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
+          # Сам архив, а не только страница версии: npm отдаёт его по своей ссылке позже (1.4.0: страница уже была,
+          # архив через секунду — 404). И контрольная сумма, по которой архив сверяется ниже.
+          tarball="https://registry.npmjs.org/1c-odata-mcp/-/1c-odata-mcp-$version.tgz"
           for _ in $(seq 1 60); do
-            if curl -fsS -o /dev/null "https://registry.npmjs.org/1c-odata-mcp/$version" &&
+            integrity="$(curl -fsS "https://registry.npmjs.org/1c-odata-mcp/$version" 2>/dev/null | jq -r '.dist.integrity // empty' || true)"
+            if [ -n "$integrity" ] &&
+              curl -fsS -o /dev/null --head "$tarball" &&
               gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx sbom.cdx.json; then
               exit 0
             fi
             sleep 30
           done
-          echo "За 30 минут нет пакета $version в npm или релиза $TAG с sbom.cdx.json"
+          echo "За 30 минут нет архива $version в npm или релиза $TAG с sbom.cdx.json"
           exit 1
 
       - name: Скачать npm-архив и SBOM, сверить архив с npm
@@ -54,7 +59,8 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           file="1c-odata-mcp-$version.tgz"
-          curl -fsSL -o "$file" "https://registry.npmjs.org/1c-odata-mcp/-/$file"
+          # Повторы — на случай, если зеркало npm, отдавшее архив в ожидании выше, сменилось на ещё не получившее его.
+          curl -fsSL --retry 5 --retry-delay 15 --retry-all-errors -o "$file" "https://registry.npmjs.org/1c-odata-mcp/-/$file"
           expected="$(curl -fsS "https://registry.npmjs.org/1c-odata-mcp/$version" | jq -r .dist.integrity)"
           actual="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w0)"
           [ "$actual" = "$expected" ] || { echo "Архив не совпал с dist.integrity в npm"; exit 1; }
