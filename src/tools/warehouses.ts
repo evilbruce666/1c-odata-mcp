@@ -2,12 +2,17 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { CATALOGS } from "../config/mapping.js";
+import { resolveNames } from "../odata/accounting.js";
 import { fetchAllForAggregation } from "../odata/aggregate.js";
 import { groupPath, strictText, type ItemGroup } from "../odata/inventory.js";
 import { requireEntity } from "../odata/publication.js";
 import { refOf } from "../odata/settlements-aging.js";
 import { listWarehousesResultSchema } from "../schemas/output.js";
 import { databaseField, guard, ok } from "./_shared.js";
+
+/** Розничный вид цены магазина (УТ): поле склада и справочник видов цен. */
+const RETAIL_PRICE = "РозничныйВидЦены_Key";
+const PRICE_KINDS = "Catalog_ВидыЦен";
 
 /** Страница чтения справочника складов: короткие строки, обычно сотни записей — один запрос. */
 const PAGE = 5000;
@@ -25,7 +30,8 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
       description:
         "Список складов справочника: ref (Ref_Key — для warehouses в get_warehouse_stock и get_sales_register), name, " +
         "type (ТипСклада: РозничныйМагазин, ОптовыйСклад… — если поле есть в базе), path — путь папки, isFolder, " +
-        "deletionMark. Отбор: query — часть названия (без учёта регистра, ё как е), type — точный тип, kind — " +
+        "deletionMark, retailPriceType и retailPriceTypeRef — розничный вид цены магазина (в УТ, если задан: по нему " +
+        "магазин продаёт, цены — get_prices с этим видом). Отбор: query — часть названия (без учёта регистра, ё как е), type — точный тип, kind — " +
         "warehouses (по умолчанию), folders или all; помеченные на удаление не показываются без includeDeleted=true. " +
         "Здесь все склады, в том числе без остатка и продаж. Набор складов (например, основные склады магазинов) " +
         "собирайте по этим полям сами. count — всего; длинный список читайте с offset=nextOffset.",
@@ -54,7 +60,9 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
         const conn = ctx.db(database);
         const set = await requireEntity(conn, CATALOGS.warehouses, "Справочник «Склады»");
         const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
-        const optional = ["ТипСклада", "IsFolder", "Parent_Key", "DeletionMark"].filter((f) => props.has(f));
+        const optional = ["ТипСклада", "IsFolder", "Parent_Key", "DeletionMark", RETAIL_PRICE].filter((f) =>
+          props.has(f),
+        );
         const { rows } = await fetchAllForAggregation(
           conn,
           set,
@@ -65,6 +73,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
         const all = rows.map((r) => {
           const parent = refOf(r["Parent_Key"]);
           const typeValue = typeof r["ТипСклада"] === "string" && r["ТипСклада"] ? r["ТипСклада"] : undefined;
+          const priceType = refOf(r[RETAIL_PRICE]);
           return {
             ref: String(r["Ref_Key"]),
             name: String(r["Description"] ?? ""),
@@ -72,6 +81,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
             ...(parent ? { parent } : {}),
             isFolder: r["IsFolder"] === true,
             deletionMark: r["DeletionMark"] === true,
+            ...(priceType ? { retailPriceTypeRef: priceType } : {}),
           };
         });
         const folders: ItemGroup[] = all
@@ -82,6 +92,12 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
           const parent = w.parent ? folderOf.get(w.parent) : undefined;
           return parent ? groupPath(parent, folders) : undefined;
         };
+        // Названия видов цен — одним запросом и только если у складов они есть; сбой — без названий, ref остаётся.
+        const priceRefs = [...new Set(all.flatMap((w) => w.retailPriceTypeRef ?? []))];
+        const priceNames =
+          priceRefs.length && (await conn.available()).has(PRICE_KINDS)
+            ? await resolveNames(conn, PRICE_KINDS, priceRefs).catch(() => new Map<string, string>())
+            : new Map<string, string>();
         const needle = query ? strictText(query) : undefined;
         const selected = all
           .filter((w) => kind === "all" || (kind === "folders" ? w.isFolder : !w.isFolder))
@@ -90,6 +106,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
           .filter((w) => !needle || strictText(w.name).includes(needle))
           .map((w) => {
             const path = pathOf(w);
+            const priceName = w.retailPriceTypeRef ? priceNames.get(w.retailPriceTypeRef) : undefined;
             return {
               ref: w.ref,
               name: w.name,
@@ -97,6 +114,8 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
               ...(path ? { path } : {}),
               isFolder: w.isFolder,
               deletionMark: w.deletionMark,
+              ...(priceName ? { retailPriceType: priceName } : {}),
+              ...(w.retailPriceTypeRef ? { retailPriceTypeRef: w.retailPriceTypeRef } : {}),
             };
           })
           // Вторичный ключ обязателен: каждая страница считается заново.

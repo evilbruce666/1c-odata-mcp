@@ -13,6 +13,11 @@ afterEach(() => {
 const uuid = (kind: string, i: number) => `${kind}0000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
 const W = (i: number) => uuid("b", i);
 const EMPTY = "00000000-0000-0000-0000-000000000000";
+const PRICE = (i: number) => uuid("c", i);
+const PRICE_KINDS = [
+  { Ref_Key: PRICE(1), Description: "Розница" },
+  { Ref_Key: PRICE(2), Description: "Розница Тула" },
+];
 
 const WAREHOUSES = [
   {
@@ -31,12 +36,19 @@ const WAREHOUSES = [
     DeletionMark: false,
     ТипСклада: "",
   },
-  { Ref_Key: W(1), Description: "Магазин 1_основной", ТипСклада: "РозничныйМагазин", Parent_Key: W(91) },
+  {
+    Ref_Key: W(1),
+    Description: "Магазин 1_основной",
+    ТипСклада: "РозничныйМагазин",
+    Parent_Key: W(91),
+    РозничныйВидЦены_Key: PRICE(1),
+  },
   {
     Ref_Key: W(2),
     Description: "Магазин 1_подменный фонд",
     ТипСклада: "РозничныйМагазин",
     Parent_Key: W(91),
+    РозничныйВидЦены_Key: PRICE(2),
   },
   {
     Ref_Key: W(3),
@@ -59,7 +71,8 @@ async function setup(schema: FakeSchema = "ut11") {
     { READ_ONLY: "true" },
     {
       schema,
-      data: (q: FakeQuery) => (q.base === "Catalog_Склады" ? WAREHOUSES : undefined),
+      data: (q: FakeQuery) =>
+        q.base === "Catalog_Склады" ? WAREHOUSES : q.base === "Catalog_ВидыЦен" ? PRICE_KINDS : undefined,
     },
   );
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -93,6 +106,20 @@ describe("read.catalog.list_warehouses", () => {
     });
     expect(s.items.find((w) => w.ref === W(4))?.path).toBeUndefined();
     expect(s.items.some((w) => w.ref === W(5))).toBe(false);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("розничный вид цены магазина — ref и название, одним запросом к видам цен; без вида — без полей", async () => {
+    const { call, fake } = await setup();
+    const before = fake.requests.length;
+    const items = (await call()).structuredContent.items as Array<Record<string, unknown>>;
+    expect(items.find((w) => w["ref"] === W(1))).toMatchObject({
+      retailPriceType: "Розница",
+      retailPriceTypeRef: PRICE(1),
+    });
+    expect(items.find((w) => w["ref"] === W(2))).toMatchObject({ retailPriceType: "Розница Тула" });
+    expect(items.find((w) => w["ref"] === W(4))).not.toHaveProperty("retailPriceTypeRef");
+    expect(fake.requests.slice(before).filter((r) => r.resource === "Catalog_ВидыЦен")).toHaveLength(1);
     expect(fake.violations).toEqual([]);
   });
 

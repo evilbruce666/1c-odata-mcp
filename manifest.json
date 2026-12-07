@@ -3945,7 +3945,7 @@
     {
       "name": "read.catalog.list_warehouses",
       "title": "Склады",
-      "description": "Список складов справочника: ref (Ref_Key — для warehouses в get_warehouse_stock и get_sales_register), name, type (ТипСклада: РозничныйМагазин, ОптовыйСклад… — если поле есть в базе), path — путь папки, isFolder, deletionMark. Отбор: query — часть названия (без учёта регистра, ё как е), type — точный тип, kind — warehouses (по умолчанию), folders или all; помеченные на удаление не показываются без includeDeleted=true. Здесь все склады, в том числе без остатка и продаж. Набор складов (например, основные склады магазинов) собирайте по этим полям сами. count — всего; длинный список читайте с offset=nextOffset.",
+      "description": "Список складов справочника: ref (Ref_Key — для warehouses в get_warehouse_stock и get_sales_register), name, type (ТипСклада: РозничныйМагазин, ОптовыйСклад… — если поле есть в базе), path — путь папки, isFolder, deletionMark, retailPriceType и retailPriceTypeRef — розничный вид цены магазина (в УТ, если задан: по нему магазин продаёт, цены — get_prices с этим видом). Отбор: query — часть названия (без учёта регистра, ё как е), type — точный тип, kind — warehouses (по умолчанию), folders или all; помеченные на удаление не показываются без includeDeleted=true. Здесь все склады, в том числе без остатка и продаж. Набор складов (например, основные склады магазинов) собирайте по этим полям сами. count — всего; длинный список читайте с offset=nextOffset.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4031,6 +4031,12 @@
                 },
                 "deletionMark": {
                   "type": "boolean"
+                },
+                "retailPriceType": {
+                  "type": "string"
+                },
+                "retailPriceTypeRef": {
+                  "type": "string"
                 }
               },
               "required": [

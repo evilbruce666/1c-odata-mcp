@@ -543,6 +543,8 @@ export const listWarehousesResultSchema = z
           path: z.string().optional(),
           isFolder: z.boolean(),
           deletionMark: z.boolean(),
+          retailPriceType: z.string().optional(),
+          retailPriceTypeRef: z.string().optional(),
         })
         .passthrough(),
     ),
