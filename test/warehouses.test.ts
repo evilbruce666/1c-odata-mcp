@@ -123,6 +123,14 @@ describe("read.catalog.list_warehouses", () => {
     expect(fake.violations).toEqual([]);
   });
 
+  it("на странице без видов цен справочник видов цен не читается", async () => {
+    const { call, fake } = await setup();
+    const before = fake.requests.length;
+    const s = (await call({ type: "ОптовыйСклад" })).structuredContent;
+    expect(s.items.map((w) => w.ref)).toEqual([W(4)]);
+    expect(fake.requests.slice(before).some((r) => r.resource === "Catalog_ВидыЦен")).toBe(false);
+  });
+
   it("набор «основные склады магазинов» собирается из полей: три склада одного типа различаются названием", async () => {
     const { call } = await setup();
     const s = (await call({ type: "РозничныйМагазин", query: "_ОСНОВНОЙ" })).structuredContent;

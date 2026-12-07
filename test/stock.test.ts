@@ -507,6 +507,15 @@ describe("get_warehouse_stock: includeExpected — «Поступит», как 
     expect(s.totalExpected).toBe(41);
     // Прочее (возврат от клиента, 5) — только в expected: в пути 2 + 3, заказано 30 + 1.
     expect(s).toMatchObject({ totalInTransit: 5, totalOnOrder: 31, totalOnOrderOverdue: 30 });
+    // Разбивка и в итогах по складам: просроченный заказ — на офисном складе.
+    const w = (await call({ includeExpected: true, asOf: "2026-04-01", groupBy: "warehouse" }))
+      .structuredContent as unknown as { byWarehouse: Array<Record<string, unknown>> };
+    expect(w.byWarehouse.find((x) => x["warehouseRef"] === W(4))).toMatchObject({
+      expected: 30,
+      onOrder: 30,
+      onOrderOverdue: 30,
+      inTransit: 0,
+    });
     const item = (s.items as unknown as (StockItem & Record<string, unknown>)[]).find((i) => i.ref === I(1))!;
     expect(item).toMatchObject({ expected: 32, inTransit: 2, onOrder: 30, onOrderOverdue: 30 });
     expect(item["expectedDate"]).toBe("2026-02-01");

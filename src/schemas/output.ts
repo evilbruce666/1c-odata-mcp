@@ -962,6 +962,7 @@ export const getStockResultSchema = z
             expected: z.number().optional(),
             inTransit: z.number().optional(),
             onOrder: z.number().optional(),
+            onOrderOverdue: z.number().optional(),
           })
           .passthrough(),
       )
@@ -993,6 +994,7 @@ export const getStockResultSchema = z
             expected: z.number().optional(),
             inTransit: z.number().optional(),
             onOrder: z.number().optional(),
+            onOrderOverdue: z.number().optional(),
           })
           .passthrough(),
       )

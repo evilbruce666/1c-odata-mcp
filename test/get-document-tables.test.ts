@@ -114,6 +114,7 @@ describe("get_document: длинная табличная часть", () => {
     )!;
     expect(cut.nextOffset).toBe(cut.returned);
     expect(String(s["note"])).not.toContain("продолжения нет");
+    expect(String(s["note"])).toContain(`table=ВидыЦен и offset=${cut.nextOffset}`);
     const seen = (s["ВидыЦен"] as Array<{ LineNumber: string }>).map((r) => Number(r.LineNumber));
     let offset: number | undefined = cut.nextOffset;
     for (let calls = 0; offset !== undefined && calls < 20; calls++) {
@@ -128,6 +129,17 @@ describe("get_document: длинная табличная часть", () => {
       offset = page["nextOffset"] as number | undefined;
     }
     expect(seen).toEqual(Array.from({ length: 300 }, (_, i) => i + 1));
+  });
+
+  it("offset без table — отказ с подсказкой, а не та же первая страница; 1С не читается", async () => {
+    const { result, queries } = await callTool(
+      "read.document.get_document",
+      { entitySet: SET, ref: REF, offset: 184 },
+      data(),
+    );
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("table");
+    expect(queries).toHaveLength(0);
   });
 
   it("короткий документ — как раньше, без среза", async () => {

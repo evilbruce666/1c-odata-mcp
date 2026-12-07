@@ -196,7 +196,7 @@ describe("настоящий клиент по настоящему сокету
     await server.close();
   });
 
-  it("health_check не показывает адрес базы", async () => {
+  it("health_check не показывает адрес базы и логин 1С", async () => {
     const { server, client } = await serve();
     const r = (await client.callTool({ name: "read.system.health_check", arguments: {} })) as {
       isError?: boolean;
@@ -206,6 +206,7 @@ describe("настоящий клиент по настоящему сокету
     expect(r.isError).toBeFalsy();
     expect(r.structuredContent["baseUrl"]).toBeUndefined();
     expect(r.content[0]!.text).not.toContain("baseUrl");
+    expect(r.structuredContent).not.toHaveProperty("login");
     // Версия коннектора — та, что в package.json и в serverInfo: по ней видно, обновился ли он.
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
     expect(r.structuredContent["serverVersion"]).toBe(pkg.version);

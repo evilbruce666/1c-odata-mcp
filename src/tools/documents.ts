@@ -503,8 +503,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         "служебных ключей, с названиями рядом со ссылками (Контрагент_Название, Номенклатура_Название…): так короче " +
         "и понятнее; без него — сущность 1С как есть. У Document_РегламентнаяОперация выполнение показывает " +
         "Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary. " +
-        "Длинная табличная часть не помещается в ответ целиком: тогда в truncatedLists — сколько строк в ней всего, " +
-        "сколько показано и nextOffset; остальные читайте с table=<имя табличной части> и offset=nextOffset.",
+        "Длинная табличная часть не помещается в ответ целиком: самая длинная срезана — её имя в listField, " +
+        "продолжение в nextOffset; у остальных срезанных — nextOffset в truncatedLists. Дочитывайте тем же вызовом " +
+        "с table=<имя табличной части> и offset=nextOffset (без table offset — отказ).",
       inputSchema: z.object({
         database: databaseField,
         entitySet: z.string().describe("Имя документа, напр. Document_РеализацияТоваровУслуг"),
@@ -544,6 +545,12 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
     },
     ({ database, entitySet, ref, compact, includeBinary, table, offset, limit }) =>
       guard("read.document.get_document", async () => {
+        // offset — строка табличной части: без table документ отдаётся с начала, и клиент получил бы ту же страницу.
+        if (offset > 0 && table === undefined)
+          throw new InputError(
+            "offset без table не действует: укажите table — имя табличной части из listField или truncatedLists " +
+              "(напр. table=Товары) — и offset=nextOffset.",
+          );
         const conn = ctx.db(database);
         await requirePublished(conn, entitySet);
         const path = `${entitySet}(guid'${ref.replace(/[{}']/g, "")}')${buildQuery({})}`;

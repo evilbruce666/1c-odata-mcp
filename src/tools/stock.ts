@@ -42,6 +42,7 @@ const expectedTotals = (lines: readonly WarehouseStockLine[]) => ({
   expected: sum(lines, "expected"),
   inTransit: sum(lines, "inTransit"),
   onOrder: sum(lines, "onOrder"),
+  onOrderOverdue: sum(lines, "onOrderOverdue"),
 });
 
 export function registerStockTools(server: McpServer, ctx: ServerContext): void {

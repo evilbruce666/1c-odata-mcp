@@ -5,6 +5,7 @@ import { CATALOGS } from "../config/mapping.js";
 import { resolveNames } from "../odata/accounting.js";
 import { fetchAllForAggregation } from "../odata/aggregate.js";
 import { groupPath, strictText, type ItemGroup } from "../odata/inventory.js";
+import { callPageStart } from "../odata/call-context.js";
 import { requireEntity } from "../odata/publication.js";
 import { refOf } from "../odata/settlements-aging.js";
 import { listWarehousesResultSchema } from "../schemas/output.js";
@@ -92,12 +93,6 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
           const parent = w.parent ? folderOf.get(w.parent) : undefined;
           return parent ? groupPath(parent, folders) : undefined;
         };
-        // Названия видов цен — одним запросом и только если у складов они есть; сбой — без названий, ref остаётся.
-        const priceRefs = [...new Set(all.flatMap((w) => w.retailPriceTypeRef ?? []))];
-        const priceNames =
-          priceRefs.length && (await conn.available()).has(PRICE_KINDS)
-            ? await resolveNames(conn, PRICE_KINDS, priceRefs).catch(() => new Map<string, string>())
-            : new Map<string, string>();
         const needle = query ? strictText(query) : undefined;
         const selected = all
           .filter((w) => kind === "all" || (kind === "folders" ? w.isFolder : !w.isFolder))
@@ -106,7 +101,6 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
           .filter((w) => !needle || strictText(w.name).includes(needle))
           .map((w) => {
             const path = pathOf(w);
-            const priceName = w.retailPriceTypeRef ? priceNames.get(w.retailPriceTypeRef) : undefined;
             return {
               ref: w.ref,
               name: w.name,
@@ -114,7 +108,6 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
               ...(path ? { path } : {}),
               isFolder: w.isFolder,
               deletionMark: w.deletionMark,
-              ...(priceName ? { retailPriceType: priceName } : {}),
               ...(w.retailPriceTypeRef ? { retailPriceTypeRef: w.retailPriceTypeRef } : {}),
             };
           })
@@ -126,6 +119,23 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
               a.ref.localeCompare(b.ref),
           );
 
+        // Названия видов цен — только для строк этой страницы, одним запросом и если виды цен есть; сбой — без
+        // названий, ref остаётся.
+        const page = selected.slice(0, limit);
+        const priceRefs = [
+          ...new Set(page.slice(callPageStart()).flatMap((w) => w.retailPriceTypeRef ?? [])),
+        ];
+        const priceNames =
+          priceRefs.length && (await conn.available()).has(PRICE_KINDS)
+            ? await resolveNames(conn, PRICE_KINDS, priceRefs).catch(() => new Map<string, string>())
+            : new Map<string, string>();
+        const items = page.map((w) => {
+          const name = w.retailPriceTypeRef ? priceNames.get(w.retailPriceTypeRef) : undefined;
+          if (!name) return w;
+          // Название — рядом со ссылкой, перед ней: порядок полей как в описании.
+          const { retailPriceTypeRef, ...rest } = w;
+          return { ...rest, retailPriceType: name, retailPriceTypeRef };
+        });
         const notes: string[] = [];
         if (type && !props.has("ТипСклада"))
           notes.push("В справочнике складов этой базы нет поля ТипСклада: отбор по типу ничего не нашёл.");
@@ -135,7 +145,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
           // Всего, а не на странице: сколько в этом ответе — длина списка и returned.
           count: selected.length,
           ...(notes.length ? { note: notes.join(" ") } : {}),
-          items: selected.slice(0, limit),
+          items,
           scan: { rowsScanned: rows.length, elapsedMs: Date.now() - t0 },
         });
       }),

@@ -67,7 +67,8 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
       description:
         "Проверяет доступность OData-сервиса 1С и корректность авторизации для выбранной базы. " +
         "Перечитывает $metadata и обновляет кеш схемы; возвращает версию OData и число видимых объектов. " +
-        "Какая это база: publication — имя публикации 1С, login — пользователь 1С, под которым работает коннектор, " +
+        "Какая это база: publication — имя публикации 1С, login — пользователь 1С, под которым работает коннектор " +
+        "(при подключении по сети не показывается, как и адрес), " +
         "organizations — организации базы с ИНН (интеграция может сверить их с ожидаемыми перед работой). " +
         "Вызывайте первым, если другие инструменты выдают ошибки.",
       inputSchema: z.object({ database: databaseField }),
@@ -93,10 +94,11 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
           entityCount: meta.entities.size,
           // Адрес базы нужен при настройке на своём компьютере; держателю токена и модели в сети он ни к чему.
           ...(conn.behavior.networkTransport ? {} : { baseUrl: conn.cfg.baseUrl }),
-          // Какая это база и под кем: имя публикации без адреса сервера и логин без пароля — видно и по сети, чтобы
-          // интеграция не перепутала тестовую базу с рабочей.
+          // Какая это база: имя публикации без адреса сервера и организации — видно и по сети, чтобы интеграция не
+          // перепутала тестовую базу с рабочей.
           ...(publicationOf(conn.cfg.baseUrl) ? { publication: publicationOf(conn.cfg.baseUrl) } : {}),
-          login: conn.cfg.username,
+          // Логин — как адрес базы: держателю токена в сети ни к чему, локальной интеграции нужен.
+          ...(conn.behavior.networkTransport ? {} : { login: conn.cfg.username }),
           ...(organizations
             ? {
                 organizations: organizations.map((o) => ({ name: o.name, ...(o.inn ? { inn: o.inn } : {}) })),

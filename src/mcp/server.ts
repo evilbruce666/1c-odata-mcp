@@ -399,7 +399,13 @@ export function limitResponseSize(
   const listed = (list: ListCut[]) => list.map((c) => `${c.path} — ${c.returned} из ${c.total}`).join(", ");
   const cutHint = [
     open.length
-      ? `Списки показаны не полностью: ${listed(open)}. Остальное — ${o.continuation}=nextOffset из truncatedLists.`
+      ? `Списки показаны не полностью: ${open
+          .map(
+            (c) =>
+              `${c.path} — ${c.returned} из ${c.total}, остальное — ` +
+              `${o.continuation?.replace("«имя списка»", c.path)}=${c.nextOffset}`,
+          )
+          .join("; ")}.`
       : "",
     closed.length
       ? `Списки показаны не полностью, продолжения нет: ${listed(closed)}. Уточните отбор или период.`
