@@ -963,6 +963,8 @@ export const getStockResultSchema = z
             inTransit: z.number().optional(),
             onOrder: z.number().optional(),
             onOrderOverdue: z.number().optional(),
+            reserved: z.number().optional(),
+            available: z.number().optional(),
           })
           .passthrough(),
       )
@@ -978,6 +980,8 @@ export const getStockResultSchema = z
     totalInTransit: z.number().optional(),
     totalOnOrder: z.number().optional(),
     totalOnOrderOverdue: z.number().optional(),
+    totalReserved: z.number().optional(),
+    totalAvailable: z.number().optional(),
     count: z.number(),
     snapshot: z.string().optional(),
     dataChanged: z.boolean().optional(),
@@ -995,6 +999,8 @@ export const getStockResultSchema = z
             inTransit: z.number().optional(),
             onOrder: z.number().optional(),
             onOrderOverdue: z.number().optional(),
+            reserved: z.number().optional(),
+            available: z.number().optional(),
           })
           .passthrough(),
       )
@@ -1018,6 +1024,8 @@ export const getStockResultSchema = z
           inTransit: z.number().optional(),
           onOrder: z.number().optional(),
           onOrderOverdue: z.number().optional(),
+          reserved: z.number().optional(),
+          available: z.number().optional(),
           expectedDate: z.string().optional(),
           toShip: z.number(),
         })

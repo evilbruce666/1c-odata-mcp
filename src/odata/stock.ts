@@ -112,8 +112,9 @@ export function readExpectedBalance(
             "Заказ_Type",
             "ДатаСобытия",
             "ПоступитBalance",
+            "РезервироватьНаСкладеBalance",
           ],
-          filter: "ПоступитBalance ne 0",
+          filter: "ПоступитBalance ne 0 or РезервироватьНаСкладеBalance ne 0",
         },
         `поступит на ${args.asOf ?? "сейчас"}`,
       );
@@ -179,6 +180,13 @@ export interface WarehouseStockLine {
   onOrder?: number;
   /** Часть onOrder с датой поступления раньше даты остатков: заказ не закрыт, а товар так и не пришёл. */
   onOrderOverdue?: number;
+  /**
+   * Резерв со склада под заказы клиентов («Резервировать на складе» того же регистра) и доступно = в наличии − резерв.
+   * toShip не вычитается: на копии УТ резерв заказа «К отгрузке» остаётся в резерве, а «к отгрузке» в «Товарах на
+   * складах» появляется по ордерной схеме — вычет обоих задвоил бы его.
+   */
+  reserved?: number;
+  available?: number;
   /** Самая ранняя дата поступления по строкам «Поступит» (может быть в прошлом). */
   expectedDate?: string;
 }
@@ -211,7 +219,7 @@ export function aggregateWarehouseStock(
       ...(warehouseRef ? { warehouseRef } : {}),
       inStock: 0,
       toShip: 0,
-      ...(withExpected ? { expected: 0, inTransit: 0, onOrder: 0, onOrderOverdue: 0 } : {}),
+      ...(withExpected ? { expected: 0, inTransit: 0, onOrder: 0, onOrderOverdue: 0, reserved: 0 } : {}),
     };
     line.inStock += num(r["ВНаличииBalance"]);
     line.toShip += num(r["КОтгрузкеBalance"]);
@@ -220,6 +228,7 @@ export function aggregateWarehouseStock(
       const kind = expectedKind(r["Заказ_Type"]);
       const date = eventDate(r["ДатаСобытия"]);
       line.expected = (line.expected ?? 0) + n;
+      line.reserved = (line.reserved ?? 0) + num(r["РезервироватьНаСкладеBalance"]);
       if (kind === "inTransit") line.inTransit = (line.inTransit ?? 0) + n;
       if (kind === "onOrder") {
         line.onOrder = (line.onOrder ?? 0) + n;
@@ -240,10 +249,12 @@ export function aggregateWarehouseStock(
             inTransit: qty(l.inTransit ?? 0),
             onOrder: qty(l.onOrder ?? 0),
             onOrderOverdue: qty(l.onOrderOverdue ?? 0),
+            reserved: qty(l.reserved ?? 0),
+            available: qty(l.inStock - (l.reserved ?? 0)),
           }
         : {}),
     }))
-    .filter((l) => l.inStock !== 0 || l.toShip !== 0 || !!l.expected);
+    .filter((l) => l.inStock !== 0 || l.toShip !== 0 || !!l.expected || !!l.reserved);
 }
 
 export interface Warehouse {

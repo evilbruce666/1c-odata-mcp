@@ -92,7 +92,7 @@ const exp = (
   item: string,
   wh: string,
   expected: number,
-  o: { ch?: string; order?: string; date?: string; whType?: string } = {},
+  o: { ch?: string; order?: string; date?: string; whType?: string; reserved?: number } = {},
 ) => ({
   Номенклатура_Key: item,
   Характеристика_Key: o.ch ?? EMPTY,
@@ -101,6 +101,7 @@ const exp = (
   Заказ_Type: o.order ?? TRANSFER,
   ДатаСобытия: o.date ?? "2026-03-01T00:00:00",
   ПоступитBalance: expected,
+  РезервироватьНаСкладеBalance: o.reserved ?? 0,
 });
 const EXPECTED = [
   exp(I(1), W(1), 2), // перемещение в пути на основной магазина
@@ -113,6 +114,12 @@ const EXPECTED = [
   }),
   // Заказ поставщику на подразделение: склад составной, это не остаток склада — в итог не входит.
   exp(I(3), W(1), 100, { order: SUPPLIER_ORDER, whType: "StandardODATA.Catalog_СтруктураПредприятия" }),
+  // Резерв со склада под заказ клиента: «Поступит» ноль, строка — только резерв.
+  exp(I(1), W(1), 0, {
+    order: "StandardODATA.Document_ЗаказКлиента",
+    date: "0001-01-01T00:00:00",
+    reserved: 2,
+  }),
 ];
 
 const expectedQueries: FakeQuery[] = [];
@@ -481,6 +488,11 @@ describe("get_warehouse_stock: includeExpected — «Поступит», как 
       s.items.find((i) => i.ref === ref && i.warehouseRef === wh && (ch ? i.characteristicRef === ch : true));
     expect(line(I(1), W(1))).toMatchObject({ inStock: 5, expected: 2 });
     expect(line(I(1), W(1))).toMatchObject({ inTransit: 2, onOrder: 0, expectedDate: "2026-03-01" });
+    // Доступно = в наличии − резерв со склада; «к отгрузке» не вычитается.
+    expect(line(I(1), W(1))).toMatchObject({ inStock: 5, reserved: 2, available: 3 });
+    expect(line(I(5), W(2))).toMatchObject({ reserved: 0, available: 0 });
+    expect(s).toMatchObject({ totalReserved: 2 });
+    expect((s as unknown as Record<string, number>)["totalAvailable"]).toBe(plain.totalInStock - 2);
     // Заказ поставщику с датой после даты остатков — не просрочен.
     expect(line(I(2), W(1), C(1))).toMatchObject({ inStock: 2, expected: 1, inTransit: 0, onOrder: 1 });
     expect(line(I(2), W(1), C(1))).not.toHaveProperty("onOrderOverdue");
@@ -494,7 +506,9 @@ describe("get_warehouse_stock: includeExpected — «Поступит», как 
       ]),
     );
     // 1С отбирает строки сама, склады — в коде (составной «Склад»).
-    expect(expectedQueries.at(-1)?.params.get("$filter")).toBe("ПоступитBalance ne 0");
+    expect(expectedQueries.at(-1)?.params.get("$filter")).toBe(
+      "ПоступитBalance ne 0 or РезервироватьНаСкладеBalance ne 0",
+    );
     expect(expectedQueries.at(-1)?.args["Condition"]).toBeUndefined();
     expect(fake.violations).toEqual([]);
   });

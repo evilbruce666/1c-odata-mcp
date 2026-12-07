@@ -33,7 +33,8 @@ const GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 
 type Line = WarehouseStockLine & { itemRef: string };
 
-type QtyField = "inStock" | "toShip" | "expected" | "inTransit" | "onOrder" | "onOrderOverdue";
+type QtyField =
+  "inStock" | "toShip" | "expected" | "inTransit" | "onOrder" | "onOrderOverdue" | "reserved" | "available";
 const sum = (lines: readonly WarehouseStockLine[], field: QtyField) =>
   qty(lines.reduce((t, l) => t + (l[field] ?? 0), 0));
 
@@ -43,6 +44,8 @@ const expectedTotals = (lines: readonly WarehouseStockLine[]) => ({
   inTransit: sum(lines, "inTransit"),
   onOrder: sum(lines, "onOrder"),
   onOrderOverdue: sum(lines, "onOrderOverdue"),
+  reserved: sum(lines, "reserved"),
+  available: sum(lines, "available"),
 });
 
 export function registerStockTools(server: McpServer, ctx: ServerContext): void {
@@ -66,7 +69,8 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
         "expected — «Поступит» регистра «Запасы и потребности» (колонка «Ожидается» отчёта «Остатки и доступность " +
         "товаров»), отдельно от inStock: inTransit — перемещения в пути на этот склад, onOrder — заказы поставщикам " +
         "(товар ещё не куплен), onOrderOverdue — часть onOrder с прошедшей датой поступления (незакрытый заказ), " +
-        "expectedDate — самая ранняя дата поступления. count — всего позиций; " +
+        "expectedDate — самая ранняя дата поступления; reserved — резерв со склада под заказы клиентов, available — " +
+        "доступно (inStock − reserved), как «Доступно» без учёта поступлений. count — всего позиций; " +
         "длинный список читайте с offset=nextOffset, пока он есть: следующие страницы в течение минуты берут строки " +
         "первой, регистр заново не читается.",
       inputSchema: z.object({
@@ -115,7 +119,8 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
           .default(false)
           .describe(
             "true — добавить expected: сколько поступит на склад, как «Ожидается» в отчёте УТ, с разбивкой на " +
-              "inTransit (в пути) и onOrder (заказано у поставщиков). Ещё один запрос к 1С",
+              "inTransit (в пути) и onOrder (заказано у поставщиков), и резерв со склада (reserved) с доступным остатком " +
+              "(available). Ещё один запрос к 1С",
           ),
         limit: z.number().int().positive().max(1000).default(200).describe("Сколько позиций вернуть"),
         snapshot: snapshotField,
@@ -229,6 +234,8 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
                   inTransit: l.inTransit ?? 0,
                   onOrder: l.onOrder ?? 0,
                   ...(l.onOrderOverdue ? { onOrderOverdue: l.onOrderOverdue } : {}),
+                  reserved: l.reserved ?? 0,
+                  available: l.available ?? l.inStock,
                   ...(l.expectedDate ? { expectedDate: l.expectedDate } : {}),
                 }
               : {}),
@@ -324,6 +331,8 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
                 totalInTransit: sum(sel.lines, "inTransit"),
                 totalOnOrder: sum(sel.lines, "onOrder"),
                 totalOnOrderOverdue: sum(sel.lines, "onOrderOverdue"),
+                totalReserved: sum(sel.lines, "reserved"),
+                totalAvailable: sum(sel.lines, "available"),
               }
             : {}),
           // Всего, а не на странице: сколько в этом ответе — длина списка и returned.
