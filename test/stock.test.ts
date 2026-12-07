@@ -539,6 +539,45 @@ describe("get_warehouse_stock: includeExpected — «Поступит», как 
     ).not.toHaveProperty("expectedDate");
   });
 
+  it("резерв изменился между вызовами — dataChanged, хотя остаток и «Поступит» прежние", async () => {
+    const { call } = await setup();
+    const first = (await call({ includeExpected: true })).structuredContent as unknown as Record<
+      string,
+      unknown
+    >;
+    const reserve = EXPECTED.at(-1)!;
+    const was = reserve.РезервироватьНаСкладеBalance;
+    reserve.РезервироватьНаСкладеBalance = was + 5;
+    try {
+      const again = (await call({ includeExpected: true, snapshot: first["snapshot"] }))
+        .structuredContent as unknown as Record<string, unknown>;
+      expect(again["totalReserved"]).toBe((first["totalReserved"] as number) + 5);
+      expect(again["totalExpected"]).toBe(first["totalExpected"]);
+      expect(again["dataChanged"]).toBe(true);
+    } finally {
+      reserve.РезервироватьНаСкладеBalance = was;
+    }
+  });
+
+  it("резерв без остатка — отрицательный available и пояснение", async () => {
+    const { call } = await setup();
+    const reserve = EXPECTED.at(-1)!;
+    const was = reserve.РезервироватьНаСкладеBalance;
+    reserve.РезервироватьНаСкладеBalance = 50;
+    try {
+      const r = await call({ includeExpected: true, warehouses: [W(1)], groupBy: "warehouse" });
+      const s = r.structuredContent as unknown as { items: Array<Record<string, unknown>>; note?: string };
+      expect(s.items.find((i) => i["ref"] === I(1))).toMatchObject({
+        inStock: 5,
+        reserved: 50,
+        available: -45,
+      });
+      expect(s.note).toContain("Отрицательный available");
+    } finally {
+      reserve.РезервироватьНаСкладеBalance = was;
+    }
+  });
+
   it("регистр «Запасы и потребности» не опубликован в УТ — отказ с названием регистра, а не тихий ноль", async () => {
     const { call } = await setup({ hidden: ["AccumulationRegister_ЗапасыИПотребности"] });
     const r = await call({ includeExpected: true });

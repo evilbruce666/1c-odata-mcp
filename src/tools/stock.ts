@@ -57,7 +57,7 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
         "Остатки товаров по регистру «Товары на складах» (оперативный учёт по складам: УТ 11, КА 2, ERP 2; проверено на " +
         "УТ 11.5). В УТ нет Хозрасчётного: количество по складам — здесь, стоимость по регистру «Себестоимость товаров» — " +
         "get_inventory; в Бухгалтерии, КА и ERP остатки по счетам с суммами — get_inventory. Только количество: inStock — в наличии, toShip — к отгрузке " +
-        "(зарезервировано под отгрузку, ещё на складе); сумм в этом регистре нет. Назначение, помещение, серия и партия " +
+        "(по ордерной схеме, ещё на складе; резерв под заказы клиентов — reserved с includeExpected); сумм в этом регистре нет. Назначение, помещение, серия и партия " +
         "сворачиваются. По умолчанию — текущие остатки, asOf=YYYY-MM-DD — на конец даты. warehouses — Ref_Key складов " +
         "(ответ перечисляет их с типом в warehouseFilter); Ref_Key и типы складов с остатком — в byWarehouse при " +
         "groupBy=warehouse на первой странице (у сети в сотни складов он может не поместиться — см. truncatedLists, сузьте " +
@@ -69,8 +69,8 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
         "expected — «Поступит» регистра «Запасы и потребности» (колонка «Ожидается» отчёта «Остатки и доступность " +
         "товаров»), отдельно от inStock: inTransit — перемещения в пути на этот склад, onOrder — заказы поставщикам " +
         "(товар ещё не куплен), onOrderOverdue — часть onOrder с прошедшей датой поступления (незакрытый заказ), " +
-        "expectedDate — самая ранняя дата поступления; reserved — резерв со склада под заказы клиентов, available — " +
-        "доступно (inStock − reserved), как «Доступно» без учёта поступлений. count — всего позиций; " +
+        "expectedDate — самая ранняя дата поступления; reserved — резерв со склада под заказы клиентов («Резервировать " +
+        "на складе»), available — inStock − reserved (toShip не вычитается; отрицательный — резерв больше остатка). count — всего позиций; " +
         "длинный список читайте с offset=nextOffset, пока он есть: следующие страницы в течение минуты берут строки " +
         "первой, регистр заново не читается.",
       inputSchema: z.object({
@@ -276,11 +276,20 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
             count: withItem.length,
             inStock: sum(sel.lines, "inStock"),
             toShip: sum(sel.lines, "toShip"),
-            ...(includeExpected ? { expected: sum(sel.lines, "expected") } : {}),
+            // Резерв меняется заказом клиента без движения остатка и «Поступит»: без него в метке склейка
+            // страниц с разным резервом прошла бы без dataChanged.
+            ...(includeExpected
+              ? { expected: sum(sel.lines, "expected"), reserved: sum(sel.lines, "reserved") }
+              : {}),
           },
           snapshot,
         );
         if (changes.note) notes.unshift(changes.note);
+        if (includeExpected && sel.lines.some((l) => (l.available ?? 0) < 0))
+          notes.push(
+            "Отрицательный available — резерв под заказы клиентов больше остатка на складе (товар ещё не пришёл " +
+              "или остаток уже списан).",
+          );
         const noItem = sel.lines.filter((l) => !l.itemRef);
         if (noItem.length) notes.push("Строки без номенклатуры не показаны, но входят в итоги.");
 
