@@ -1,0 +1,156 @@
+import type { Connection } from "../context.js";
+import type { ODataEntity } from "../types/odata.js";
+import { fetchAllForAggregation } from "./aggregate.js";
+import { pageCached } from "./cache.js";
+import { callPageStart } from "./call-context.js";
+import { num, readByRefs } from "./accounting.js";
+import { requireEntity } from "./publication.js";
+import { refOf } from "./settlements-aging.js";
+import { balancePath, qty } from "./stock.js";
+
+/**
+ * Незакрытые заказы поставщикам (УТ 11; проверено на копии рабочей УТ 11.5): остатки регистра «Заказы поставщикам»
+ * по строкам заказа и шапки заказов — партнёр, номер, дата, ожидаемая дата поступления.
+ */
+
+export const SUPPLIER_ORDERS_REGISTER = "AccumulationRegister_ЗаказыПоставщикам";
+export const SUPPLIER_ORDERS_LABEL = "Регистр накопления «Заказы поставщикам»";
+export const SUPPLIER_ORDER_DOCUMENT = "Document_ЗаказПоставщику";
+const DOCUMENT_LABEL = "Документ «Заказ поставщику»";
+
+/** Не больше складов и партнёров за вызов: отбор идёт в коде, но длинный список в запросе — почти всегда ошибка. */
+export const MAX_SUPPLIER_ORDER_FILTER = 100;
+
+const SELECT = [
+  "ЗаказПоставщику_Key",
+  "Номенклатура_Key",
+  "Характеристика_Key",
+  "КодСтроки",
+  "Склад_Key",
+  "ЗаказаноBalance",
+  "КОформлениюBalance",
+  "СуммаBalance",
+];
+const HEADER_SELECT = [
+  "Ref_Key",
+  "Number",
+  "Date",
+  "Партнер_Key",
+  "Контрагент_Key",
+  "ДатаПоступления",
+  "ЖелаемаяДатаПоступления",
+];
+
+export interface SupplierOrderLine {
+  orderRef: string;
+  /** Номер и дата заказа; нет шапки (удалена или недоступна) — пусто. */
+  orderNumber?: string;
+  orderDate?: string;
+  partnerRef?: string;
+  counterpartyRef?: string;
+  itemRef?: string;
+  characteristicRef?: string;
+  warehouseRef?: string;
+  lineCode: number;
+  ordered: number;
+  notReceived: number;
+  amount: number;
+  expectedDate?: string;
+  /** Шапка заказа не найдена: партнёр и даты неизвестны. */
+  noHeader: boolean;
+}
+
+/** Дата 1С (YYYY-MM-DD...) без времени; пустая дата 1С (0001-01-01) и мусор — нет даты. */
+export function dayOf(value: unknown): string | undefined {
+  const day = String(value ?? "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && !day.startsWith("0001") ? day : undefined;
+}
+
+/** Ref_Key без фигурных скобок и в нижнем регистре: так одна ссылка сравнивается независимо от записи. */
+export const normRef = (ref: string): string => ref.trim().replace(/[{}]/g, "").toLowerCase();
+
+const money = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Строки незакрытых заказов. Регистр — одним запросом с отбором «КОформлению ≠ 0» на стороне 1С, шапки заказов —
+ * пачками по Ref_Key. Отбор по складам — в коде, до чтения шапок. Следующие страницы списка берут эти же строки
+ * (pageCached), а не читают регистр заново.
+ */
+export function readSupplierOrderLines(
+  conn: Connection,
+  args: { warehouses?: readonly string[] | undefined },
+): Promise<SupplierOrderLine[]> {
+  const warehouses = [...new Set((args.warehouses ?? []).map(normRef))].sort();
+  return pageCached(conn, `supplier-orders:${warehouses.join(",")}`, callPageStart() === 0, async () => {
+    const register = await requireEntity(conn, [SUPPLIER_ORDERS_REGISTER], SUPPLIER_ORDERS_LABEL);
+    const documents = await requireEntity(conn, [SUPPLIER_ORDER_DOCUMENT], DOCUMENT_LABEL);
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      balancePath(register),
+      { select: SELECT, filter: "КОформлениюBalance ne 0" },
+      "незакрытые заказы поставщикам",
+    );
+    const allowed = warehouses.length ? new Set(warehouses) : undefined;
+    const own = rows.filter((r) => {
+      if (!refOf(r["ЗаказПоставщику_Key"])) return false;
+      if (!allowed) return true;
+      const wh = refOf(r["Склад_Key"]);
+      return !!wh && allowed.has(normRef(wh));
+    });
+    const orderRefs = [...new Set(own.flatMap((r) => refOf(r["ЗаказПоставщику_Key"]) ?? []))];
+    const headers = await readByRefs(conn, documents, orderRefs, HEADER_SELECT);
+    const byRef = new Map([...headers].map(([ref, h]) => [normRef(ref), h] as const));
+    return own.map((r) => lineOf(r, byRef.get(normRef(String(r["ЗаказПоставщику_Key"])))));
+  });
+}
+
+function lineOf(r: ODataEntity, header: ODataEntity | undefined): SupplierOrderLine {
+  const itemRef = refOf(r["Номенклатура_Key"]);
+  const characteristicRef = refOf(r["Характеристика_Key"]);
+  const warehouseRef = refOf(r["Склад_Key"]);
+  const partnerRef = refOf(header?.["Партнер_Key"]);
+  const counterpartyRef = refOf(header?.["Контрагент_Key"]);
+  const orderDate = dayOf(header?.["Date"]);
+  // Фактическая дата поступления важнее желаемой; пустая (0001-01-01) — берётся желаемая.
+  const expectedDate = dayOf(header?.["ДатаПоступления"]) ?? dayOf(header?.["ЖелаемаяДатаПоступления"]);
+  const number = header?.["Number"];
+  return {
+    orderRef: String(r["ЗаказПоставщику_Key"]),
+    ...(typeof number === "string" && number ? { orderNumber: number } : {}),
+    ...(orderDate ? { orderDate } : {}),
+    ...(partnerRef ? { partnerRef } : {}),
+    ...(counterpartyRef ? { counterpartyRef } : {}),
+    ...(itemRef ? { itemRef } : {}),
+    ...(characteristicRef ? { characteristicRef } : {}),
+    ...(warehouseRef ? { warehouseRef } : {}),
+    lineCode: num(r["КодСтроки"]),
+    ordered: qty(num(r["ЗаказаноBalance"])),
+    notReceived: qty(num(r["КОформлениюBalance"])),
+    amount: money(num(r["СуммаBalance"])),
+    ...(expectedDate ? { expectedDate } : {}),
+    noHeader: !header,
+  };
+}
+
+/** Просрочена: ожидаемая дата есть и раньше сегодняшней. Без даты — не просрочена. */
+export const isOverdue = (l: Pick<SupplierOrderLine, "expectedDate">, today: string): boolean =>
+  !!l.expectedDate && l.expectedDate < today;
+
+const cmpStr = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * Порядок строк: ожидаемая дата по возрастанию (без даты — в конце), затем дата и номер заказа, номенклатура,
+ * характеристика. Хвостовые ключи нужны для детерминизма: каждая страница считается заново.
+ */
+export function compareSupplierOrderLines(a: SupplierOrderLine, b: SupplierOrderLine): number {
+  return (
+    cmpStr(a.expectedDate ?? "9999-99-99", b.expectedDate ?? "9999-99-99") ||
+    cmpStr(a.orderDate ?? "9999-99-99", b.orderDate ?? "9999-99-99") ||
+    cmpStr(a.orderNumber ?? "", b.orderNumber ?? "") ||
+    cmpStr(a.itemRef ?? "", b.itemRef ?? "") ||
+    cmpStr(a.characteristicRef ?? "", b.characteristicRef ?? "") ||
+    cmpStr(a.orderRef.toLowerCase(), b.orderRef.toLowerCase()) ||
+    a.lineCode - b.lineCode ||
+    cmpStr(a.warehouseRef ?? "", b.warehouseRef ?? "")
+  );
+}

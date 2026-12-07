@@ -1025,6 +1025,44 @@ export const getStockResultSchema = z
   })
   .passthrough();
 
+export const getOpenSupplierOrdersResultSchema = z
+  .object({
+    database: z.string(),
+    today: z.string(),
+    count: z.number(),
+    orders: z.number(),
+    totalOrdered: z.number(),
+    totalNotReceived: z.number(),
+    totalAmount: z.number(),
+    totalOverdue: z.number(),
+    note: z.string().optional(),
+    items: z.array(
+      z
+        .object({
+          orderRef: z.string(),
+          orderNumber: z.string(),
+          orderDate: z.string().optional(),
+          partner: z.string().optional(),
+          partnerRef: z.string().optional(),
+          counterpartyRef: z.string().optional(),
+          item: z.string().optional(),
+          itemRef: z.string().optional(),
+          characteristic: z.string().optional(),
+          characteristicRef: z.string().optional(),
+          warehouse: z.string().optional(),
+          warehouseRef: z.string().optional(),
+          ordered: z.number(),
+          notReceived: z.number(),
+          amount: z.number(),
+          expectedDate: z.string().optional(),
+          overdue: z.boolean(),
+        })
+        .passthrough(),
+    ),
+    scan: scanSchema,
+  })
+  .passthrough();
+
 export const getInventoryResultSchema = z
   .object({
     byItemGroup: z

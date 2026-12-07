@@ -17,6 +17,7 @@ import { registerDocumentTools } from "../tools/documents.js";
 import { registerRegisterTools } from "../tools/registers.js";
 import { registerReadRegisterTools } from "../tools/read-register.js";
 import { registerStockTools } from "../tools/stock.js";
+import { registerSupplierOrdersTools } from "../tools/supplier-orders.js";
 import { registerItemSalesTools } from "../tools/item-sales.js";
 import { registerPartnerSettlementTools } from "../tools/partner-settlements.js";
 import { registerItemTools } from "../tools/items.js";
@@ -189,6 +190,7 @@ type PageList = { list: string; countIsTotal?: boolean };
 const PAGE_LISTS: Record<string, PageList> = {
   "read.analytics.get_inventory": { list: "items", countIsTotal: true },
   "read.analytics.get_warehouse_stock": { list: "items", countIsTotal: true },
+  "read.analytics.get_open_supplier_orders": { list: "items", countIsTotal: true },
   "read.analytics.get_sales_register": { list: "items", countIsTotal: true },
   "read.analytics.get_partner_settlements": { list: "partners", countIsTotal: true },
   "read.catalog.list_warehouses": { list: "items", countIsTotal: true },
@@ -938,6 +940,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerRegisterTools(server, ctx);
   registerReadRegisterTools(server, ctx);
   registerStockTools(server, ctx);
+  registerSupplierOrdersTools(server, ctx);
   registerItemSalesTools(server, ctx);
   registerPartnerSettlementTools(server, ctx);
   registerWarehouseTools(server, ctx);
