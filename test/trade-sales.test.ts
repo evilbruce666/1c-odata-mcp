@@ -4,14 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
-import {
-  SALES_DOCS,
-  tradeSalesCreateSet,
-  tradeSalesEditKind,
-  tradeSalesSet,
-  verifySalesMovements,
-  type SalesKind,
-} from "../src/tools/trade-sales.js";
+import { SALES_DOCS, tradeSalesEditKind, tradeSalesSet, type SalesKind } from "../src/tools/trade-sales.js";
+import { ODataError } from "../src/odata/errors.js";
 import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
 
 /**
@@ -902,9 +896,10 @@ describe("продажи и закупки в Бухгалтерии — как 
 
 /**
  * КА 2 и ERP 2: схема заказа клиента и счёта клиенту — как в УТ 11.5 (сверено по демо-базе КА 2.5, issue #77), но в
- * базе есть регистр бухгалтерии. Создание этих двух документов идёт сборщиком УТ; всё остальное — как раньше.
+ * базе есть регистр бухгалтерии. С этими двумя документами работают сборщики УТ; всё остальное — как раньше.
  */
-describe("КА и ERP: заказ клиента и счёт клиенту — сборщиком УТ", () => {
+describe("КА и ERP: заказ клиента и счёт клиенту — сборщиками УТ", () => {
+  const ORDER = "Document_ЗаказКлиента";
   const ka = (o: Parameters<typeof setup>[0] = {}) => {
     const s = setup(o);
     const available = s.fake.conn.available.bind(s.fake.conn);
@@ -913,9 +908,18 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     );
     return s;
   };
+  const twice = async (s: ReturnType<typeof setup>, name: string, args: Record<string, unknown>) => {
+    const p = await s.call(name, args);
+    if (p.isError) return p;
+    return s.call(name, {
+      ...args,
+      confirm: true,
+      ...(p.sc["operationId"] ? { operationId: p.sc["operationId"] } : {}),
+    });
+  };
   afterEach(() => vi.restoreAllMocks());
 
-  it("заказ клиента: тот же состав, что в УТ, и запись после подтверждения", async () => {
+  it("заказ клиента: тот же состав, что в УТ, заметка о непроверенной КА; запись после подтверждения", async () => {
     const s = ka();
     const { preview } = await s.create("write.sales.create_customer_order", { ...base, lines: [line()] });
     expect(payloadOf(preview)).toMatchObject({
@@ -926,11 +930,15 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
       Склад_Key: WH,
       СуммаДокумента: 100,
     });
-    expect(s.posts.map((p) => p.set)).toEqual(["Document_ЗаказКлиента"]);
+    expect(JSON.stringify(preview.sc["notes"])).toContain("запись на живой КА не проверялась");
+    expect(s.posts.map((p) => p.set)).toEqual([ORDER]);
     expect(s.fake.violations).toEqual([]);
+    // В УТ без регистра бухгалтерии заметки нет.
+    const ut = await setup().call("write.sales.create_customer_order", { ...base, lines: [line()] });
+    expect(JSON.stringify(ut.sc["notes"])).not.toContain("живой КА");
   });
 
-  it("счёт клиенту: основание — заказ клиента с baseDocumentEntity, без него — реализация, как раньше", async () => {
+  it("счёт клиенту: основание — заказ с baseDocumentEntity, без него — реализация; чужое основание — отказ", async () => {
     const s = ka();
     const args = {
       organization: "ТЕСТ",
@@ -938,15 +946,12 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
       lines: [line(1, 12.2, { vatRate: "БезНДС" })],
       basisRef: BASE_SALE,
     };
-    const byOrder = await s.call("write.sales.create_invoice", {
-      ...args,
-      baseDocumentEntity: "Document_ЗаказКлиента",
-    });
+    const byOrder = await s.call("write.sales.create_invoice", { ...args, baseDocumentEntity: ORDER });
     expect(byOrder.isError, byOrder.text).toBeFalsy();
     expect(payloadOf(byOrder)).toMatchObject({
       СуммаДокумента: 12.2,
       ДокументОснование: BASE_SALE,
-      ДокументОснование_Type: "StandardODATA.Document_ЗаказКлиента",
+      ДокументОснование_Type: `StandardODATA.${ORDER}`,
       ЭтапыГрафикаОплаты: [{ ПроцентПлатежа: 100, СуммаПлатежа: 12.2 }],
     });
     expect(payloadOf(byOrder)).not.toHaveProperty("Товары");
@@ -955,35 +960,90 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     const noBasis = await s.call("write.sales.create_invoice", {
       ...args,
       basisRef: undefined,
-      baseDocumentEntity: "Document_ЗаказКлиента",
+      baseDocumentEntity: ORDER,
     });
     expect(noBasis.isError).toBe(true);
     expect(noBasis.text).toContain("без basisRef");
+    // Ссылки нет среди реализаций: 1С отвечает 404.
+    const getEntity = s.fake.conn.client.getEntity.bind(s.fake.conn.client);
+    vi.spyOn(s.fake.conn.client, "getEntity").mockImplementation(async (path: string) => {
+      if (path.includes(g("7", 7)))
+        throw new ODataError({ kind: "not_found", status: 404, message: "Экземпляр сущности не найден" });
+      return getEntity(path);
+    });
+    const foreign = await s.call("write.sales.create_invoice", { ...args, basisRef: g("7", 7) });
+    expect(foreign.isError).toBe(true);
+    expect(foreign.text).toContain("не найден среди реализаций");
+    expect(foreign.text).toContain("baseDocumentEntity");
     expect(s.posts).toEqual([]);
   });
 
-  it("остальные документы УТ, правка, копия и проведение заказа и счёта — как раньше (не сборщиком УТ)", async () => {
+  it("маршрут: заказ и счёт — сборщиками УТ, остальные документы УТ — нет", async () => {
     const s = ka();
-    const create: string[] = [];
     const routed: string[] = [];
-    for (const k of Object.keys(SALES_DOCS) as SalesKind[]) {
-      if (await tradeSalesCreateSet(s.fake.conn, k)) create.push(k);
+    for (const k of Object.keys(SALES_DOCS) as SalesKind[])
       if (await tradeSalesSet(s.fake.conn, k)) routed.push(k);
-    }
-    expect(create.sort()).toEqual(["customerOrder", "invoice"]);
-    expect(routed).toEqual([]);
-    for (const set of ["Document_ЗаказКлиента", "Document_СчетНаОплатуКлиенту"]) {
-      expect(await tradeSalesEditKind(s.fake.conn, set)).toBeUndefined();
-      expect(await verifySalesMovements(s.fake.conn, set, BASE_SALE, true)).toBeUndefined();
-    }
+    expect(routed.sort()).toEqual(["customerOrder", "invoice"]);
+    expect(await tradeSalesEditKind(s.fake.conn, ORDER)).toBe("customerOrder");
+    expect(await tradeSalesEditKind(s.fake.conn, "Document_СчетНаОплатуКлиенту")).toBe("invoice");
+    expect(await tradeSalesEditKind(s.fake.conn, "Document_РеализацияТоваровУслуг")).toBeUndefined();
+  });
+
+  it("заказ в КА: проведение — состояние документа без проводок; строки и поля — как в УТ; копия — без связей образца", async () => {
+    const s = ka();
+    const { ref } = await s.create("write.sales.create_customer_order", { ...base, lines: [line(2, 50)] });
+    s.docs.get(ref)!.body["ОбъектРасчетов_Key"] = g("8", 1);
+    const lines = await twice(s, "write.document.update_document_lines", {
+      entitySet: ORDER,
+      ref,
+      lines: [line(3, 10)],
+    });
+    expect(lines.isError, lines.text).toBeFalsy();
+    expect(s.patches.at(-1)).toMatchObject({ Товары: [{ Количество: 3, Сумма: 30 }], СуммаДокумента: 30 });
+    const bad = await s.call("write.entity.update_entity", {
+      entitySet: ORDER,
+      ref,
+      fields: { Склад_Key: WH },
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("Склад_Key");
+    await s.create("write.document.copy_document", { entitySet: ORDER, ref, date: "2026-11-25" });
+    const copy = s.posts.at(-1)!.body;
+    expect(JSON.stringify(copy)).not.toContain("ОбъектРасчетов_Key");
+    expect(copy).toMatchObject({ Date: expect.stringContaining("2026-11-25"), Posted: false });
+    const p = await s.post(ORDER, ref);
+    expect(p.sc).toMatchObject({ done: true, verified: true });
+    expect(String(p.sc["movementsNote"])).toContain("состояние документа");
+    expect(p.sc).not.toHaveProperty("postings");
+    const posted = await s.call("write.entity.update_entity", {
+      entitySet: ORDER,
+      ref,
+      fields: { Комментарий: "ZZ" },
+    });
+    expect(posted.isError).toBe(true);
+  });
+
+  it("счёт в КА не копируется — создаётся новый на основании", async () => {
+    const s = ka();
+    const { ref } = await s.create("write.sales.create_invoice", {
+      organization: "ТЕСТ",
+      counterpartyRef: CP,
+      lines: [line(1, 10, { vatRate: "БезНДС" })],
+    });
+    const c = await s.call("write.document.copy_document", {
+      entitySet: "Document_СчетНаОплатуКлиенту",
+      ref,
+    });
+    expect(c.isError).toBe(true);
+    expect(c.text).toContain("не копируют");
   });
 });
 
-describe("Бухгалтерия: заказ и счёт сборщиком УТ не идут", () => {
+describe("Бухгалтерия: заказ и счёт сборщиками УТ не идут", () => {
   it("в БП 3.0 этих документов нет; baseDocumentEntity — параметр не Бухгалтерии", async () => {
     const s = setup({ schema: "bp30" });
     for (const k of ["customerOrder", "invoice"] as const)
-      expect(await tradeSalesCreateSet(s.fake.conn, k)).toBeUndefined();
+      expect(await tradeSalesSet(s.fake.conn, k)).toBeUndefined();
     const r = await s.call("write.sales.create_invoice", {
       counterpartyRef: CP,
       lines: [{ nomenclatureRef: ITEM, quantity: 1, price: 10 }],

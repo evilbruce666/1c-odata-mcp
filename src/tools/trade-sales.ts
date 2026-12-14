@@ -58,33 +58,27 @@ const HEAD: Record<SalesKind, readonly string[]> = {
   receivedInvoice: ["ДатаСоставления", "КодВидаОперации", "Контрагент", "Партнер_Key"],
 };
 
-/** Документ продаж или закупок УТ: база без регистра бухгалтерии, у документа поля УТ. */
-export async function tradeSalesSet(conn: Connection, kind: SalesKind): Promise<string | undefined> {
-  const set = SALES_DOCS[kind];
-  if (!(await conn.available()).has(set) || !(await withoutAccounting(conn))) return undefined;
-  return (await tradeHead(conn, kind)) ? set : undefined;
-}
-
-async function tradeHead(conn: Connection, kind: SalesKind): Promise<boolean> {
-  const set = SALES_DOCS[kind];
-  const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
-  return HEAD[kind].every((f) => props.has(f));
-}
-
 /**
  * Заказ клиента и счёт клиенту в КА 2 устроены как в УТ 11.5: все 97 полей шапки заказа и все поля счёта совпали со
- * снимком УТ по схеме демо-базы КА 2.5 (issue #77; строки табличных частей не сверялись). Поэтому их создание идёт
- * сборщиком УТ и в базе с регистром бухгалтерии (решение владельца, 14.12.2026). Правка, копия и проведение в такой
- * базе — как раньше; остальные документы УТ в ней по-прежнему не пишутся.
+ * снимком УТ по схеме демо-базы КА 2.5 (issue #77; строки табличных частей не сверялись). Поэтому с ними — создание,
+ * правка, копия, поля и сверка проведения — работают сборщики УТ и в базе с регистром бухгалтерии (решение владельца,
+ * 14.12.2026). Остальные документы УТ в такой базе по-прежнему не пишутся.
  */
-const CREATE_WITH_ACCOUNTING: ReadonlySet<SalesKind> = new Set<SalesKind>(["customerOrder", "invoice"]);
+export const UT_SHAPED_WITH_ACCOUNTING: ReadonlySet<SalesKind> = new Set<SalesKind>([
+  "customerOrder",
+  "invoice",
+]);
 
-/** Создание документа продаж или закупок сборщиком УТ: как tradeSalesSet, плюс заказ и счёт клиенту в КА и ERP. */
-export async function tradeSalesCreateSet(conn: Connection, kind: SalesKind): Promise<string | undefined> {
-  if (!CREATE_WITH_ACCOUNTING.has(kind)) return tradeSalesSet(conn, kind);
+/**
+ * Документ продаж или закупок УТ: у документа поля УТ, а база без регистра бухгалтерии — или это заказ клиента либо
+ * счёт клиенту (КА и ERP).
+ */
+export async function tradeSalesSet(conn: Connection, kind: SalesKind): Promise<string | undefined> {
   const set = SALES_DOCS[kind];
   if (!(await conn.available()).has(set)) return undefined;
-  return (await tradeHead(conn, kind)) ? set : undefined;
+  if (!UT_SHAPED_WITH_ACCOUNTING.has(kind) && !(await withoutAccounting(conn))) return undefined;
+  const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
+  return HEAD[kind].every((f) => props.has(f)) ? set : undefined;
 }
 
 // ─── Строки ───
@@ -303,6 +297,11 @@ export async function createTradeSales(
   }
   const date = await docDate(conn, input.date);
   const notes: string[] = [];
+  if (UT_SHAPED_WITH_ACCOUNTING.has(kind) && !(await withoutAccounting(conn)))
+    notes.push(
+      "База с регистром бухгалтерии (КА, ERP): документ собран как в Управлении торговлей — поля сверены по схеме КА 2.5, " +
+        "запись на живой КА не проверялась. Сверьте предпросмотр; в первый раз лучше на копии базы.",
+    );
   const rub = (await resolveCatalogItem(conn, ["Catalog_Валюты"], "Справочник «Валюты»", "643")).ref;
 
   // Счета-фактуры — на основании: организация и контрагент из документа-основания.
@@ -390,8 +389,23 @@ export async function createTradeSales(
     if (input.basisSet && !input.basisRef)
       refuse("Счёт клиенту: baseDocumentEntity указан без basisRef — укажите и сам документ-основание.");
     if (input.basisRef) {
+      const basisSet = input.basisSet ?? SALES_DOCS.shipment;
+      // Тип основания пишется по basisSet, а 1С ссылку не проверяет: чужой GUID дал бы битую ссылку (ревью #77).
+      try {
+        await conn.client.getEntity(
+          `${basisSet}(${odataGuid(guidOf(input.basisRef))})?$format=json&$select=Ref_Key`,
+        );
+      } catch (e) {
+        if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
+        refuse(
+          `Счёт клиенту: документ-основание ${input.basisRef} не найден среди ${basisSet === SALES_DOCS.customerOrder ? "заказов клиента" : "реализаций"}.` +
+            (input.basisSet
+              ? ""
+              : ' Если это заказ клиента — укажите baseDocumentEntity: "Document_ЗаказКлиента".'),
+        );
+      }
       head["ДокументОснование"] = guidOf(input.basisRef);
-      head["ДокументОснование_Type"] = `StandardODATA.${input.basisSet ?? SALES_DOCS.shipment}`;
+      head["ДокументОснование_Type"] = `StandardODATA.${basisSet}`;
     }
     notes.push(
       "Счёт на оплату клиенту в Управлении торговлей хранит сумму и график оплаты, без строк товаров.",

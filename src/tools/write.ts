@@ -74,7 +74,6 @@ import {
   salesWhitelistRefusal,
   tradeSalesEditKind,
   createTradeSales,
-  tradeSalesCreateSet,
   tradeSalesSet,
   verifySalesMovements,
   type SalesInput,
@@ -2959,7 +2958,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       .string()
       .optional()
       .describe(
-        "Управление торговлей: документ-основание — реализация (возврат клиента, счёт) или приобретение (возврат поставщику); счёт на основании заказа клиента — с baseDocumentEntity",
+        "Управление торговлей: документ-основание — реализация (возврат клиента, счёт) или приобретение (возврат поставщику)",
       ),
     comment: z.string().optional().describe("Управление торговлей: комментарий"),
   };
@@ -2985,7 +2984,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     a: Record<string, unknown> & { confirm: boolean },
     opts: { services?: boolean } = {},
   ) => {
-    if (!(await tradeSalesCreateSet(conn, kind))) return undefined;
+    if (!(await tradeSalesSet(conn, kind))) return undefined;
     const s = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : undefined);
     const goods = !opts.services && !["issuedInvoice", "receivedInvoice", "invoice"].includes(kind);
     const input: SalesInput = {
