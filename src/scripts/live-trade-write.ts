@@ -235,6 +235,32 @@ async function main(): Promise<number> {
     warehouse,
     lines: L(1, 100),
   });
+  // Счёт клиенту на основании заказа (baseDocumentEntity): основание — именно заказ, 1С принимает и проводит.
+  if (order) {
+    const invRef = await doc(
+      "счёт клиенту на основании заказа",
+      "Document_СчетНаОплатуКлиенту",
+      "write.sales.create_invoice",
+      {
+        ...party,
+        contractRef: ctrClient,
+        lines: L(1, 100),
+        basisRef: order,
+        baseDocumentEntity: "Document_ЗаказКлиента",
+      },
+    );
+    if (invRef) {
+      const inv = await conn.client.getEntity(
+        `Document_СчетНаОплатуКлиенту(guid'${invRef}')?$format=json&$select=ДокументОснование,ДокументОснование_Type`,
+      );
+      check(
+        "счёт клиенту: основание — заказ",
+        inv["ДокументОснование"] === order &&
+          String(inv["ДокументОснование_Type"]).endsWith("Document_ЗаказКлиента"),
+        `${String(inv["ДокументОснование_Type"])}`,
+      );
+    }
+  }
   const warehouse2 = arg("warehouse2");
   if (warehouse2)
     await doc("перемещение", "Document_ПеремещениеТоваров", "write.warehouse.create_transfer", {
