@@ -62,8 +62,29 @@ const HEAD: Record<SalesKind, readonly string[]> = {
 export async function tradeSalesSet(conn: Connection, kind: SalesKind): Promise<string | undefined> {
   const set = SALES_DOCS[kind];
   if (!(await conn.available()).has(set) || !(await withoutAccounting(conn))) return undefined;
+  return (await tradeHead(conn, kind)) ? set : undefined;
+}
+
+async function tradeHead(conn: Connection, kind: SalesKind): Promise<boolean> {
+  const set = SALES_DOCS[kind];
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
-  return HEAD[kind].every((f) => props.has(f)) ? set : undefined;
+  return HEAD[kind].every((f) => props.has(f));
+}
+
+/**
+ * Заказ клиента и счёт клиенту в КА 2 устроены как в УТ 11.5: все 97 полей шапки заказа и все поля счёта совпали со
+ * снимком УТ по схеме демо-базы КА 2.5 (issue #77; строки табличных частей не сверялись). Поэтому их создание идёт
+ * сборщиком УТ и в базе с регистром бухгалтерии (решение владельца, 14.12.2026). Правка, копия и проведение в такой
+ * базе — как раньше; остальные документы УТ в ней по-прежнему не пишутся.
+ */
+const CREATE_WITH_ACCOUNTING: ReadonlySet<SalesKind> = new Set<SalesKind>(["customerOrder", "invoice"]);
+
+/** Создание документа продаж или закупок сборщиком УТ: как tradeSalesSet, плюс заказ и счёт клиенту в КА и ERP. */
+export async function tradeSalesCreateSet(conn: Connection, kind: SalesKind): Promise<string | undefined> {
+  if (!CREATE_WITH_ACCOUNTING.has(kind)) return tradeSalesSet(conn, kind);
+  const set = SALES_DOCS[kind];
+  if (!(await conn.available()).has(set)) return undefined;
+  return (await tradeHead(conn, kind)) ? set : undefined;
 }
 
 // ─── Строки ───
@@ -366,6 +387,8 @@ export async function createTradeSales(
         },
       ],
     });
+    if (input.basisSet && !input.basisRef)
+      refuse("Счёт клиенту: baseDocumentEntity указан без basisRef — укажите и сам документ-основание.");
     if (input.basisRef) {
       head["ДокументОснование"] = guidOf(input.basisRef);
       head["ДокументОснование_Type"] = `StandardODATA.${input.basisSet ?? SALES_DOCS.shipment}`;

@@ -74,6 +74,7 @@ import {
   salesWhitelistRefusal,
   tradeSalesEditKind,
   createTradeSales,
+  tradeSalesCreateSet,
   tradeSalesSet,
   verifySalesMovements,
   type SalesInput,
@@ -2958,7 +2959,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       .string()
       .optional()
       .describe(
-        "Управление торговлей: документ-основание — реализация (возврат клиента, счёт) или приобретение (возврат поставщику)",
+        "Управление торговлей: документ-основание — реализация (возврат клиента, счёт) или приобретение (возврат поставщику); счёт на основании заказа клиента — с baseDocumentEntity",
       ),
     comment: z.string().optional().describe("Управление торговлей: комментарий"),
   };
@@ -2966,9 +2967,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     operationKind?: unknown;
     status?: unknown;
     incomingNumber?: unknown;
+    baseDocumentEntity?: unknown;
   };
   const noTradeSales = (a: TradeSalesArgs) => {
-    const used = [...Object.keys(tradeSalesFields), "status", "incomingNumber"].filter(
+    const used = [...Object.keys(tradeSalesFields), "status", "incomingNumber", "baseDocumentEntity"].filter(
       (k) => (a as Record<string, unknown>)[k] !== undefined,
     );
     if (used.length)
@@ -2983,7 +2985,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     a: Record<string, unknown> & { confirm: boolean },
     opts: { services?: boolean } = {},
   ) => {
-    if (!(await tradeSalesSet(conn, kind))) return undefined;
+    if (!(await tradeSalesCreateSet(conn, kind))) return undefined;
     const s = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : undefined);
     const goods = !opts.services && !["issuedInvoice", "receivedInvoice", "invoice"].includes(kind);
     const input: SalesInput = {
@@ -3020,7 +3022,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Документ создаётся НЕПРОВЕДЁННЫМ (черновик) — провести можно вручную в 1С или инструментом post_document. " +
         "Для услуг задавайте content в строке — это «Содержание», именно оно печатается в счёте. " +
         "По умолчанию предпросмотр (dry-run); создание — при confirm=true. " +
-        "Контрагент и (опц.) договор — по Ref_Key; позиции — по Ref_Key номенклатуры.",
+        "Контрагент и (опц.) договор — по Ref_Key; позиции — по Ref_Key номенклатуры. " +
+        "В Управлении торговлей, КА и ERP — «Счёт на оплату клиенту»: сумма по строкам и график оплаты, без строк товаров; " +
+        "основание — basisRef (реализация или, с baseDocumentEntity, заказ клиента).",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
@@ -3035,6 +3039,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Счёт на оплату проводок не делает — счета учёта в его строках не нужны.
         lines: z.array(purchaseLine).min(1).describe("Позиции счёта"),
         ...tradeSalesFields,
+        baseDocumentEntity: z
+          .enum(["Document_РеализацияТоваровУслуг", "Document_ЗаказКлиента"])
+          .optional()
+          .describe(
+            "Управление торговлей, КА, ERP: вид документа-основания basisRef — реализация (по умолчанию) или заказ клиента",
+          ),
         confirm: confirmField,
       }),
       outputSchema: createResultSchema,
@@ -3923,7 +3933,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       {
         title,
         description:
-          `Управление торговлей: создаёт «Заказ ${what}» со строками товаров, складом и соглашением. По умолчанию ` +
+          `Управление торговлей${kind === "customerOrder" ? " (и КА, ERP)" : ""}: создаёт «Заказ ${what}» со строками товаров, складом и соглашением. По умолчанию ` +
           `статус «${kind === "customerOrder" ? "К обеспечению" : "Не согласован"}» (status — иначе). Хозяйственные операции: ` +
           `${SALES_OPS[kind]!.join(", ")}. НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm. В Бухгалтерии — отказ.`,
         inputSchema: z.object({
