@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { keepRawArguments, reportIgnoredArguments } from "./ignored-args.js";
 import type { Connection, ServerContext } from "../context.js";
 import { createResultSchema } from "../schemas/output.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
@@ -752,11 +753,20 @@ export function createServer(ctx: ServerContext): McpServer {
       "Ответственный документа — Ref_Key пользователя 1С (read.catalog.list_users): ставится в «Ответственный» или, где его нет (продажи и закупки УТ), в «Менеджер». Помеченный, недействительный и служебный — отказ; у документов без обоих полей (ПКО, РКО и заявка на расходование УТ) — отказ. Заменяет ответственного из fields",
     );
   // Оборачиваем registerTool, чтобы каждому инструменту проставить аннотации по имени.
-  const original = server.registerTool.bind(server) as unknown as (
+  const register = server.registerTool.bind(server) as unknown as (
     name: string,
     config: Record<string, unknown>,
     cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => unknown;
+  // Инструменты записи называют аргументы, которые схема отбросила (src/mcp/ignored-args.ts). Проверка — по итоговой
+  // схеме, с добавленными обёрткой operationId и responsibleRef.
+  keepRawArguments(server);
+  const original = (
+    name: string,
+    config: Record<string, unknown>,
+    cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
+  ) =>
+    register(name, config, name.startsWith("write.") ? reportIgnoredArguments(config.inputSchema, cb) : cb);
   const registerTool = (
     name: string,
     config: Record<string, unknown>,

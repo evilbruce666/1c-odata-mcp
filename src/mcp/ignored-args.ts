@@ -1,0 +1,144 @@
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { nameSimilarity } from "../odata/publication.js";
+import { renderJson } from "../tools/_shared.js";
+
+/**
+ * Нераспознанные аргументы инструментов записи. Схема входа отбрасывает незнакомые ключи молча: модель передала
+ * `vat` вместо `vatRate` — ставка не применилась, а документ записан. Отказывать не будем: лишний ключ чаще безвреден,
+ * чем опасен, а отказ ломал бы клиентов, которые передают служебные поля. Вместо этого ответ называет ключи, которые
+ * не применены, с похожим известным именем, если оно есть.
+ *
+ * SDK отдаёт обработчику уже разобранные аргументы. Исходные он видит только в validateToolInput — её и
+ * оборачиваем, прикрепляя исходные аргументы к разобранным под символом (не перечисляется, в отпечаток операции и
+ * журнал не попадает).
+ */
+
+const RAW = Symbol("rawToolArguments");
+
+/** Исходные аргументы вызова, если сервер их прикрепил. */
+export function rawArgumentsOf(args: unknown): Record<string, unknown> | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const raw = (args as Record<symbol, unknown>)[RAW];
+  return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : undefined;
+}
+
+/** Прикрепляет исходные аргументы к разобранным в каждом вызове инструмента. */
+export function keepRawArguments(server: object): void {
+  const target = server as { validateToolInput?: (...a: unknown[]) => Promise<unknown> };
+  const validate = target.validateToolInput;
+  if (typeof validate !== "function") return;
+  const bound = validate.bind(server);
+  target.validateToolInput = async (tool: unknown, args: unknown, name: unknown) => {
+    const parsed = await bound(tool, args, name);
+    if (parsed && typeof parsed === "object" && args && typeof args === "object")
+      Object.defineProperty(parsed, RAW, { value: args, enumerable: false });
+    return parsed;
+  };
+}
+
+type Def = {
+  type?: string;
+  innerType?: z.ZodType;
+  in?: z.ZodType;
+  options?: z.ZodType[];
+  element?: z.ZodType;
+};
+const defOf = (s: z.ZodType): Def => (s as unknown as { _zod: { def: Def } })._zod.def;
+
+/** Схемы-объекты, которыми может быть значение (снятые обёртки: optional, default, nullable, pipe, union). */
+function objectsOf(s: z.ZodType, depth = 0): Array<z.ZodObject<z.ZodRawShape>> {
+  if (depth > 10) return [];
+  if (s instanceof z.ZodObject) return [s as z.ZodObject<z.ZodRawShape>];
+  const d = defOf(s);
+  const inner = d.innerType ?? d.in;
+  if (inner) return objectsOf(inner, depth + 1);
+  if (d.type === "union" && d.options) return d.options.flatMap((o) => objectsOf(o, depth + 1));
+  return [];
+}
+
+function arrayElementOf(s: z.ZodType, depth = 0): z.ZodType | undefined {
+  if (depth > 10) return undefined;
+  if (s instanceof z.ZodArray) return s.element as z.ZodType;
+  const d = defOf(s);
+  const inner = d.innerType ?? d.in;
+  return inner ? arrayElementOf(inner, depth + 1) : undefined;
+}
+
+/** Ближайшее известное имя (сходство не меньше половины), иначе undefined. */
+function closest(key: string, known: readonly string[]): string | undefined {
+  let best: [string, number] | undefined;
+  for (const k of known) {
+    const score = nameSimilarity(key, k);
+    if (score >= 0.5 && (!best || score > best[1])) best = [k, score];
+  }
+  return best?.[0];
+}
+
+/**
+ * Незнакомые ключи значения по схеме: «vat (возможно, vatRate)», «lines[].vat». Ключи в строках массива сводятся
+ * в один путь с «[]». Значение-объект, схема которого — запись (record) или неизвестна, не проверяется.
+ */
+export function unknownArguments(schema: z.ZodType, value: unknown, path = ""): string[] {
+  const out = new Set<string>();
+  const visit = (s: z.ZodType, v: unknown, p: string) => {
+    if (Array.isArray(v)) {
+      const el = arrayElementOf(s);
+      if (el) for (const item of v) visit(el, item, `${p}[]`);
+      return;
+    }
+    if (!v || typeof v !== "object") return;
+    const objects = objectsOf(s);
+    if (!objects.length) return;
+    const known = [...new Set(objects.flatMap((o) => Object.keys(o.shape)))];
+    for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
+      const owner = objects.find((o) => key in o.shape);
+      const at = p ? `${p}.${key}` : key;
+      if (!owner) {
+        const hint = closest(key, known);
+        out.add(hint ? `${at} (возможно, ${hint})` : at);
+        continue;
+      }
+      visit(owner.shape[key] as z.ZodType, val, at);
+    }
+  };
+  visit(schema, value, path);
+  return [...out];
+}
+
+const NOTE = "Не распознаны и не применены";
+
+/**
+ * Обёртка обработчика записи: незнакомые ключи — в ответ. Успех: поле ignoredArguments и пояснение в
+ * ignoredArgumentsNote; отказ — строка в конце текста. Без исходных аргументов (прямой вызов обработчика в тестах)
+ * — как раньше.
+ */
+export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
+  schema: unknown,
+  handler: (args: A, extra: E) => Promise<CallToolResult>,
+): (args: A, extra: E) => Promise<CallToolResult> {
+  if (!(schema instanceof z.ZodType)) return handler;
+  return async (args, extra) => {
+    const raw = rawArgumentsOf(args);
+    const result = await handler(args, extra);
+    if (!raw) return result;
+    const ignored = unknownArguments(schema, raw);
+    if (!ignored.length) return result;
+    const note = `${NOTE}: ${ignored.join(", ")}. Запись идёт без них — проверьте имена по описанию инструмента.`;
+    const sc = result.structuredContent;
+    if (result.isError || !sc || typeof sc !== "object") {
+      return {
+        ...result,
+        content: [...(result.content ?? []), { type: "text", text: note }],
+      };
+    }
+    const structuredContent = { ...sc, ignoredArguments: ignored, ignoredArgumentsNote: note };
+    const rendered = renderJson(sc);
+    const content = (result.content ?? []).map((item) =>
+      item.type === "text" && item.text === rendered
+        ? { ...item, text: renderJson(structuredContent) }
+        : item,
+    );
+    return { ...result, content, structuredContent };
+  };
+}

@@ -99,6 +99,22 @@ function bigrams(s: string): Set<string> {
 }
 
 /**
+ * Сходство двух имён от 0 до 1: доля общих пар букв (коэффициент Дайса), а вхождение одного имени длиной от 4 букв
+ * в другое — не меньше 0,75. Регистр не важен.
+ */
+export function nameSimilarity(a: string, b: string): number {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  const mine = bigrams(x);
+  const theirs = bigrams(y);
+  let common = 0;
+  for (const g of mine) if (theirs.has(g)) common++;
+  const dice = mine.size + theirs.size ? (2 * common) / (mine.size + theirs.size) : 0;
+  const contains = x.length >= 4 && y.length >= 4 && (y.includes(x) || x.includes(y));
+  return contains ? Math.max(dice, 0.75) : dice;
+}
+
+/**
  * До трёх опубликованных объектов того же вида (Document_, Catalog_…) с похожим именем: модель часто угадывает имя
  * из другой конфигурации, и без подсказки отказ читается как «нет доступа». Таблицы документов (…_Товары) не
  * предлагаются, если спрашивали не таблицу. Похожесть — общие пары букв (не меньше половины) или вхождение одного
@@ -110,18 +126,12 @@ export function similarNames(available: ReadonlySet<string>, entitySet: string):
   const kind = entitySet.slice(0, cut + 1);
   const name = entitySet.slice(cut + 1).toLowerCase();
   const wantTable = name.includes("_");
-  const mine = bigrams(name);
   const scored: Array<[string, number]> = [];
   for (const set of available) {
     if (!set.startsWith(kind) || set === entitySet) continue;
     const other = set.slice(kind.length).toLowerCase();
     if (!wantTable && other.includes("_")) continue;
-    const theirs = bigrams(other);
-    let common = 0;
-    for (const b of mine) if (theirs.has(b)) common++;
-    const dice = mine.size + theirs.size ? (2 * common) / (mine.size + theirs.size) : 0;
-    const contains = name.length >= 4 && other.length >= 4 && (other.includes(name) || name.includes(other));
-    const score = contains ? Math.max(dice, 0.75) : dice;
+    const score = nameSimilarity(name, other);
     if (score >= 0.5) scored.push([set, score]);
   }
   return scored

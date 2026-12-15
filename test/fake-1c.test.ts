@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
 import { fake1C, type FakeSchema, FAKE_FOLDER_REF } from "./helpers/fake-1c.js";
 import { COMPAT_RUN, SNAPSHOT_REF as id, bp30Metadata } from "./helpers/metadata-snapshot.js";
@@ -823,5 +824,66 @@ describe("проводки документа на схеме БП 3.0 — су�
     // «Движения с субконто» — функция самого регистра (поддельная 1С пишет в requests имя регистра).
     expect(fake.requests.some((r) => r.resource === "AccountingRegister_Хозрасчетный")).toBe(true);
     expect(fake.violations).toEqual([]);
+  });
+});
+
+/**
+ * Нераспознанные аргументы записи (src/mcp/ignored-args.ts): лишний ключ в корне и в строке не меняет предпросмотр,
+ * а ответ его называет — и при успехе, и при отказе. Вызов — настоящим клиентом: исходные аргументы видит только
+ * проверка входа SDK.
+ */
+describe("инструменты записи называют нераспознанные аргументы", () => {
+  const viaClient = async (name: string, args: Record<string, unknown>) => {
+    const fake = fake1C({ READ_ONLY: "true" }, TOOL_SCHEMA[name] ? { schema: TOOL_SCHEMA[name] } : {});
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const r = (await client.callTool({ name, arguments: args })) as {
+      isError?: boolean;
+      structuredContent?: Record<string, unknown>;
+      content: { text?: string }[];
+    };
+    await client.close();
+    return { r, text: r.content.map((c) => c.text ?? "").join("\n") };
+  };
+  /** Ответ без того, что меняется от вызова к вызову (operationId, новые ссылки), и без заметки. */
+  const stable = (r: { isError?: boolean; structuredContent?: Record<string, unknown> }, text: string) => {
+    if (r.isError) return text.split("\nНе распознаны")[0];
+    const {
+      operationId: _o,
+      ignoredArguments: _i,
+      ignoredArgumentsNote: _n,
+      ...rest
+    } = r.structuredContent ?? {};
+    return (
+      JSON.stringify(rest)
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, "<uuid>")
+        // Дата документа по умолчанию — «сейчас» до секунды: два вызова могут попасть в разные секунды.
+        .replace(/T\d\d:\d\d:\d\d/g, "T<время>")
+    );
+  };
+  const writes = manifest.tools.filter((t) => t.name.startsWith("write."));
+
+  it.each(writes.map((t) => [t.name, t] as const))("%s", async (name, tool) => {
+    const args = argsFor(tool);
+    const extra: Record<string, unknown> = { ...args, zzLishniy: 1 };
+    const arrays = Object.entries(args).filter(
+      ([, v]) => Array.isArray(v) && v.length && v[0] && typeof v[0] === "object",
+    );
+    for (const [k, v] of arrays)
+      extra[k] = (v as Record<string, unknown>[]).map((row) => ({ ...row, zzVStroke: 2 }));
+    const plain = await viaClient(name, args);
+    const noisy = await viaClient(name, extra);
+    expect(stable(noisy.r, noisy.text)).toBe(stable(plain.r, plain.text));
+    const expected = ["zzLishniy", ...arrays.map(([k]) => `${k}[].zzVStroke`)];
+    // Ключи строк из общего генератора, которых у инструмента нет (vatRate у излишков), названы и без шума.
+    const already = (plain.r.structuredContent?.["ignoredArguments"] as string[] | undefined) ?? [];
+    if (noisy.r.isError) for (const e of expected) expect(noisy.text).toContain(e);
+    else
+      expect([...((noisy.r.structuredContent?.["ignoredArguments"] as string[]) ?? [])].sort()).toEqual(
+        [...new Set([...already, ...expected])].sort(),
+      );
+    for (const e of expected) expect(plain.text).not.toContain(e);
   });
 });
