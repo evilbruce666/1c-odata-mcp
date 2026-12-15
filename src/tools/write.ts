@@ -53,6 +53,7 @@ import { getDocumentPostings } from "./registers.js";
 import { PRICE_DOC, priceMechanisms, verifyPriceMovements } from "../odata/pricing.js";
 import { tryPreviewView } from "./preview-view.js";
 import { checkDuplicateInn } from "../odata/duplicates.js";
+import { invoicesOnBasisNote } from "../odata/invoice-duplicates.js";
 import { parentMoveRefusal } from "../odata/parent-move.js";
 import { checkResponsible } from "../odata/users.js";
 import { RESPONSIBLE_FIELDS, currentResponsible } from "../odata/responsible-context.js";
@@ -559,6 +560,7 @@ async function createGoodsDoc(
     settlement?: string | undefined; // СчетУчетаРасчетовСКонтрагентом_Key (шапка)
     bankAccountKey?: string | undefined; // БанковскийСчетОрганизации_Key (есть у реализации)
     lineAccountsFor: LineAccountsFor; // счета строки
+    invoiceKey?: string | undefined; // счёт покупателю, по которому реализация (Бухгалтерия)
   },
   confirm: boolean,
 ) {
@@ -576,7 +578,73 @@ async function createGoodsDoc(
     СуммаДокумента: rowsTotal(rows),
     Товары: rows,
   });
-  return createOrPreview(conn, entitySet, payload, confirm);
+  return createOrPreview(conn, entitySet, withInvoiceLink(payload, "Товары", p.invoiceKey), confirm);
+}
+
+/**
+ * Счёт покупателю, по которому идёт реализация (Бухгалтерия): ссылка СчетНаОплатуПокупателю_Key — в шапке и строках,
+ * как ставит 1С при вводе на основании. По ней get_unpaid_invoices видит счёт отгруженным. Счёт должен существовать,
+ * не быть помеченным и принадлежать тем же организации и контрагенту — иначе ссылка соврала бы. undefined — без счёта.
+ */
+async function invoiceLinkOf(
+  conn: Connection,
+  salesSet: string,
+  invoiceRef: string | undefined,
+  orgKey: string,
+  counterpartyRef: string,
+): Promise<string | undefined> {
+  if (!invoiceRef) return undefined;
+  const props = new Set(
+    (await conn.getMetadata()).entities.get(salesSet)?.properties.map((p) => p.name) ?? [],
+  );
+  if (!props.has(INVOICE_LINK))
+    throw new InputError(
+      `В этой базе документ ${salesSet} не хранит ссылку на счёт покупателю: уберите invoiceRef. Ничего не записано.`,
+    );
+  const invoiceSet = await requireEntity(
+    conn,
+    WRITE_DOCUMENTS.customerInvoice,
+    "Документ «Счёт на оплату покупателю»",
+  );
+  const guid = invoiceRef.replace(/[{}']/g, "");
+  let inv: ODataEntity;
+  try {
+    inv = await conn.client.getEntity<ODataEntity>(
+      `${invoiceSet}(${odataGuid(guid)})?$format=json&$select=Организация_Key,Контрагент_Key,DeletionMark`,
+    );
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "not_found")
+      throw new InputError(`Счёт ${invoiceRef} не найден среди счетов покупателю. Ничего не записано.`);
+    throw e;
+  }
+  const same = (a: unknown, b: string) =>
+    String(a ?? "").toLowerCase() === b.replace(/[{}']/g, "").toLowerCase();
+  if (inv["DeletionMark"] === true)
+    throw new InputError(`Счёт ${invoiceRef} помечен на удаление. Ничего не записано.`);
+  if (!same(inv["Контрагент_Key"], counterpartyRef))
+    throw new InputError(
+      `Счёт ${invoiceRef} выписан другому контрагенту, чем в реализации: проверьте counterpartyRef. Ничего не записано.`,
+    );
+  if (!same(inv["Организация_Key"], orgKey))
+    throw new InputError(
+      `Счёт ${invoiceRef} выписан от другой организации: укажите её в organization. Ничего не записано.`,
+    );
+  return guid;
+}
+const INVOICE_LINK = "СчетНаОплатуПокупателю_Key";
+/** Ссылка на счёт — в шапку и в каждую строку. */
+function withInvoiceLink(
+  payload: Record<string, unknown>,
+  section: Section,
+  invoiceKey: string | undefined,
+): Record<string, unknown> {
+  if (!invoiceKey) return payload;
+  const rows = payload[section] as Array<Record<string, unknown>>;
+  return {
+    ...payload,
+    [INVOICE_LINK]: invoiceKey,
+    [section]: rows.map((r) => ({ ...r, [INVOICE_LINK]: invoiceKey })),
+  };
 }
 
 /**
@@ -803,6 +871,31 @@ export function lineFromRow(r: Record<string, unknown>): GoodsLine {
     expenseAccount: refOrUndefined(r["СчетРасходов_Key"]),
     source: r,
   };
+}
+
+/**
+ * Замена строк целиком: новая строка наследует поля прежней строки с той же номенклатурой (содержание, счета,
+ * субконто, ГТД) — иначе «поменяй цену» стирала бы их. Пары — по порядку среди строк одной номенклатуры;
+ * строке без пары нечего наследовать. Номенклатура, количество, цена, ставка и заданные в строке
+ * content и счета — из новой строки.
+ */
+export function inheritPreviousRows(lines: GoodsLine[], previous: GoodsLine[]): GoodsLine[] {
+  const pool = new Map<string, GoodsLine[]>();
+  for (const p of previous) {
+    const key = p.nomenclatureRef.toLowerCase();
+    pool.set(key, [...(pool.get(key) ?? []), p]);
+  }
+  return lines.map((l) => {
+    const match = pool.get(l.nomenclatureRef.toLowerCase())?.shift();
+    if (!match?.source) return l;
+    return {
+      ...l,
+      source: match.source,
+      content: l.content ?? match.content,
+      incomeAccount: l.incomeAccount ?? match.incomeAccount,
+      expenseAccount: l.expenseAccount ?? match.expenseAccount,
+    };
+  });
 }
 
 /** Табличная часть документа, в которой лежат позиции. */
@@ -2046,7 +2139,14 @@ export function sameStoredValue(sent: unknown, stored: unknown, type: string): b
   if (/^Edm\.(Double|Decimal|Int16|Int32|Int64|Single|Byte)$/.test(type))
     return Math.abs(Number(sent) - Number(stored)) < 1e-9;
   if (type === "Edm.DateTime") {
-    const d = (v: unknown) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? `${String(v)}T00:00:00` : String(v));
+    // Одни и те же часы в разной записи: «2026-12-01», «…T00:00:00», «…T00:00:00.000», «…T00:00:00Z». Часы
+    // сравниваются как есть: сдвиг пояса 1С дала бы другими часами, и сверка его не скроет.
+    const d = (v: unknown) => {
+      const t = String(v)
+        .replace(/(?:\.0+)?(?:Z|[+-]00:00)$/, "")
+        .replace(/\.0+$/, "");
+      return /^\d{4}-\d{2}-\d{2}$/.test(t) ? `${t}T00:00:00` : t;
+    };
     return d(sent) === d(stored);
   }
   return String(sent).trimEnd() === String(stored).trimEnd();
@@ -2936,6 +3036,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       ),
   );
 
+  const BP_ORDER_REF =
+    "orderRef — для Управления торговлей, КА и ERP. В Бухгалтерии реализация связывается со счётом покупателю: invoiceRef. Ничего не записано.";
+  const TRADE_INVOICE_REF =
+    "invoiceRef — только для Бухгалтерии: в Управлении торговлей реализация связывается не со счётом, а с заказом клиента. Ничего не записано.";
   /** Поля продаж и закупок Управления торговлей; в Бухгалтерии — отказ, а не молчаливый пропуск. */
   const tradeSalesFields = {
     agreementRef: z
@@ -3001,6 +3105,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       paymentDueDate: s("paymentDueDate"),
       status: s("status"),
       basisRef: s("basisRef") ?? s("baseDocumentRef"),
+      orderRef: s("orderRef"),
       basisSet: s("baseDocumentEntity"),
       services: opts.services,
       incomingNumber: s("incomingNumber"),
@@ -3446,7 +3551,26 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   };
 
   /** Реализация: та же схема плюс банковский счёт организации (у возврата его нет). */
-  const shipmentDocInput = { ...salesDocInput, orgBankAccount: orgBankAccountField };
+  const invoiceRefField = z
+    .string()
+    .optional()
+    .describe(
+      "Бухгалтерия: Ref_Key счёта покупателю, по которому эта реализация. Документ получит ссылку на счёт (шапка и " +
+        "строки), и get_unpaid_invoices увидит счёт отгруженным. Строки передайте в lines (их можно взять из счёта через get_document)",
+    );
+  const orderRefField = z
+    .string()
+    .optional()
+    .describe(
+      "Управление торговлей (КА, ERP): Ref_Key проведённого заказа клиента, который отгружает реализация. Строки " +
+        "сопоставляются со строками заказа по номенклатуре; позиции вне заказа — отказ. Соглашение по умолчанию — из заказа",
+    );
+  const shipmentDocInput = {
+    ...salesDocInput,
+    orgBankAccount: orgBankAccountField,
+    invoiceRef: invoiceRefField,
+    orderRef: orderRefField,
+  };
 
   server.registerTool(
     "write.purchase.create_purchase",
@@ -3752,14 +3876,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       incomeAccount,
       expenseAccount,
       orgBankAccount,
+      invoiceRef,
+      orderRef,
       lines,
       confirm,
       ...ut
     }) =>
       guard("write.sales.create_shipment", async () => {
         const conn = ctx.db(database);
+        if (invoiceRef && (await tradeSalesSet(conn, "shipment"))) return fail(TRADE_INVOICE_REF);
         const trade = await tradeSales(conn, "shipment", {
           ...ut,
+          orderRef,
           organization,
           counterpartyRef,
           contractRef,
@@ -3771,6 +3899,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         });
         if (trade) return trade;
         noTradeSales(ut);
+        if (orderRef) return fail(BP_ORDER_REF);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
         const org = await resolveOrg(conn, organization);
         const warehouseKey = await resolveWarehouse(conn, warehouse);
@@ -3800,6 +3929,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             settlement,
             bankAccountKey: bank,
             lineAccountsFor,
+            invoiceKey: await invoiceLinkOf(conn, set, invoiceRef, org.key, counterpartyRef),
           },
           confirm,
         );
@@ -3824,8 +3954,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .array(saleLine)
           .min(1)
           .describe(
-            "Новый полный набор строк (заменяет прежние — реквизиты старых строк не сохраняются, " +
-              "задавайте content и счета заново)",
+            "Новый полный набор строк (заменяет прежние). В Бухгалтерии строка с той же номенклатурой сохраняет " +
+              "прежние содержание, счета и субконто, если content и счета в ней не заданы",
           ),
         confirm: confirmField,
       }),
@@ -3860,7 +3990,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           conn,
           entitySet,
           info.orgKey,
-          lines,
+          inheritPreviousRows(lines, info.lines),
           info.section,
           info.warehouseKey,
           info.receiverKey,
@@ -4764,6 +4894,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           "Счёт расходов для ВСЕХ строк (напр. «90.02.2»); счёт в строке важнее",
         ),
         orgBankAccount: orgBankAccountField,
+        invoiceRef: invoiceRefField,
+        orderRef: orderRefField,
         lines: z.array(lineObject).min(1).describe("Позиции-услуги"),
         ...tradeSalesFields,
         confirm: confirmField,
@@ -4781,21 +4913,35 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       incomeAccount,
       expenseAccount,
       orgBankAccount,
+      invoiceRef,
+      orderRef,
       lines,
       confirm,
       ...ut
     }) =>
       guard("write.sales.create_act", async () => {
         const conn = ctx.db(database);
+        if (invoiceRef && (await tradeSalesSet(conn, "shipment"))) return fail(TRADE_INVOICE_REF);
         // В УТ услуги продаются реализацией: акт выполненных работ эта конфигурация через OData не проводит.
         const trade = await tradeSales(
           conn,
           "shipment",
-          { ...ut, organization, counterpartyRef, contractRef, date, sumIncludesVat, lines, confirm },
+          {
+            ...ut,
+            orderRef,
+            organization,
+            counterpartyRef,
+            contractRef,
+            date,
+            sumIncludesVat,
+            lines,
+            confirm,
+          },
           { services: true },
         );
         if (trade) return trade;
         noTradeSales(ut);
+        if (orderRef) return fail(BP_ORDER_REF);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
         const org = await resolveOrg(conn, organization);
         const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
@@ -4817,7 +4963,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СуммаДокумента: rowsTotal(rows),
           Услуги: rows,
         });
-        return createOrPreview(conn, set, payload, confirm);
+        const invoiceKey = await invoiceLinkOf(conn, set, invoiceRef, org.key, counterpartyRef);
+        return createOrPreview(conn, set, withInvoiceLink(payload, "Услуги", invoiceKey), confirm);
       }),
   );
 
@@ -5846,7 +5993,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СуммаНДСДокумента: b.vat,
           ДокументыОснования: [baseRow],
         });
-        return createOrPreview(conn, set, payload, confirm);
+        const dup = await invoicesOnBasisNote(conn, set, baseSet, baseGuid);
+        return createOrPreview(conn, set, payload, confirm, dup ? [dup] : []);
       }),
   );
 
@@ -5928,7 +6076,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СуммаНДСДокумента: b.vat,
           ДокументыОснования: [baseRow],
         });
-        return createOrPreview(conn, set, payload, confirm);
+        const dup = await invoicesOnBasisNote(conn, set, baseSet, baseGuid);
+        return createOrPreview(conn, set, payload, confirm, dup ? [dup] : []);
       }),
   );
 

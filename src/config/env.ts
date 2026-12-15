@@ -33,6 +33,8 @@ export interface ConnectionConfig {
 
 export interface Behavior {
   timeoutMs: number;
+  /** Таймаут записи (POST, PATCH, проведение); без него — timeoutMs. Чтение он не задевает. */
+  writeTimeoutMs?: number | undefined;
   retries: number;
   pageSize: number;
   maxRows: number;
@@ -118,6 +120,7 @@ const CurrencyCodeSchema = z.preprocess(
 
 const BehaviorSchema = z.object({
   ODATA_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  ODATA_WRITE_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
   ODATA_RETRIES: z.coerce.number().int().min(0).max(10).default(3),
   ODATA_PAGE_SIZE: z.coerce.number().int().positive().max(5_000).default(100),
   ODATA_MAX_ROWS: z.coerce.number().int().positive().max(100_000).default(1_000),
@@ -414,6 +417,7 @@ export function parseConfig(env: Env): RuntimeConfig {
         : undefined,
     behavior: {
       timeoutMs: b.ODATA_TIMEOUT_MS,
+      writeTimeoutMs: b.ODATA_WRITE_TIMEOUT_MS,
       retries: b.ODATA_RETRIES,
       pageSize: b.ODATA_PAGE_SIZE,
       maxRows: b.ODATA_MAX_ROWS,

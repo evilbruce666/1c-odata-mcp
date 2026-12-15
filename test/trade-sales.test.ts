@@ -1054,3 +1054,96 @@ describe("Бухгалтерия: заказ и счёт сборщиками У
     expect(s.posts).toEqual([]);
   });
 });
+
+describe("реализация по заказу клиента (orderRef)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Проведённый заказ: строки с кодами, как их ставит 1С при записи. */
+  const postedOrder = async (s: ReturnType<typeof setup>, lines = [line(2, 50)], agreementRef?: string) => {
+    const { ref } = await s.create("write.sales.create_customer_order", {
+      ...base,
+      lines,
+      ...(agreementRef ? { agreementRef } : {}),
+    });
+    const d = s.docs.get(ref.toLowerCase())!;
+    d.body["Товары"] = (d.body["Товары"] as Record<string, unknown>[]).map((r, i) => ({
+      ...r,
+      КодСтроки: i + 1,
+      Характеристика_Key: "00000000-0000-0000-0000-000000000000",
+    }));
+    d.posted = true;
+    return ref;
+  };
+
+  it("шапка и строки ссылаются на заказ, у строки — код строки заказа; соглашение — из заказа", async () => {
+    // У партнёра два соглашения: без orderRef пришлось бы спрашивать, по заказу — соглашение заказа.
+    const s = setup({
+      agreements: [
+        { Ref_Key: AGR, Description: "Основное", Организация_Key: ORG, Статус: "Действует" },
+        { Ref_Key: AGR2, Description: "Второе", Организация_Key: ORG, Статус: "Действует" },
+      ],
+    });
+    const order = await postedOrder(s, [line(2, 50)], AGR2);
+    const { preview } = await s.create(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    const p = payloadOf(preview);
+    expect(String(p["ЗаказКлиента"]).toLowerCase()).toBe(order.toLowerCase());
+    expect(p["ЗаказКлиента_Type"]).toBe("StandardODATA.Document_ЗаказКлиента");
+    expect(p["Соглашение_Key"]).toBe(AGR2);
+    const row = (p["Товары"] as Record<string, unknown>[])[0]!;
+    expect(String(row["ЗаказКлиента"]).toLowerCase()).toBe(order.toLowerCase());
+    expect(row["КодСтроки"]).toBe(1);
+  });
+
+  it("позиции нет в заказе — отказ, ничего не записано", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    const before = s.posts.length;
+    const r = await s.call(SHIP, {
+      ...base,
+      orderRef: order,
+      lines: [line(1, 50), line(1, 50, { nomenclatureRef: SVC })],
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("нет в заказе клиента");
+    expect(s.posts.length).toBe(before);
+  });
+
+  it("строк заказа меньше, чем строк реализации с той же позицией — отказ", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    const r = await s.call(SHIP, { ...base, orderRef: order, lines: [line(1, 50), line(1, 50)] });
+    expect(r.text).toContain("уже сопоставлена другой строке");
+  });
+
+  it("непроведённый заказ — отказ с подсказкой провести", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    s.docs.get(order.toLowerCase())!.posted = false;
+    const r = await s.call(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    expect(r.text).toContain("не проведён");
+  });
+
+  it("правка строк реализации по заказу: новые строки тоже по заказу", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    const { ref } = await s.create(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    const args = {
+      entitySet: "Document_РеализацияТоваровУслуг",
+      ref,
+      lines: [{ nomenclatureRef: ITEM, quantity: 2, price: 50 }],
+    };
+    const p = await s.call("write.document.update_document_lines", args);
+    expect(p.isError, p.text.slice(0, 300)).toBeFalsy();
+    await s.call("write.document.update_document_lines", { ...args, confirm: true });
+    const rows = s.patches.at(-1)!["Товары"] as Record<string, unknown>[];
+    expect(String(rows[0]!["ЗаказКлиента"]).toLowerCase()).toBe(order.toLowerCase());
+    expect(rows[0]!["КодСтроки"]).toBe(1);
+  });
+
+  it("Бухгалтерия: orderRef — отказ с подсказкой про invoiceRef", async () => {
+    const s = setup({ schema: "bp30" });
+    const r = await s.call(SHIP, { ...base, orderRef: BASE_SALE, lines: [line(1, 50)] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("invoiceRef");
+  });
+});

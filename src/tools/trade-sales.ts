@@ -9,6 +9,7 @@ import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.
 import { partnerOf } from "./trade-counterparty.js";
 import { orderedWarehouses, seriesSavedNote } from "./trade-warehouse.js";
 import { FOREIGN_NOTE, settlementInDocCurrency } from "./trade-money.js";
+import { invoicesOnBasisNote } from "../odata/invoice-duplicates.js";
 
 /**
  * Продажи и закупки Управления торговлей: реализация (товары и услуги), приобретение, возвраты, счёт клиенту, заказы
@@ -224,6 +225,8 @@ export interface SalesInput {
   status?: string | undefined;
   /** Основание: реализация для возврата клиента и счёта-фактуры, приобретение для возврата поставщику. */
   basisRef?: string | undefined;
+  /** Реализация по заказу клиента: строки и шапка получают ссылку на заказ. */
+  orderRef?: string | undefined;
   basisSet?: string | undefined;
   orgBankAccount?: string | undefined;
   /** Реализация услуг (акт): строки — услуги, без склада. */
@@ -275,6 +278,75 @@ async function agreementOf(
   return refuse(
     `Укажите agreementRef — соглашение с ${side === "client" ? "клиентом" : "поставщиком"}: ${rows.length ? `у партнёра их несколько (${rows.map((a) => `«${a["Description"]}» ${a["Ref_Key"]}`).join(", ")})` : "у партнёра нет действующих"}.`,
   );
+}
+
+/** Заказ клиента, который отгружает реализация: строки с кодами, соглашение. */
+interface OrderToShip {
+  ref: string;
+  agreement: string | undefined;
+  rows: Row[];
+}
+
+/**
+ * Заказ для реализации по заказу: проведён, не помечен, того же партнёра и организации — иначе 1С отгрузила бы чужой
+ * заказ или не провела документ. Соглашение реализации по умолчанию — из заказа.
+ */
+async function orderToShip(
+  conn: Connection,
+  orderRef: string,
+  partner: string,
+  org: string,
+): Promise<OrderToShip> {
+  const set = SALES_DOCS.customerOrder;
+  let doc: Row;
+  try {
+    doc = await conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(guidOf(orderRef))})?$format=json`);
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "not_found") refuse(`Заказ клиента ${orderRef} не найден.`);
+    throw e;
+  }
+  if (doc["DeletionMark"] === true) refuse(`Заказ клиента ${orderRef} помечен на удаление.`);
+  if (doc["Posted"] !== true)
+    refuse(`Заказ клиента ${orderRef} не проведён: сначала проведите его (post_document).`);
+  if (low(doc["Партнер_Key"]) !== low(partner))
+    refuse(`Заказ клиента ${orderRef} — другого партнёра, чем контрагент реализации.`);
+  if (low(doc["Организация_Key"]) !== low(org))
+    refuse(`Заказ клиента ${orderRef} — другой организации: укажите её в organization.`);
+  const agreement = String(doc["Соглашение_Key"] ?? "");
+  return {
+    ref: guidOf(orderRef),
+    agreement: agreement && !/^0{8}-/.test(agreement) ? agreement : undefined,
+    rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
+  };
+}
+
+/**
+ * Строки реализации по заказу: каждой — строка заказа с той же номенклатурой и характеристикой (по порядку, одна
+ * строка заказа — одной строке реализации); по коду строки 1С списывает заказ. Строки, уже связанные с этим заказом
+ * (правка строк документа), сохраняют свой код. Позиции нет в заказе — отказ: иначе 1С не провела бы реализацию или
+ * отгрузила бы сверх заказа.
+ */
+export function linkOrderRows(rows: Row[], order: OrderToShip): Row[] {
+  const linked = (r: Row) => low(r["ЗаказКлиента"]) === low(order.ref) && r["КодСтроки"] !== undefined;
+  const taken = new Set(rows.filter(linked).map((r) => String(r["КодСтроки"])));
+  const free = order.rows.filter((o) => !taken.has(String(o["КодСтроки"])));
+  // Пустая характеристика — и отсутствующее поле, и пустой GUID строки заказа.
+  const key = (r: Row) => `${low(r["Номенклатура_Key"])}|${low(refOrEmpty(r["Характеристика_Key"]))}`;
+  return rows.map((r) => {
+    if (linked(r)) return r;
+    const i = free.findIndex((o) => key(o) === key(r));
+    if (i < 0)
+      refuse(
+        `Позиции ${String(r["Номенклатура_Key"])} нет в заказе клиента (или она уже сопоставлена другой строке): реализация по заказу отгружает только его строки.`,
+      );
+    const [o] = free.splice(i, 1);
+    return {
+      ...r,
+      ЗаказКлиента: order.ref,
+      ЗаказКлиента_Type: `StandardODATA.${SALES_DOCS.customerOrder}`,
+      КодСтроки: o!["КодСтроки"],
+    };
+  });
 }
 
 const DAY = (d: string) => `${d.slice(0, 10)}T00:00:00`;
@@ -350,6 +422,8 @@ export async function createTradeSales(
       head["Number"] = input.incomingNumber;
       head["ДатаСоставления"] = DAY(input.incomingDate!);
     }
+    const dup = await invoicesOnBasisNote(conn, set, baseSet, guidOf(input.basisRef!));
+    if (dup) notes.push(dup);
     return createCore(conn, set, head, confirm, notes, () => undefined);
   }
 
@@ -358,6 +432,9 @@ export async function createTradeSales(
   const partner = await partnerOf(conn, cp);
   if (!partner) refuse("У контрагента нет партнёра: в Управлении торговлей документы ведутся по партнёру.");
   const org = await resolveOrgRef(conn, input.organization);
+  if (input.orderRef && kind !== "shipment")
+    refuse("orderRef — только у реализации: она отгружает заказ клиента.");
+  const order = input.orderRef ? await orderToShip(conn, input.orderRef, partner!, org) : undefined;
   const head: Record<string, unknown> = {
     Date: date,
     Posted: false,
@@ -425,7 +502,7 @@ export async function createTradeSales(
   const side: "client" | "supplier" =
     kind === "shipment" || kind === "returnFromCustomer" || kind === "customerOrder" ? "client" : "supplier";
   if (side === "client" || input.agreementRef) {
-    const a = await agreementOf(conn, side, partner!, org, input.agreementRef);
+    const a = await agreementOf(conn, side, partner!, org, input.agreementRef ?? order?.agreement);
     head["Соглашение_Key"] = a.ref;
     if (a.note) notes.push(a.note);
   }
@@ -445,7 +522,11 @@ export async function createTradeSales(
     services: input.services ?? false,
   });
   head["СуммаДокумента"] = built.total;
-  head["Товары"] = built.Товары;
+  head["Товары"] = order ? linkOrderRows(built.Товары, order) : built.Товары;
+  if (order) {
+    head["ЗаказКлиента"] = order.ref;
+    head["ЗаказКлиента_Type"] = `StandardODATA.${SALES_DOCS.customerOrder}`;
+  }
   if (built.Серии) head["Серии"] = built.Серии;
 
   if (kind === "shipment") {
@@ -544,6 +625,8 @@ async function recordsOf(
 const qty = (n: number) => Math.round(n * 1000);
 const cents = (n: number) => Math.round(n * 100);
 const low = (v: unknown) => String(v ?? "").toLowerCase();
+/** Непустая ссылка или "" (пустой GUID — тоже ""). */
+const refOrEmpty = (v: unknown) => (v && !/^0{8}-/.test(String(v)) ? String(v) : "");
 const empty = (v: unknown) => !v || /^0{8}-/.test(String(v));
 
 /**
@@ -828,6 +911,13 @@ export async function editTradeSalesLines(
       nextSeries = renumber(series.filter((s) => low(s["Номенклатура_Key"]) !== item));
     }
   }
+  // Реализация по заказу: новые строки — тоже по заказу, иначе шапка ссылалась бы на заказ, а строки нет.
+  const orderRef = refOrEmpty(doc["ЗаказКлиента"]);
+  if (kind === "shipment" && orderRef && edit.op !== "remove")
+    next = linkOrderRows(
+      next,
+      await orderToShip(conn, orderRef, String(doc["Партнер_Key"]), String(doc["Организация_Key"])),
+    );
   const t = totals(doc, next);
   if (typeof t === "string") refuse(t);
   const fields: Row = { Товары: next, ...(t as Row), ...(nextSeries ? { Серии: nextSeries } : {}) };

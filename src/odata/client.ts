@@ -179,7 +179,11 @@ export class ODataClient {
       // Место под HTTP — до тайм-аута запроса: ожидание места в тайм-аут 1С не входит.
       const release = await this.acquire(signal);
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
+      // Запись не повторяется, и долгое проведение не должно упираться в таймаут чтения (ODATA_WRITE_TIMEOUT_MS).
+      const timeoutMs = READ_METHODS.has(method)
+        ? this.behavior.timeoutMs
+        : (this.behavior.writeTimeoutMs ?? this.behavior.timeoutMs);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const started = performance.now();
       try {
         logger.debug({ url, method, attempt }, "odata request");

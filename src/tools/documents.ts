@@ -104,6 +104,12 @@ interface SearchParams {
   responsibleRef?: string | undefined;
   postedOnly: boolean;
   minAmount?: number | undefined;
+  maxAmount?: number | undefined;
+  /** Подстрока назначения платежа (банк, касса) и комментария — на стороне 1С, без учёта регистра. */
+  purposeContains?: string | undefined;
+  commentContains?: string | undefined;
+  /** Вид операции: ВидОперации (Бухгалтерия), иначе ХозяйственнаяОперация (Управление торговлей). */
+  operationKind?: string | undefined;
   number?: NumberQuery | undefined;
   limit: number;
   /** Явно заданный тип без поля контрагента: искать без фильтра с пометкой (как было), а не пропускать. */
@@ -131,12 +137,26 @@ type SetResult =
     }
   | { set: string; skipped: string };
 
+const PURPOSE_FIELD = "НазначениеПлатежа";
+const COMMENT_FIELD = "Комментарий";
+const OPERATION_FIELDS = ["ВидОперации", "ХозяйственнаяОперация"] as const;
+
 async function searchSet(conn: Connection, set: string, p: SearchParams): Promise<SetResult> {
   const props = new Set(((await conn.getMetadata()).entities.get(set)?.properties ?? []).map((x) => x.name));
   // У перемещения, инвентаризации и др. нет СуммаДокумента — 1С на такой фильтр отвечает 400 (#45).
   // Молча пропустить фильтр нельзя: вернулись бы документы на любую сумму.
-  if (typeof p.minAmount === "number" && !props.has(DOC_FIELDS.amount))
-    return { set, skipped: `нет поля «${DOC_FIELDS.amount}» — фильтр minAmount неприменим` };
+  if ((typeof p.minAmount === "number" || typeof p.maxAmount === "number") && !props.has(DOC_FIELDS.amount))
+    return {
+      set,
+      skipped: `нет поля «${DOC_FIELDS.amount}» — фильтр по сумме (minAmount, maxAmount) неприменим`,
+    };
+  if (p.purposeContains && !props.has(PURPOSE_FIELD))
+    return { set, skipped: "нет поля «Назначение платежа» — фильтр purposeContains неприменим" };
+  if (p.commentContains && !props.has(COMMENT_FIELD))
+    return { set, skipped: "нет поля «Комментарий» — фильтр commentContains неприменим" };
+  const operationField = p.operationKind ? OPERATION_FIELDS.find((f) => props.has(f)) : undefined;
+  if (p.operationKind && !operationField)
+    return { set, skipped: "нет поля вида операции — фильтр operationKind неприменим" };
   if (p.orgKey && !props.has(DOC_FIELDS.organization))
     return { set, skipped: "нет поля организации — фильтр по организации неприменим" };
   // Ответственный: «Ответственный», иначе «Менеджер» (продажи и закупки УТ) — как при записи документа.
@@ -191,6 +211,10 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
     cpServer,
     p.postedOnly ? cmp(DOC_FIELDS.posted, "eq", "true") : undefined,
     typeof p.minAmount === "number" ? cmp(DOC_FIELDS.amount, "ge", String(p.minAmount)) : undefined,
+    typeof p.maxAmount === "number" ? cmp(DOC_FIELDS.amount, "le", String(p.maxAmount)) : undefined,
+    p.purposeContains ? contains(PURPOSE_FIELD, p.purposeContains) : undefined,
+    p.commentContains ? contains(COMMENT_FIELD, p.commentContains) : undefined,
+    operationField ? cmp(operationField, "eq", odataString(p.operationKind!)) : undefined,
     numberFilter,
   );
   // Только поля сводки: без табличных частей ответ 1С в разы меньше.
@@ -301,7 +325,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
     {
       title: "Поиск документов",
       description:
-        "Ищет документы по периоду, номеру, контрагенту, организации, статусу проведения и сумме. " +
+        "Ищет документы по периоду, номеру, контрагенту, организации, статусу проведения, сумме (от и до), " +
+        "части назначения платежа или комментария и виду операции. " +
         "Тип задаётся видом (kind: продажи, покупки, банк, касса…) или техническим именем entitySet из " +
         "list_entities; без обоих — по всем основным видам документов сразу («все документы за 10 сентября», " +
         "«документ №33»). number — номер как его называет человек: «33» находит 0000-000033, а также " +
@@ -347,6 +372,23 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           ),
         postedOnly: z.boolean().default(false).describe("Только проведённые документы"),
         minAmount: z.number().optional().describe("Минимальная сумма документа"),
+        maxAmount: z.number().optional().describe("Максимальная сумма документа"),
+        purposeContains: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Часть назначения платежа (банк, касса), без учёта регистра: «аренда», «счёт 12»"),
+        commentContains: z.string().trim().min(1).optional().describe("Часть комментария документа"),
+        operationKind: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            "Вид операции как в 1С: ВидОперации в Бухгалтерии (ОплатаПокупателя, Товары, Услуги…), ХозяйственнаяОперация в " +
+              "Управлении торговлей (РеализацияКлиенту…). Значения — в read.schema.describe_entity",
+          ),
         limit: z.number().int().positive().max(500).default(50).describe("Сколько документов вернуть"),
         offset: offsetField,
       }),
@@ -364,6 +406,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       responsibleRef,
       postedOnly,
       minAmount,
+      maxAmount,
+      purposeContains,
+      commentContains,
+      operationKind,
       limit,
       offset,
     }) =>
@@ -388,6 +434,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           responsibleRef: responsibleRef?.replace(/[{}]/g, ""),
           postedOnly,
           minAmount,
+          maxAmount,
+          purposeContains,
+          commentContains,
+          operationKind,
           number: q,
           // Строка сверх страницы показывает, что есть продолжение.
           limit: offset + limit + 1,

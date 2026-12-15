@@ -83,3 +83,29 @@ describe("resolveOrganization", () => {
     await expect(resolveOrganization(c, "Берёзка")).rejects.toThrow("не найдена");
   });
 });
+
+describe("resolveOrganization: название без учёта кавычек", () => {
+  const conn = (name: string) =>
+    ({
+      client: {
+        getCollection: vi.fn(async () => ({
+          value: [{ Ref_Key: "33333333-3333-4333-8333-333333333333", Description: name, ИНН: "7701234567" }],
+        })),
+      },
+      behavior: { pageSize: 100, maxRows: 1000 },
+      available: async () => new Set(["Catalog_Организации"]),
+    }) as unknown as Connection;
+
+  it.each([
+    ['ООО "Ромашка"', "ООО Ромашка"],
+    ["ООО «Ромашка»", 'ООО "Ромашка"'],
+    ["ООО  Ромашка", "ооо ромашка"],
+    ["ООО «Рассвет-Ёлка»", "ООО Рассвет-Елка"],
+  ])("«%s» находится по «%s»", async (stored, asked) => {
+    expect((await resolveOrganization(conn(stored), asked)).name).toBe(stored);
+  });
+
+  it("другое название не находится", async () => {
+    await expect(resolveOrganization(conn('ООО "Ромашка"'), "ООО Лютик")).rejects.toThrow("не найдена");
+  });
+});

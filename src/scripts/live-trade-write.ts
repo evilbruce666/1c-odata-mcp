@@ -261,6 +261,26 @@ async function main(): Promise<number> {
       );
     }
   }
+  // Реализация по заказу (orderRef): шапка и строки ссылаются на заказ, у строки — код строки заказа; 1С проводит.
+  if (order) {
+    const byOrder = await doc(
+      "реализация по заказу",
+      "Document_РеализацияТоваровУслуг",
+      "write.sales.create_shipment",
+      { ...party, contractRef: ctrClient, warehouse, orderRef: order, lines: L(1, 100) },
+    );
+    if (byOrder) {
+      const s = await conn.client.getEntity(`Document_РеализацияТоваровУслуг(guid'${byOrder}')?$format=json`);
+      const goods = (s["Товары"] as Json[] | undefined) ?? [];
+      check(
+        "реализация по заказу: заказ в шапке и строках",
+        s["ЗаказКлиента"] === order &&
+          goods.length > 0 &&
+          goods.every((r) => r["ЗаказКлиента"] === order && !!r["КодСтроки"]),
+        `строк ${goods.length}, код ${String(goods[0]?.["КодСтроки"] ?? "—")}`,
+      );
+    }
+  }
   const warehouse2 = arg("warehouse2");
   if (warehouse2)
     await doc("перемещение", "Document_ПеремещениеТоваров", "write.warehouse.create_transfer", {

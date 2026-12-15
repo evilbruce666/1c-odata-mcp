@@ -737,7 +737,8 @@ const FLAGS_OMIT: Record<string, string[]> = {
   "read.analytics.get_sales_register": ["group"],
   "read.catalog.list_items": ["group"],
   "read.analytics.get_prices": ["group"],
-  "read.document.search_documents": ["kind"],
+  // У реализации нет назначения платежа: purposeContains по ней — законный отказ.
+  "read.document.search_documents": ["kind", "purposeContains"],
 };
 
 describe("чтение со всеми необязательными флагами", () => {

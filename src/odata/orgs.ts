@@ -42,6 +42,19 @@ export async function listOrganizations(conn: Connection): Promise<Organization[
  * Резолвит организацию в Ref_Key: по части названия (без учёта регистра), по Ref_Key или по ИНН.
  * Бросает понятную ошибку, если ничего не найдено или найдено неоднозначно.
  */
+/**
+ * Название для сравнения: без кавычек любого вида, «ё» как «е», пробелы схлопнуты, без регистра — «ООО Ромашка»
+ * находит «ООО "Ромашка"» и «ООО «Ромашка»».
+ */
+export function orgName(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/ё/g, "е")
+    .replace(/["'«»“”„‘’`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export async function resolveOrganization(conn: Connection, query: string): Promise<Organization> {
   const q = query
     .trim()
@@ -52,7 +65,7 @@ export async function resolveOrganization(conn: Connection, query: string): Prom
     ? (o: Organization) => o.ref.toLowerCase() === q
     : /^\d{10,12}$/.test(q)
       ? (o: Organization) => o.inn === q
-      : (o: Organization) => o.name.toLowerCase().includes(q);
+      : (o: Organization) => orgName(o.name).includes(orgName(q));
   const found = await lookupWithRefresh(
     conn,
     ORGS_KEY,
@@ -64,7 +77,7 @@ export async function resolveOrganization(conn: Connection, query: string): Prom
     throw new InputError(`Организация "${query}" не найдена. Список — в list_organizations.`);
   }
   // Точное совпадение названия снимает неоднозначность («Ромашка» и «Ромашка-Юг»).
-  const exact = found.filter((o) => o.name.toLowerCase() === q);
+  const exact = found.filter((o) => orgName(o.name) === orgName(q));
   if (found.length > 1 && exact.length !== 1) {
     const names = found.map((o) => o.name).join(", ");
     throw new InputError(`Под "${query}" подходит несколько организаций: ${names}. Уточните название.`);

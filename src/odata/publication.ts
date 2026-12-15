@@ -14,11 +14,18 @@ export class NotPublishedError extends Error {
    * инструменте (в УТ нет Хозрасчётного — остатки в регистре склада).
    */
   readonly instead: string | undefined;
-  constructor(missing: Array<{ label: string; candidates: readonly string[] }>, instead?: string) {
+  /** Опубликованные объекты того же вида с похожим именем — когда имя задал пользователь (возможно, угадал). */
+  readonly similar: readonly string[];
+  constructor(
+    missing: Array<{ label: string; candidates: readonly string[] }>,
+    instead?: string,
+    similar: readonly string[] = [],
+  ) {
     super("Требуемые объекты отсутствуют в доступной OData-схеме");
     this.name = "NotPublishedError";
     this.missing = missing;
     this.instead = instead;
+    this.similar = similar;
   }
 }
 
@@ -76,8 +83,51 @@ export async function refuseOnTrade(conn: Connection, label: string, what: strin
 /** Отказ, если конкретного EntitySet нет в переданном наборе; с перечитыванием схемы — requirePublished. */
 function ensurePublished(available: ReadonlySet<string>, entitySet: string, label?: string): void {
   if (!available.has(entitySet)) {
-    throw new NotPublishedError([{ label: label ?? entitySet, candidates: [entitySet] }]);
+    throw new NotPublishedError(
+      [{ label: label ?? entitySet, candidates: [entitySet] }],
+      undefined,
+      similarNames(available, entitySet),
+    );
   }
+}
+
+/** Пары соседних букв имени — для сходства имён, которые отличаются окончанием или одним словом. */
+function bigrams(s: string): Set<string> {
+  const out = new Set<string>();
+  for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2));
+  return out;
+}
+
+/**
+ * До трёх опубликованных объектов того же вида (Document_, Catalog_…) с похожим именем: модель часто угадывает имя
+ * из другой конфигурации, и без подсказки отказ читается как «нет доступа». Таблицы документов (…_Товары) не
+ * предлагаются, если спрашивали не таблицу. Похожесть — общие пары букв (не меньше половины) или вхождение одного
+ * имени в другое.
+ */
+export function similarNames(available: ReadonlySet<string>, entitySet: string): string[] {
+  const cut = entitySet.indexOf("_");
+  if (cut < 0) return [];
+  const kind = entitySet.slice(0, cut + 1);
+  const name = entitySet.slice(cut + 1).toLowerCase();
+  const wantTable = name.includes("_");
+  const mine = bigrams(name);
+  const scored: Array<[string, number]> = [];
+  for (const set of available) {
+    if (!set.startsWith(kind) || set === entitySet) continue;
+    const other = set.slice(kind.length).toLowerCase();
+    if (!wantTable && other.includes("_")) continue;
+    const theirs = bigrams(other);
+    let common = 0;
+    for (const b of mine) if (theirs.has(b)) common++;
+    const dice = mine.size + theirs.size ? (2 * common) / (mine.size + theirs.size) : 0;
+    const contains = name.length >= 4 && other.length >= 4 && (other.includes(name) || name.includes(other));
+    const score = contains ? Math.max(dice, 0.75) : dice;
+    if (score >= 0.5) scored.push([set, score]);
+  }
+  return scored
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([set]) => set);
 }
 
 const KINDS: Readonly<Record<string, string>> = {
@@ -107,11 +157,19 @@ export function describeObject(entitySet: string): string {
 }
 
 /** Собирает текст вежливого фоллбэка по списку недостающих объектов. */
-export function publicationHelp(missing: NotPublishedError["missing"]): string {
+export function publicationHelp(
+  missing: NotPublishedError["missing"],
+  similar: readonly string[] = [],
+): string {
+  const guess = similar.length
+    ? `Похоже, имя объекта задано неверно: в этой базе есть ${similar.map(describeObject).join(", ")}. ` +
+      "Проверьте имя (read.schema.list_entities) — если нужен один из них, повторите с ним.\n"
+    : "";
   const lines = missing
     .map((m) => `  • ${m.label}: ${[...new Set(m.candidates.map(describeObject))].join(" или ")}`)
     .join("\n");
   return (
+    guess +
     "Эти объекты 1С отсутствуют в доступной OData-схеме, поэтому операция недоступна. " +
     "Добавьте их в 1С: «Все функции → Обработки → Настройка стандартного интерфейса OData → вкладка Состав», затем сохраните:\n" +
     lines +
