@@ -48,6 +48,8 @@ const SETTINGS_UPDATE = { mode: "update", singleWriter: true, accounts: { custom
 const OVERRIDES: Record<string, Record<string, unknown>> = {
   // В схеме они необязательны (в УТ бывают операции без контрагента), в Бухгалтерии — обязательны.
   "write.money.create_payment": { counterpartyRef: id, contractRef: id },
+  // Товары (lines) или услуги (services) — одно из двух; услуги проверяет test/purchase-services.test.ts.
+  "write.purchase.create_purchase": { lines: [line], services: undefined },
   // groups — вместо group, не вместе с ним: список групп проверяют test/stock.test.ts и test/items.test.ts.
   "read.analytics.get_warehouse_stock": { warehouses: [id], groups: undefined },
   "read.analytics.get_open_supplier_orders": { warehouses: [id], partners: [id] },

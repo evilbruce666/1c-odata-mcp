@@ -35,6 +35,7 @@ export const AccountingSchema = z
       .object({
         goods: codes.optional(),
         incomingVat: codes.optional(),
+        incomingVatServices: codes.optional(),
         outgoingVat: codes.optional(),
         income: codes.optional(),
         expense: codes.optional(),
@@ -51,6 +52,8 @@ export type AccountingConfig = z.infer<typeof AccountingSchema>;
 const RU_DEFAULTS = {
   goods: ["41.01", "41"],
   incomingVat: ["19.03", "19"],
+  // НДС по приобретённым услугам: так 1С заполняет строки «Услуги» поступления (рабочие БП 3.0, 15.12.2026).
+  incomingVatServices: ["19.04", "19"],
   outgoingVat: ["90.03"],
   income: ["90.01.1", "90.01"],
   expense: ["90.02.1", "90.02"],

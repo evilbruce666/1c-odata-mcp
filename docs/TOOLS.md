@@ -77,7 +77,7 @@
 | `write.catalog.create_nomenclature` | Номенклатура (папка, артикул, признак услуги). В Управлении торговлей — обязательный вид номенклатуры (`kind`), его свойства переносятся в позицию; единица по умолчанию «шт», ставка НДС — основная действующая |
 | `write.catalog.create_contract` | Договор (вид, номер, валюта, тип цен, руководитель контрагента). В Управлении торговлей — с партнёром контрагента, типом договора и хозяйственной операцией УТ, порядком расчётов (`settlementOrder`) |
 | `write.sales.create_invoice` / `write.purchase.create_supplier_invoice` | Счёт покупателю / счёт на оплату поставщика (непроведёнными) |
-| `write.purchase.create_purchase` / `write.sales.create_shipment` | Поступление от поставщика / реализация покупателю |
+| `write.purchase.create_purchase` / `write.sales.create_shipment` | Поступление от поставщика (товары — `lines`; услуги в Бухгалтерии — `services` со счётом затрат и статьёй) / реализация покупателю |
 | `write.warehouse.create_return_from_customer` / `write.warehouse.create_return_to_supplier` | Возврат товаров от покупателя / поставщику |
 | `write.warehouse.create_transfer` | Перемещение товаров между складами |
 | `write.warehouse.create_surplus` / `write.warehouse.create_writeoff` | Оприходование / списание товаров |

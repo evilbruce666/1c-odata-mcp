@@ -111,6 +111,7 @@ import {
   verifyStockMovements,
 } from "./trade-warehouse.js";
 import { STOCK_DOCS as STOCK_SET } from "./trade-warehouse.js";
+import { SERVICE_ANALYTIC_FIELDS, serviceRowAccounts } from "../odata/service-accounts.js";
 
 /** Тип ссылки на номенклатуру в табличной части (полиморфная ссылка 1С). */
 const NOMENCLATURE_TYPE = "StandardODATA.Catalog_Номенклатура";
@@ -579,6 +580,77 @@ async function createGoodsDoc(
     Товары: rows,
   });
   return createOrPreview(conn, entitySet, withInvoiceLink(payload, "Товары", p.invoiceKey), confirm);
+}
+
+/**
+ * Поступление услуг в Бухгалтерии: табличная часть «Услуги», вид операции «Услуги», счёт затрат и аналитика строки —
+ * src/odata/service-accounts.ts. Счёт расчётов шапки — как у поступления товаров.
+ */
+async function createServicesPurchase(
+  conn: Connection,
+  p: {
+    organization?: string | undefined;
+    counterpartyRef: string;
+    contractRef?: string | undefined;
+    warehouse?: string | undefined;
+    date?: string | undefined;
+    sumIncludesVat: boolean;
+    services: Array<{
+      nomenclatureRef: string;
+      quantity: number;
+      price: number;
+      vatRate: string;
+      content?: string | undefined;
+      expenseAccount: string;
+      costItem?: string | undefined;
+      itemGroup?: string | undefined;
+      department?: string | undefined;
+    }>;
+    confirm: boolean;
+  },
+) {
+  const set = await requireEntity(conn, WRITE_DOCUMENTS.purchases, "Документ «Поступление товаров и услуг»");
+  const rowProps = new Set(
+    (await conn.getMetadata()).entities.get(`${set}_Услуги`)?.properties.map((x) => x.name) ?? [],
+  );
+  if (!rowProps.has("СчетЗатрат_Key"))
+    throw new InputError(
+      "В этой базе у поступления нет табличной части «Услуги» со счётом затрат: services не поддерживается. Ничего не записано.",
+    );
+  const org = await resolveOrg(conn, p.organization);
+  const warehouseKey = await resolveWarehouse(conn, p.warehouse);
+  const analytics = await serviceRowAccounts(conn, org.key, p.services, rowProps, (sets, label, query) =>
+    resolveCatalogItem(conn, sets, label, query),
+  );
+  const settlement = conn.cfg?.accounting?.strictDefaults
+    ? undefined
+    : (await resolveDefaultAccounts(conn, ["payable"])).get("payable");
+  const rows = p.services.map((l, i) =>
+    clean({
+      LineNumber: i + 1,
+      Номенклатура_Key: l.nomenclatureRef,
+      ...(l.content === undefined ? {} : { Содержание: l.content }),
+      Количество: l.quantity,
+      Цена: l.price,
+      Сумма: roundMoney(l.quantity * l.price),
+      СтавкаНДС: l.vatRate,
+      ...analytics[i],
+    }),
+  );
+  const payload = clean({
+    Date: await docDate(conn, p.date),
+    Posted: false,
+    ВидОперации: "Услуги",
+    Организация_Key: org.key,
+    Контрагент_Key: p.counterpartyRef,
+    ДоговорКонтрагента_Key: p.contractRef,
+    Склад_Key: warehouseKey,
+    СчетУчетаРасчетовСКонтрагентом_Key: settlement,
+    СуммаВключаетНДС: p.sumIncludesVat,
+    СуммаДокумента: rowsTotal(rows),
+    Услуги: rows,
+  });
+  return createOrPreview(conn, set, payload, p.confirm);
 }
 
 /**
@@ -1146,6 +1218,7 @@ async function buildSectionRowsOf(
     inList(WRITE_DOCUMENTS.returnToSupplier)
   ) {
     const sale = inList(WRITE_DOCUMENTS.sales) || inList(WRITE_DOCUMENTS.returnFromCustomer);
+    if (!sale && section === "Услуги") return purchaseServiceRows(conn, lines);
     const kind = sale ? (section === "Услуги" ? "service" : "shipment") : "purchase";
     const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, kind, undefined, warehouseKey);
     const rows = buildGoodsRows(lines, lineAccountsFor);
@@ -1175,6 +1248,55 @@ async function buildSectionRowsOf(
     return { rows, total: rowsTotal(rows) };
   }
   return undefined;
+}
+
+/**
+ * Строки «Услуги» поступления при правке (добавить, удалить, заменить строки, копия). У прежней строки счёт затрат,
+ * субконто, подразделение и признаки НДС и УСН переносятся из неё самой (carriedRowFields). Новая строка берёт их у
+ * прежних строк документа, только если у всех прежних они одинаковы: иначе неизвестно, к какой статье её отнести, —
+ * отказ. Счёт товаров (СчетУчета_Key) сюда не пишется: в строке услуг его нет. Счёт НДС — 19.04, как при создании.
+ */
+async function purchaseServiceRows(
+  conn: Connection,
+  lines: GoodsLine[],
+): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
+  refuseBpSeries(lines);
+  const pick = (r: Record<string, unknown>) =>
+    JSON.stringify(SERVICE_ANALYTIC_FIELDS.map((f) => r[f] ?? null));
+  const sources = lines.flatMap((l) => (l.source ? [l.source] : []));
+  const variants = new Set(sources.map(pick));
+  const fresh = lines.some((l) => !l.source);
+  if (fresh && variants.size !== 1)
+    throw new InputError(
+      variants.size === 0
+        ? "Новая строка услуг: счёт затрат и статью взять не у кого — в документе нет прежних строк. Создайте поступление заново через create_purchase с services. Ничего не записано."
+        : "Новая строка услуг: у прежних строк разные счета затрат или статьи, к какой отнести новую — неизвестно. Добавьте её в 1С или создайте отдельное поступление через create_purchase с services. Ничего не записано.",
+    );
+  const template = sources[0]
+    ? Object.fromEntries(
+        SERVICE_ANALYTIC_FIELDS.flatMap((f) => (sources[0]![f] === undefined ? [] : [[f, sources[0]![f]]])),
+      )
+    : {};
+  // Счёт НДС — в каждой строке, и «Без НДС» тоже: так заполняет 1С.
+  const noVatAccount = (l: GoodsLine) => !refOrUndefined(l.source?.["СчетУчетаНДС_Key"]);
+  const vat = lines.some(noVatAccount)
+    ? (await resolveDefaultAccounts(conn, ["incomingVatServices"])).get("incomingVatServices")
+    : undefined;
+  const rows = lines.map((l, i) =>
+    clean({
+      ...(l.source ? {} : template),
+      ...carriedRowFields(l),
+      LineNumber: i + 1,
+      Номенклатура_Key: l.nomenclatureRef,
+      ...(l.content === undefined ? {} : { Содержание: l.content }),
+      Количество: l.quantity,
+      Цена: l.price,
+      Сумма: lineSum(l),
+      СтавкаНДС: l.vatRate,
+      ...(noVatAccount(l) ? { СчетУчетаНДС_Key: vat } : {}),
+    }),
+  );
+  return { rows, total: rowsTotal(rows) };
 }
 
 /**
@@ -1372,6 +1494,38 @@ const saleLine = z.object({
 
 /** Позиция документа закупки: счета доходов/расходов неприменимы. */
 const purchaseLine = z.object(baseLineShape);
+
+/** Услуга в поступлении (Бухгалтерия): счёт затрат и аналитика — src/odata/service-accounts.ts. */
+const serviceLine = z.object({
+  nomenclatureRef: baseLineShape.nomenclatureRef.describe("Ref_Key номенклатуры-услуги"),
+  quantity: z.number().positive().default(1).describe("Количество (по умолчанию 1)"),
+  price: baseLineShape.price,
+  vatRate: baseLineShape.vatRate,
+  content: contentField,
+  expenseAccount: z
+    .string()
+    .min(1)
+    .describe(
+      "Счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key. Обязателен: регистр счетов номенклатуры " +
+        "счёт затрат услуг не хранит, а угаданный счёт исказил бы себестоимость.",
+    ),
+  costItem: z
+    .string()
+    .optional()
+    .describe(
+      "Статья затрат — название, код или Ref_Key. Обязательна, если у счёта есть субконто «Статьи затрат» (26, 44, 20, 25)",
+    ),
+  itemGroup: z
+    .string()
+    .optional()
+    .describe(
+      "Номенклатурная группа — название, код или Ref_Key. Обязательна, если у счёта есть такое субконто (20.01)",
+    ),
+  department: z
+    .string()
+    .optional()
+    .describe("Подразделение затрат — название, код или Ref_Key (необязательно)"),
+});
 
 /** Убирает undefined-поля, чтобы не слать их в 1С. */
 function clean(obj: Record<string, unknown>): Record<string, unknown> {
@@ -3615,11 +3769,24 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     {
       title: "Создать поступление от поставщика",
       description:
-        "Создаёт документ «Поступление товаров и услуг» (закупка у поставщика) с табличной частью «Товары». " +
-        "Документ НЕПРОВЕДЁННЫЙ; провести — вручную в 1С или post_document (тогда 1С сформирует проводки Дт 41/19 Кт 60; счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
-        "Позиции могут нести content (Содержание строки) — для услуг вроде доставки. " +
+        "Создаёт документ «Поступление товаров и услуг» (закупка у поставщика): товары — lines (табличная часть «Товары», Дт 41/19 Кт 60), " +
+        "услуги в Бухгалтерии — services (аренда, связь, юристы: «Услуги», Дт счёт затрат Кт 60, счёт затрат expenseAccount и статья costItem обязательны). " +
+        "Товары и услуги — отдельными документами. " +
+        "Документ НЕПРОВЕДЁННЫЙ; провести — вручную в 1С или post_document (счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
+        "Позиции могут нести content (Содержание строки). " +
         "По умолчанию dry-run; создание — при confirm=true. Контрагент — поставщик, договор — вида «СПоставщиком».",
-      inputSchema: z.object(purchaseDocInput),
+      inputSchema: z.object({
+        ...purchaseDocInput,
+        lines: z.array(purchaseLine).min(1).optional().describe("Товары — позиции документа (или services)"),
+        services: z
+          .array(serviceLine)
+          .min(1)
+          .optional()
+          .describe(
+            "Бухгалтерия: услуги (аренда, связь, юристы…) — табличная часть «Услуги», вид операции «Услуги», " +
+              "проводки Дт счёт затрат Кт 60. Вместо lines: товары и услуги — отдельными документами, как в 1С.",
+          ),
+      }),
       outputSchema: createResultSchema,
     },
     ({
@@ -3631,11 +3798,36 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       date,
       sumIncludesVat,
       lines,
+      services,
       confirm,
       ...ut
     }) =>
       guard("write.purchase.create_purchase", async () => {
         const conn = ctx.db(database);
+        if (lines && services)
+          return fail(
+            "Товары (lines) и услуги (services) — отдельными документами: так их оформляет 1С (вид операции «Товары» или «Услуги»). Ничего не записано.",
+          );
+        if (!lines && !services)
+          return fail("Укажите lines (товары) или services (услуги). Ничего не записано.");
+        if (services) {
+          if (await tradeSalesSet(conn, "purchase"))
+            return fail(
+              "services — только для Бухгалтерии. В Управлении торговлей услугу передайте строкой lines с номенклатурой-услугой. Ничего не записано.",
+            );
+          noTradeSales(ut);
+          return createServicesPurchase(conn, {
+            organization,
+            counterpartyRef,
+            contractRef,
+            warehouse,
+            date,
+            sumIncludesVat,
+            services,
+            confirm,
+          });
+        }
+        if (!lines) return fail("Укажите lines. Ничего не записано.");
         const trade = await tradeSales(conn, "purchase", {
           ...ut,
           organization,
