@@ -1688,7 +1688,7 @@ const settlementLinesField = z
         .trim()
         .regex(GUID_RE, "Ref_Key договора (GUID)")
         .optional()
-        .describe("Бухгалтерия: Ref_Key договора строки"),
+        .describe("Бухгалтерия: Ref_Key договора строки — из read.counterparty.list_contracts"),
       basisRef: z
         .string()
         .trim()
@@ -3164,7 +3164,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         database: databaseField,
         organization: organizationField,
         counterpartyRef: z.string().describe("Ref_Key контрагента-покупателя"),
-        contractRef: z.string().optional().describe("Ref_Key договора (необязательно)"),
+        contractRef: z
+          .string()
+          .optional()
+          .describe("Ref_Key договора (необязательно) — из read.counterparty.list_contracts"),
         date: z
           .string()
           .optional()
@@ -3546,7 +3549,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     database: databaseField,
     organization: organizationField,
     counterpartyRef: z.string().describe("Ref_Key контрагента"),
-    contractRef: z.string().optional().describe("Ref_Key договора (необязательно)"),
+    contractRef: z
+      .string()
+      .optional()
+      .describe("Ref_Key договора (необязательно) — из read.counterparty.list_contracts"),
     warehouse: z.string().optional().describe("Название, код или Ref_Key склада (если в базе несколько)"),
     date: z.string().optional().describe("Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра)"),
     sumIncludesVat: z.boolean().default(true).describe("Сумма включает НДС"),
@@ -3691,7 +3697,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         database: databaseField,
         organization: organizationField,
         counterpartyRef: z.string().describe("Ref_Key контрагента-поставщика"),
-        contractRef: z.string().optional().describe("Ref_Key договора (вид «СПоставщиком»)"),
+        contractRef: z
+          .string()
+          .optional()
+          .describe("Ref_Key договора (вид «СПоставщиком») — из read.counterparty.list_contracts"),
         supplierBankAccountRef: z
           .string()
           .optional()
@@ -3779,7 +3788,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         contractRef: z
           .string()
           .optional()
-          .describe("Ref_Key договора с контрагентом (ДоговорКонтрагента_Key)"),
+          .describe(
+            "Ref_Key договора с контрагентом (ДоговорКонтрагента_Key) — из read.counterparty.list_contracts",
+          ),
         amount: z.number().positive().describe("Сумма документа"),
         number: z
           .string()
@@ -4910,7 +4921,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         database: databaseField,
         organization: organizationField,
         counterpartyRef: z.string().describe("Ref_Key покупателя"),
-        contractRef: z.string().optional().describe("Ref_Key договора"),
+        contractRef: z.string().optional().describe("Ref_Key договора — из read.counterparty.list_contracts"),
         date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию — момент предпросмотра)"),
         operationKind: z
           .string()
@@ -5017,7 +5028,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         database: databaseField,
         organization: organizationField,
         counterpartyRef: z.string().describe("Ref_Key покупателя"),
-        contractRef: z.string().optional().describe("Ref_Key договора"),
+        contractRef: z.string().optional().describe("Ref_Key договора — из read.counterparty.list_contracts"),
         nomenclatureGroupRef: z
           .string()
           .describe(
@@ -5240,7 +5251,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         database: databaseField,
         organization: organizationField,
         counterpartyRef: z.string().optional().describe("Ref_Key покупателя (в Бухгалтерии обязателен)"),
-        contractRef: z.string().optional().describe("Ref_Key договора (в Бухгалтерии обязателен)"),
+        contractRef: z
+          .string()
+          .optional()
+          .describe("Ref_Key договора (в Бухгалтерии обязателен) — из read.counterparty.list_contracts"),
         operationKind: z
           .string()
           .trim()
@@ -5628,7 +5642,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         amount: z.number().positive().describe("Сумма"),
         payForm: z.enum(["cash", "bank"]).describe("cash — из кассы, bank — со счёта"),
         counterpartyRef: z.string().optional().describe("Ref_Key контрагента"),
-        contractRef: z.string().optional().describe("Ref_Key договора"),
+        contractRef: z.string().optional().describe("Ref_Key договора — из read.counterparty.list_contracts"),
         orgBankAccount: orgBankAccountField,
         purposeText: z.string().optional().describe("Назначение платежа"),
         status: z
@@ -5818,7 +5832,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     amount: z.number().positive().describe("Сумма"),
     cashRef: z.string().optional().describe("Ref_Key кассы организации (СчетКасса)"),
     counterpartyRef: z.string().optional().describe("Ref_Key контрагента (для расчётов)"),
-    contractRef: z.string().optional().describe("Ref_Key договора"),
+    contractRef: z.string().optional().describe("Ref_Key договора — из read.counterparty.list_contracts"),
     basis: z.string().optional().describe("Основание (текст)"),
     cashflowItemRef: z.string().optional().describe("Ref_Key статьи ДДС"),
     date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию — момент предпросмотра)"),

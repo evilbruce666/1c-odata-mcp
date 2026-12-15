@@ -4,7 +4,7 @@
 
 Собирается из кода (`npm run manifest`) — тот же список, что видит MCP-клиент. Не правьте вручную: тест сверяет файл с кодом. Обзор инструментов по конфигурациям — [TOOLS.md](TOOLS.md).
 
-Всего 95. У инструментов записи `confirm` и `operationId` — см. [WRITE.md](WRITE.md).
+Всего 96. У инструментов записи `confirm` и `operationId` — см. [WRITE.md](WRITE.md).
 
 ## read.accounting
 
@@ -549,6 +549,19 @@
 | `from` | string |  | Дата начала периода (YYYY-MM-DD) |
 | `to` | string |  | Дата конца периода (YYYY-MM-DD) |
 | `limit` | integer |  | Сколько документов вернуть. по умолчанию `100`; не больше 500 |
+| `offset` | integer |  | С какой строки начать (0 — с начала); значение из nextOffset прошлого ответа. по умолчанию `0`; не меньше 0 |
+
+### `read.counterparty.list_contracts` — Договоры контрагента
+
+Договоры контрагента: номер, дата, вид (с покупателем, с поставщиком…), организация, валюта взаиморасчётов, срок действия, закрыт ли. Ref_Key договора передавайте в contractRef инструментов записи. Ref_Key контрагента — из find_counterparty. Помеченные на удаление — только с includeDeleted. Пример: «какие договоры у Ромашки», «договор поставки с ООО Вектор».
+
+| Параметр | Тип | Обязательный | Описание |
+|---|---|---|---|
+| `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
+| `counterpartyRef` | string | да | Ref_Key контрагента (GUID) из find_counterparty |
+| `organization` | string |  | Только договоры этой организации (название, ИНН или Ref_Key). Не задано — договоры всех организаций. |
+| `includeDeleted` | boolean |  | Показать и помеченные на удаление. по умолчанию `false` |
+| `limit` | integer |  | Сколько вернуть. по умолчанию `50`; не больше 200 |
 | `offset` | integer |  | С какой строки начать (0 — с начала); значение из nextOffset прошлого ответа. по умолчанию `0`; не меньше 0 |
 
 ## read.document
@@ -1106,7 +1119,7 @@
 | `amount` | number | да | Сумма |
 | `cashRef` | string |  | Ref_Key кассы организации (СчетКасса) |
 | `counterpartyRef` | string |  | Ref_Key контрагента (для расчётов) |
-| `contractRef` | string |  | Ref_Key договора |
+| `contractRef` | string |  | Ref_Key договора — из read.counterparty.list_contracts |
 | `basis` | string |  | Основание (текст) |
 | `cashflowItemRef` | string |  | Ref_Key статьи ДДС |
 | `date` | string |  | Дата YYYY-MM-DD (по умолчанию — момент предпросмотра) |
@@ -1140,7 +1153,7 @@
 | `amount` | number | да | Сумма |
 | `cashRef` | string |  | Ref_Key кассы организации (СчетКасса) |
 | `counterpartyRef` | string |  | Ref_Key контрагента (для расчётов) |
-| `contractRef` | string |  | Ref_Key договора |
+| `contractRef` | string |  | Ref_Key договора — из read.counterparty.list_contracts |
 | `basis` | string |  | Основание (текст) |
 | `cashflowItemRef` | string |  | Ref_Key статьи ДДС |
 | `date` | string |  | Дата YYYY-MM-DD (по умолчанию — момент предпросмотра) |
@@ -1171,7 +1184,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string |  | Ref_Key покупателя (в Бухгалтерии обязателен) |
-| `contractRef` | string |  | Ref_Key договора (в Бухгалтерии обязателен) |
+| `contractRef` | string |  | Ref_Key договора (в Бухгалтерии обязателен) — из read.counterparty.list_contracts |
 | `operationKind` | string |  | Вид операции (ВидОперации). Обычно НЕ задавайте: по умолчанию «ОплатаПокупателя» или значение из настройки базы (ODATA_ACCOUNTING_CONFIG, operationKinds.customerPayment). Нужен, только если в конфигурации другое значение — не угадывайте. |
 | `amount` | number | да | Сумма оплаты |
 | `orgBankAccount` | string |  | Банковский счёт организации — печатается в документе как реквизиты для оплаты. Название/номер счёта (напр. «Сбербанк» или «40802…») либо Ref_Key. Без указания берётся ОСНОВНОЙ счёт организации. |
@@ -1210,7 +1223,7 @@
 | `amount` | number | да | Сумма |
 | `payForm` | `cash`, `bank` | да | cash — из кассы, bank — со счёта |
 | `counterpartyRef` | string |  | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора |
+| `contractRef` | string |  | Ref_Key договора — из read.counterparty.list_contracts |
 | `orgBankAccount` | string |  | Банковский счёт организации — печатается в документе как реквизиты для оплаты. Название/номер счёта (напр. «Сбербанк» или «40802…») либо Ref_Key. Без указания берётся ОСНОВНОЙ счёт организации. |
 | `purposeText` | string |  | Назначение платежа |
 | `status` | `НеСогласована`, `Согласована`, `КОплате` |  | Статус заявки (по умолчанию НеСогласована) |
@@ -1242,7 +1255,7 @@
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента-получателя (из find_counterparty) |
 | `counterpartyAccountRef` | string |  | Ref_Key банковского счёта контрагента (СчетКонтрагента_Key) |
-| `contractRef` | string |  | Ref_Key договора с контрагентом (ДоговорКонтрагента_Key) |
+| `contractRef` | string |  | Ref_Key договора с контрагентом (ДоговорКонтрагента_Key) — из read.counterparty.list_contracts |
 | `amount` | number | да | Сумма документа |
 | `number` | string | да | Номер документа — задайте явно (напр. чтобы совпасть с номером банковской платёжки). 1С автонумерует новые документы только если Number не передан вовсе — но здесь он обязателен. |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
@@ -1304,7 +1317,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `warehouse` | string |  | Название, код или Ref_Key склада (если в базе несколько) |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1345,7 +1358,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента-поставщика |
-| `contractRef` | string |  | Ref_Key договора (вид «СПоставщиком») |
+| `contractRef` | string |  | Ref_Key договора (вид «СПоставщиком») — из read.counterparty.list_contracts |
 | `supplierBankAccountRef` | string |  | Ref_Key банковского счёта поставщика (БанковскийСчетКонтрагента) |
 | `incomingNumber` | string |  | Номер входящего счёта поставщика |
 | `incomingDate` | string |  | Дата входящего счёта YYYY-MM-DD |
@@ -1366,7 +1379,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `warehouse` | string |  | Название, код или Ref_Key склада (если в базе несколько) |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1393,7 +1406,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key покупателя |
-| `contractRef` | string |  | Ref_Key договора |
+| `contractRef` | string |  | Ref_Key договора — из read.counterparty.list_contracts |
 | `date` | string |  | Дата YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `operationKind` | string |  | Вид операции (ВидОперации). Обычно НЕ задавайте: по умолчанию «Услуги» или значение из настройки базы (ODATA_ACCOUNTING_CONFIG, operationKinds.salesAct). Нужен, только если в конфигурации другое значение — не угадывайте. |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1421,7 +1434,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `warehouse` | string |  | Название, код или Ref_Key склада (если в базе несколько) |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1446,7 +1459,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента-покупателя |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
 | `orgBankAccount` | string |  | Банковский счёт организации — печатается в документе как реквизиты для оплаты. Название/номер счёта (напр. «Сбербанк» или «40802…») либо Ref_Key. Без указания берётся ОСНОВНОЙ счёт организации. |
@@ -1486,7 +1499,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key покупателя |
-| `contractRef` | string |  | Ref_Key договора |
+| `contractRef` | string |  | Ref_Key договора — из read.counterparty.list_contracts |
 | `nomenclatureGroupRef` | string | да | Ref_Key номенклатурной группы (ОБЯЗАТЕЛЬНО, субконто счёта доходов 90.01 — не угадывается) |
 | `date` | string |  | Дата YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1506,7 +1519,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `warehouse` | string |  | Название, код или Ref_Key склада (если в базе несколько) |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1553,7 +1566,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `warehouse` | string |  | Название, код или Ref_Key склада (если в базе несколько) |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |
@@ -1579,7 +1592,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
 | `counterpartyRef` | string | да | Ref_Key контрагента |
-| `contractRef` | string |  | Ref_Key договора (необязательно) |
+| `contractRef` | string |  | Ref_Key договора (необязательно) — из read.counterparty.list_contracts |
 | `warehouse` | string |  | Название, код или Ref_Key склада (если в базе несколько) |
 | `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
 | `sumIncludesVat` | boolean |  | Сумма включает НДС. по умолчанию `true` |

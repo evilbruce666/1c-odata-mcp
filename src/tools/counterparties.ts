@@ -16,7 +16,14 @@ import { resolveOrganization } from "../odata/orgs.js";
 import { requireEntity } from "../odata/publication.js";
 import type { Counterparty, DocumentSummary } from "../types/domain.js";
 import type { ODataEntity } from "../types/odata.js";
-import { truncatedList, counterpartySchema, counterpartyHistoryResultSchema } from "../schemas/output.js";
+import {
+  truncatedList,
+  counterpartySchema,
+  contractSchema,
+  counterpartyHistoryResultSchema,
+} from "../schemas/output.js";
+import { GUID_RE } from "../odata/accounting.js";
+import { namesBySet } from "./document-names.js";
 
 function toCounterparty(r: ODataEntity): Counterparty {
   return {
@@ -180,6 +187,126 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const items = found.map((c) => {
           const r = roles.get(c.ref);
           return { ...c, roles: r?.roles ?? [], contracts: r?.contracts ?? 0 };
+        });
+        return ok(withTruncationNote(items, truncated, cap));
+      }),
+  );
+
+  server.registerTool(
+    "read.counterparty.list_contracts",
+    {
+      title: "Договоры контрагента",
+      description:
+        "Договоры контрагента: номер, дата, вид (с покупателем, с поставщиком…), организация, валюта " +
+        "взаиморасчётов, срок действия, закрыт ли. Ref_Key договора передавайте в contractRef инструментов записи. " +
+        "Ref_Key контрагента — из find_counterparty. Помеченные на удаление — только с includeDeleted. " +
+        "Пример: «какие договоры у Ромашки», «договор поставки с ООО Вектор».",
+      inputSchema: z.object({
+        database: databaseField,
+        counterpartyRef: z.string().describe("Ref_Key контрагента (GUID) из find_counterparty"),
+        organization: organizationField.describe(
+          "Только договоры этой организации (название, ИНН или Ref_Key). Не задано — договоры всех организаций.",
+        ),
+        includeDeleted: z.boolean().default(false).describe("Показать и помеченные на удаление"),
+        limit: z.number().int().positive().max(200).default(50).describe("Сколько вернуть"),
+      }),
+      outputSchema: truncatedList(contractSchema),
+    },
+    ({ database, counterpartyRef, organization, includeDeleted = false, limit }) =>
+      guard("read.counterparty.list_contracts", async () => {
+        const conn = ctx.db(database);
+        const set = await requireEntity(conn, CATALOGS.contracts, "Справочник «Договоры контрагентов»");
+        const fields = await fieldsOf(conn, set);
+        // БП: договор подчинён контрагенту (Owner_Key), вид — ВидДоговора, «закрыт» — флаг. УТ: ссылка
+        // Контрагент_Key, ТипДоговора, Статус, партнёр. Поля берутся из схемы: несуществующее 1С отвергает целиком.
+        const has = (f: string) => fields.has(f);
+        const owner = ["Owner_Key", "Контрагент_Key"].find(has);
+        if (!owner) return fail("В справочнике договоров нет ссылки на контрагента.", "refused");
+        const ref = counterpartyRef.trim().replace(/^\{|\}$/g, "");
+        if (!GUID_RE.test(ref))
+          return fail("counterpartyRef — Ref_Key контрагента (GUID) из find_counterparty.", "refused");
+        const orgKey = organization ? (await resolveOrganization(conn, organization)).ref : undefined;
+        const kindField = ["ВидДоговора", "ТипДоговора"].find(has);
+        const validTo = ["СрокДействия", "ДатаОкончанияДействия"].find(has);
+        const filter = and(
+          cmp(owner, "eq", odataGuid(ref)),
+          orgKey && has("Организация_Key") ? cmp("Организация_Key", "eq", odataGuid(orgKey)) : undefined,
+          includeDeleted ? undefined : cmp("DeletionMark", "eq", "false"),
+          has("IsFolder") ? cmp("IsFolder", "eq", "false") : undefined,
+        );
+        const cap = Math.min(limit, conn.behavior.maxRows);
+        const { rows: fetched } = await fetchAll(
+          conn.client,
+          set,
+          {
+            filter,
+            select: [
+              "Ref_Key",
+              "Description",
+              "Номер",
+              "Дата",
+              "Организация_Key",
+              "ВалютаВзаиморасчетов_Key",
+              "Партнер_Key",
+              "ДоговорЗакрыт",
+              "Статус",
+              "DeletionMark",
+              ...(kindField ? [kindField] : []),
+              ...(validTo ? [validTo] : []),
+            ].filter(has),
+            ...(has("Дата") ? { orderby: "Дата desc" } : {}),
+          },
+          conn.behavior.pageSize,
+          cap + 1,
+        );
+        const truncated = fetched.length > cap;
+        const rows = fetched.slice(0, cap);
+        const refOf = (v: unknown) =>
+          typeof v === "string" && GUID_RE.test(v) && !/^0{8}-/.test(v) ? v : undefined;
+        const dateOf = (v: unknown) =>
+          typeof v === "string" && v && !v.startsWith("0001-") ? v.slice(0, 10) : undefined;
+        const ORGS = CATALOGS.organizations[0];
+        const CUR = CATALOGS.currencies[0];
+        const names = await namesBySet(
+          conn,
+          new Map([
+            [ORGS, new Set(rows.map((r) => refOf(r["Организация_Key"])).filter((x): x is string => !!x))],
+            [
+              CUR,
+              new Set(rows.map((r) => refOf(r["ВалютаВзаиморасчетов_Key"])).filter((x): x is string => !!x)),
+            ],
+          ]),
+        );
+        const nameOf = (set: string, v: unknown) => {
+          const r = refOf(v);
+          return r ? names.get(`${set}|${r.toLowerCase()}`) : undefined;
+        };
+        const items = rows.map((r) => {
+          const kind = kindField ? String(r[kindField] ?? "") : "";
+          const status = typeof r["Статус"] === "string" ? r["Статус"] : undefined;
+          const closed =
+            typeof r["ДоговорЗакрыт"] === "boolean"
+              ? r["ДоговорЗакрыт"]
+              : status
+                ? status === "Закрыт"
+                : undefined;
+          return {
+            ref: String(r["Ref_Key"] ?? ""),
+            name: String(r["Description"] ?? ""),
+            number: typeof r["Номер"] === "string" && r["Номер"] ? r["Номер"] : undefined,
+            date: dateOf(r["Дата"]),
+            kind: kind || undefined,
+            role: kind ? (CONTRACT_ROLES[kind] ?? undefined) : undefined,
+            organization: nameOf(ORGS, r["Организация_Key"]),
+            organizationRef: refOf(r["Организация_Key"]),
+            currency: nameOf(CUR, r["ВалютаВзаиморасчетов_Key"]),
+            currencyRef: refOf(r["ВалютаВзаиморасчетов_Key"]),
+            partnerRef: refOf(r["Партнер_Key"]),
+            validTo: validTo ? dateOf(r[validTo]) : undefined,
+            status,
+            closed,
+            deletionMark: r["DeletionMark"] === true ? true : undefined,
+          };
         });
         return ok(withTruncationNote(items, truncated, cap));
       }),

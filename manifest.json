@@ -4,7 +4,7 @@
   "display_name": "1С через OData: Бухгалтерия и Торговля",
   "version": "1.4.0",
   "description": "MCP-сервер для 1С:Предприятие через OData: Бухгалтерия 3.0 и Управление торговлей 11 — чтение и запись документов с предпросмотром (склад, деньги, продажи и закупки, цены, справочники) на естественном языке; запись и в режиме сервера (HTTP).",
-  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — чтение и запись цен, справочников, складских и денежных документов, продаж и закупок (проверено на 11.5), КА 2 и ERP 2 — по тем же регистрам, без проверки на живой базе. По умолчанию только чтение — 95 инструментов и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
+  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — чтение и запись цен, справочников, складских и денежных документов, продаж и закупок (проверено на 11.5), КА 2 и ERP 2 — по тем же регистрам, без проверки на живой базе. По умолчанию только чтение — 96 инструментов и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
   "author": {
     "name": "evilbruce666",
     "url": "https://github.com/evilbruce666"
@@ -620,6 +620,134 @@
                 },
                 "dataVersion": {
                   "type": "string"
+                },
+                "deletionMark": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "ref",
+                "name"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "count": {
+            "type": "number"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rows",
+          "count",
+          "truncated"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read.counterparty.list_contracts",
+      "title": "Договоры контрагента",
+      "description": "Договоры контрагента: номер, дата, вид (с покупателем, с поставщиком…), организация, валюта взаиморасчётов, срок действия, закрыт ли. Ref_Key договора передавайте в contractRef инструментов записи. Ref_Key контрагента — из find_counterparty. Помеченные на удаление — только с includeDeleted. Пример: «какие договоры у Ромашки», «договор поставки с ООО Вектор».",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "counterpartyRef": {
+            "type": "string",
+            "description": "Ref_Key контрагента (GUID) из find_counterparty"
+          },
+          "organization": {
+            "description": "Только договоры этой организации (название, ИНН или Ref_Key). Не задано — договоры всех организаций.",
+            "type": "string"
+          },
+          "includeDeleted": {
+            "default": false,
+            "description": "Показать и помеченные на удаление",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 50,
+            "description": "Сколько вернуть",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 200
+          },
+          "offset": {
+            "default": 0,
+            "description": "С какой строки начать (0 — с начала); значение из nextOffset прошлого ответа",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "counterpartyRef"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "organization": {
+                  "type": "string"
+                },
+                "organizationRef": {
+                  "type": "string"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "currencyRef": {
+                  "type": "string"
+                },
+                "partnerRef": {
+                  "type": "string"
+                },
+                "validTo": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "closed": {
+                  "type": "boolean"
                 },
                 "deletionMark": {
                   "type": "boolean"
@@ -10067,7 +10195,7 @@
             "description": "Ref_Key контрагента-покупателя"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "date": {
@@ -10800,7 +10928,7 @@
             "description": "Ref_Key контрагента"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "warehouse": {
@@ -11009,7 +11137,7 @@
             "description": "Ref_Key контрагента-поставщика"
           },
           "contractRef": {
-            "description": "Ref_Key договора (вид «СПоставщиком»)",
+            "description": "Ref_Key договора (вид «СПоставщиком») — из read.counterparty.list_contracts",
             "type": "string"
           },
           "supplierBankAccountRef": {
@@ -11210,7 +11338,7 @@
             "type": "string"
           },
           "contractRef": {
-            "description": "Ref_Key договора с контрагентом (ДоговорКонтрагента_Key)",
+            "description": "Ref_Key договора с контрагентом (ДоговорКонтрагента_Key) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "amount": {
@@ -11413,7 +11541,7 @@
             "description": "Ref_Key контрагента"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "warehouse": {
@@ -11806,7 +11934,7 @@
             "description": "Ref_Key контрагента"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "warehouse": {
@@ -12027,7 +12155,7 @@
             "description": "Ref_Key контрагента"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "warehouse": {
@@ -12240,7 +12368,7 @@
             "description": "Ref_Key контрагента"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "warehouse": {
@@ -12465,7 +12593,7 @@
             "description": "Ref_Key контрагента"
           },
           "contractRef": {
-            "description": "Ref_Key договора (необязательно)",
+            "description": "Ref_Key договора (необязательно) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "warehouse": {
@@ -13781,7 +13909,7 @@
             "description": "Ref_Key покупателя"
           },
           "contractRef": {
-            "description": "Ref_Key договора",
+            "description": "Ref_Key договора — из read.counterparty.list_contracts",
             "type": "string"
           },
           "date": {
@@ -14016,7 +14144,7 @@
             "description": "Ref_Key покупателя"
           },
           "contractRef": {
-            "description": "Ref_Key договора",
+            "description": "Ref_Key договора — из read.counterparty.list_contracts",
             "type": "string"
           },
           "nomenclatureGroupRef": {
@@ -14218,7 +14346,7 @@
             "type": "string"
           },
           "contractRef": {
-            "description": "Ref_Key договора (в Бухгалтерии обязателен)",
+            "description": "Ref_Key договора (в Бухгалтерии обязателен) — из read.counterparty.list_contracts",
             "type": "string"
           },
           "operationKind": {
@@ -14274,7 +14402,7 @@
               "type": "object",
               "properties": {
                 "contractRef": {
-                  "description": "Бухгалтерия: Ref_Key договора строки",
+                  "description": "Бухгалтерия: Ref_Key договора строки — из read.counterparty.list_contracts",
                   "type": "string",
                   "pattern": "^\\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\}?$"
                 },
@@ -14507,7 +14635,7 @@
             "type": "string"
           },
           "contractRef": {
-            "description": "Ref_Key договора",
+            "description": "Ref_Key договора — из read.counterparty.list_contracts",
             "type": "string"
           },
           "orgBankAccount": {
@@ -14790,7 +14918,7 @@
               "type": "object",
               "properties": {
                 "contractRef": {
-                  "description": "Бухгалтерия: Ref_Key договора строки",
+                  "description": "Бухгалтерия: Ref_Key договора строки — из read.counterparty.list_contracts",
                   "type": "string",
                   "pattern": "^\\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\}?$"
                 },
@@ -15020,7 +15148,7 @@
             "type": "string"
           },
           "contractRef": {
-            "description": "Ref_Key договора",
+            "description": "Ref_Key договора — из read.counterparty.list_contracts",
             "type": "string"
           },
           "basis": {
@@ -15257,7 +15385,7 @@
             "type": "string"
           },
           "contractRef": {
-            "description": "Ref_Key договора",
+            "description": "Ref_Key договора — из read.counterparty.list_contracts",
             "type": "string"
           },
           "basis": {

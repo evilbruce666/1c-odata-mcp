@@ -51,6 +51,27 @@ export const documentSummarySchema = z
   .passthrough();
 
 /** Обёртка усечённого списка (withTruncationNote в _shared.ts). */
+/** Договор контрагента (list_contracts). */
+export const contractSchema = z
+  .object({
+    ref: z.string(),
+    name: z.string(),
+    number: z.string().optional(),
+    date: z.string().optional(),
+    kind: z.string().optional(),
+    role: z.string().optional(),
+    organization: z.string().optional(),
+    organizationRef: z.string().optional(),
+    currency: z.string().optional(),
+    currencyRef: z.string().optional(),
+    partnerRef: z.string().optional(),
+    validTo: z.string().optional(),
+    status: z.string().optional(),
+    closed: z.boolean().optional(),
+    deletionMark: z.boolean().optional(),
+  })
+  .passthrough();
+
 export function truncatedList<T extends z.ZodTypeAny>(item: T) {
   return z
     .object({

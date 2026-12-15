@@ -36,6 +36,7 @@
   "read.counterparty.get_customer_history": 2,
   "read.counterparty.get_reconciliation": 6,
   "read.counterparty.get_supplier_history": 1,
+  "read.counterparty.list_contracts": 3,
   "read.document.get_document": 1,
   "read.document.search_documents": 3,
   "read.organization.get_organization_card": 7,

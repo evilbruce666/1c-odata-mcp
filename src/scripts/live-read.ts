@@ -174,6 +174,50 @@ async function main(): Promise<number> {
     }
     check(`${db}: read_register`, registerRead.ok, registerRead.text);
 
+    // Договоры контрагента: владелец берётся из самого справочника, ответ сверяется с прямым чтением того же отбора.
+    {
+      const conn = ctx.db(db);
+      const available = await conn.available();
+      const set = ["Catalog_ДоговорыКонтрагентов", "Catalog_Договоры"].find((x) => available.has(x)) ?? "";
+      const fields = new Set(
+        (await conn.getMetadata()).entities.get(set)?.properties.map((x: { name: string }) => x.name),
+      );
+      const owner = ["Owner_Key", "Контрагент_Key"].find((f) => fields.has(f));
+      const folder = fields.has("IsFolder") ? " and IsFolder eq false" : "";
+      const one = owner
+        ? await conn.client.getCollection(
+            `${set}?$format=json&$top=1&$select=${owner}&$filter=${encodeURIComponent(`DeletionMark eq false${folder}`)}`,
+          )
+        : { value: [] };
+      const cp = (one.value as Json[])[0]?.[owner ?? ""] as string | undefined;
+      if (!cp) line(`  ${db}: договоры контрагента — договоров нет, пропуск`);
+      else {
+        const r = await run("read.counterparty.list_contracts", {
+          database: db,
+          counterpartyRef: cp,
+          limit: 200,
+        });
+        const direct = await conn.client.getCollection(
+          `${set}?$format=json&$select=Ref_Key&$filter=${encodeURIComponent(
+            `${owner} eq guid'${cp}' and DeletionMark eq false${folder}`,
+          )}`,
+        );
+        const want = new Set((direct.value as Json[]).map((x) => String(x["Ref_Key"])));
+        const got = ((r.sc["rows"] as Json[] | undefined) ?? []).map((x) => String(x["ref"]));
+        const same = got.length === want.size && got.every((x) => want.has(x));
+        const named = ((r.sc["rows"] as Json[] | undefined) ?? []).every(
+          (x) => !x["organizationRef"] || x["organization"],
+        );
+        check(
+          `${db}: договоры контрагента`,
+          !r.err && same && got.length > 0 && named,
+          r.err
+            ? r.text.slice(0, 120)
+            : `${got.length} из ${want.size}${named ? "" : ", нет названия организации"}`,
+        );
+      }
+    }
+
     for (const entitySet of POSTING_DOCS) {
       const s = await run("read.document.search_documents", {
         database: db,
