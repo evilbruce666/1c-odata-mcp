@@ -270,14 +270,57 @@ async function main(): Promise<number> {
       { ...party, contractRef: ctrClient, warehouse, orderRef: order, lines: L(1, 100) },
     );
     if (byOrder) {
-      const s = await conn.client.getEntity(`Document_РеализацияТоваровУслуг(guid'${byOrder}')?$format=json`);
-      const goods = (s["Товары"] as Json[] | undefined) ?? [];
+      const SET = "Document_РеализацияТоваровУслуг";
+      const linked = async () => {
+        const s = await conn.client.getEntity(`${SET}(guid'${byOrder}')?$format=json`);
+        const goods = (s["Товары"] as Json[] | undefined) ?? [];
+        return {
+          ok:
+            s["ЗаказКлиента"] === order &&
+            goods.length > 0 &&
+            goods.every((r) => r["ЗаказКлиента"] === order && !!r["КодСтроки"]),
+          detail: `строк ${goods.length}, код ${String(goods[0]?.["КодСтроки"] ?? "—")}, цена ${String(goods[0]?.["Цена"] ?? "—")}`,
+        };
+      };
+      const initial = await linked();
+      check("реализация по заказу: заказ в шапке и строках", initial.ok, initial.detail);
+      // Правка строк непроведённой реализации по заказу: связь с заказом остаётся, документ снова проводится.
+      const un = await apply("write.document.post_document", { entitySet: SET, ref: byOrder, post: false });
+      const ed = un.err
+        ? un
+        : await apply("write.document.update_document_lines", {
+            entitySet: SET,
+            ref: byOrder,
+            lines: [{ nomenclatureRef: item, quantity: 1, price: 90 }],
+          });
+      const after = await linked();
+      const re = ed.err
+        ? ed
+        : await apply("write.document.post_document", { entitySet: SET, ref: byOrder, post: true });
       check(
-        "реализация по заказу: заказ в шапке и строках",
-        s["ЗаказКлиента"] === order &&
-          goods.length > 0 &&
-          goods.every((r) => r["ЗаказКлиента"] === order && !!r["КодСтроки"]),
-        `строк ${goods.length}, код ${String(goods[0]?.["КодСтроки"] ?? "—")}`,
+        "реализация по заказу: правка строк сохраняет заказ, проводится",
+        !ed.err && after.ok && !re.err && re.sc["movementsVerified"] !== false,
+        ed.err ? ed.text.slice(0, 160) : re.err ? re.text.slice(0, 160) : after.detail,
+      );
+    }
+  }
+  // Счёт-фактура выданный на реализацию; повторный предпросмотр на ту же реализацию предупреждает о дубле.
+  if (shipment) {
+    const sf = await doc(
+      "счёт-фактура выданный",
+      "Document_СчетФактураВыданный",
+      "write.sales.create_issued_invoice",
+      { baseDocumentRef: shipment },
+    );
+    if (sf) {
+      const again = await run("write.sales.create_issued_invoice", {
+        baseDocumentRef: shipment,
+        comment: tag,
+      });
+      check(
+        "счёт-фактура: повтор на ту же реализацию — предупреждение",
+        !again.err && JSON.stringify(again.sc).includes("уже есть счёт-фактура"),
+        again.err ? again.text.slice(0, 160) : "",
       );
     }
   }
