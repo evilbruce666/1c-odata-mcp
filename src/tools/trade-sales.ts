@@ -284,6 +284,8 @@ async function agreementOf(
 interface OrderToShip {
   ref: string;
   agreement: string | undefined;
+  /** Договор заказа — договор реализации, если contractRef не задан. */
+  contract: string | undefined;
   rows: Row[];
 }
 
@@ -312,6 +314,7 @@ const orderOf = (orderRef: string, doc: Row): OrderToShip => {
   return {
     ref: guidOf(orderRef),
     agreement: agreement || undefined,
+    contract: refOrEmpty(doc["Договор_Key"]) || undefined,
     rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
   };
 };
@@ -319,7 +322,7 @@ const orderOf = (orderRef: string, doc: Row): OrderToShip => {
 /**
  * Заказ для реализации по заказу (orderRef при создании): проведён, не помечен, того же партнёра, организации и
  * контрагента, договор не расходится с заданным — иначе 1С отгрузила бы чужой заказ или не провела документ.
- * Соглашение реализации по умолчанию — из заказа.
+ * Соглашение и договор реализации по умолчанию — из заказа. Закрытый заказ — отказ.
  */
 async function orderToShip(conn: Connection, orderRef: string, party: ShipmentParty): Promise<OrderToShip> {
   const doc = await readOrder(conn, orderRef);
@@ -331,8 +334,10 @@ async function orderToShip(conn: Connection, orderRef: string, party: ShipmentPa
     refuse(`Заказ клиента ${orderRef} — другого партнёра, чем контрагент реализации.`);
   if (low(doc["Организация_Key"]) !== low(party.org))
     refuse(`Заказ клиента ${orderRef} — другой организации: укажите её в organization.`);
+  if (doc["Статус"] === "Закрыт")
+    refuse(`Заказ клиента ${orderRef} закрыт: по закрытому заказу не отгружают.`);
   const orderCp = refOrEmpty(doc["Контрагент_Key"]);
-  if (orderCp && low(orderCp) !== low(party.counterparty))
+  if (low(orderCp) !== low(party.counterparty))
     refuse(
       `Заказ клиента ${orderRef} оформлен на другого контрагента того же партнёра: проверьте counterpartyRef.`,
     );
@@ -360,6 +365,10 @@ export function linkOrderRows(rows: Row[], order: OrderToShip): Row[] {
         `Позиции ${String(r["Номенклатура_Key"])} нет в заказе клиента (или она уже сопоставлена другой строке): реализация по заказу отгружает только его строки.`,
       );
     const [o] = free.splice(i, 1);
+    if (Number(r["Количество"]) > Number(o!["Количество"]))
+      refuse(
+        `Позиция ${String(r["Номенклатура_Key"])}: в реализации ${String(r["Количество"])}, а в строке заказа ${String(o!["Количество"])} — сверх заказа не отгружают. Уменьшите количество или отгрузите остаток отдельной реализацией без orderRef.`,
+      );
     return {
       ...r,
       ЗаказКлиента: order.ref,
@@ -470,7 +479,11 @@ export async function createTradeSales(
     Контрагент_Key: cp,
     Валюта_Key: rub,
     ...(op ? { ХозяйственнаяОперация: op } : {}),
-    ...(input.contractRef ? { Договор_Key: guidOf(input.contractRef) } : {}),
+    ...(input.contractRef
+      ? { Договор_Key: guidOf(input.contractRef) }
+      : order?.contract
+        ? { Договор_Key: order.contract }
+        : {}),
     ...(input.comment ? { Комментарий: input.comment } : {}),
   };
 

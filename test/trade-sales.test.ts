@@ -1206,6 +1206,38 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect(orderReads).toHaveLength(0);
   });
 
+  it("закрытый заказ — отказ", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    s.docs.get(order.toLowerCase())!.body["Статус"] = "Закрыт";
+    const r = await s.call(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    expect(r.text).toContain("закрыт");
+  });
+
+  it("количество сверх строки заказа — отказ", async () => {
+    const s = setup();
+    const order = await postedOrder(s, [line(2, 50)]);
+    const r = await s.call(SHIP, { ...base, orderRef: order, lines: [line(3, 50)] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("сверх заказа");
+  });
+
+  it("заказ без контрагента — отказ, а не пропуск сверки", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    s.docs.get(order.toLowerCase())!.body["Контрагент_Key"] = "00000000-0000-0000-0000-000000000000";
+    const r = await s.call(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    expect(r.text).toContain("другого контрагента");
+  });
+
+  it("без contractRef договор реализации — из заказа", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    s.docs.get(order.toLowerCase())!.body["Договор_Key"] = CONTRACT;
+    const { preview } = await s.create(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    expect(payloadOf(preview)["Договор_Key"]).toBe(CONTRACT);
+  });
+
   it("Бухгалтерия: orderRef — отказ с подсказкой про invoiceRef", async () => {
     const s = setup({ schema: "bp30" });
     const r = await s.call(SHIP, { ...base, orderRef: BASE_SALE, lines: [line(1, 50)] });

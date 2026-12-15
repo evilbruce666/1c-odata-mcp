@@ -109,3 +109,14 @@ describe("resolveOrganization: название без учёта кавычек
     await expect(resolveOrganization(conn('ООО "Ромашка"'), "ООО Лютик")).rejects.toThrow("не найдена");
   });
 });
+
+describe("resolveOrganization: запрос из одних кавычек", () => {
+  it("не находит все организации, а отказывает", async () => {
+    const c = {
+      client: { getCollection: vi.fn(async () => ({ value: [{ Ref_Key: "x", Description: "ООО «А»" }] })) },
+      behavior: { pageSize: 100, maxRows: 1000 },
+      available: async () => new Set(["Catalog_Организации"]),
+    } as unknown as Connection;
+    await expect(resolveOrganization(c, '""')).rejects.toThrow("Пустое название организации");
+  });
+});

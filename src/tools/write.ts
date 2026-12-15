@@ -959,6 +959,8 @@ async function getDocInfo(
   lines: GoodsLine[];
   section: Section;
   otherTotal: number;
+  /** Счёт покупателю в шапке реализации (Бухгалтерия): новые строки получают ту же ссылку. */
+  invoiceKey: string | undefined;
 }> {
   const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
   const section = pickSection(
@@ -979,6 +981,7 @@ async function getDocInfo(
     lines: sectionRows(doc, section).map(lineFromRow),
     section,
     otherTotal: rowsSum(sectionRows(doc, otherSection(section))),
+    invoiceKey: refOrUndefined(doc["СчетНаОплатуПокупателю_Key"]),
   };
 }
 
@@ -1092,7 +1095,29 @@ async function invoiceBasis(
  * Собирает строки табличной части под тип документа (счёт/поступление/реализация/акт).
  * section — куда пойдут строки: для «Услуг» счёт учёта 41 не ставится (склада нет).
  */
+/**
+ * Строки табличной части при правке документа. У реализации, связанной со счётом покупателю (ссылка в шапке),
+ * строка без ссылки получает её — как строки, которые поставила 1С или create_shipment с invoiceRef.
+ */
 async function buildSectionRows(
+  conn: Connection,
+  entitySet: string,
+  orgKey: string,
+  lines: GoodsLine[],
+  section: Section,
+  warehouseKey?: string,
+  receiverKey?: string,
+  invoiceKey?: string,
+): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
+  const built = await buildSectionRowsOf(conn, entitySet, orgKey, lines, section, warehouseKey, receiverKey);
+  if (!built || !invoiceKey) return built;
+  return {
+    ...built,
+    rows: built.rows.map((r) => (refOrUndefined(r[INVOICE_LINK]) ? r : { ...r, [INVOICE_LINK]: invoiceKey })),
+  };
+}
+
+async function buildSectionRowsOf(
   conn: Connection,
   entitySet: string,
   orgKey: string,
@@ -3569,7 +3594,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     .optional()
     .describe(
       "Управление торговлей: Ref_Key проведённого заказа клиента, который отгружает реализация. Строки " +
-        "сопоставляются со строками заказа по номенклатуре; позиции вне заказа — отказ. Соглашение по умолчанию — из заказа",
+        "сопоставляются со строками заказа по номенклатуре; позиции вне заказа, количество сверх строки и закрытый заказ — " +
+        "отказ. Соглашение и договор по умолчанию — из заказа",
     );
   const shipmentDocInput = {
     ...salesDocInput,
@@ -4001,6 +4027,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.section,
           info.warehouseKey,
           info.receiverKey,
+          info.invoiceKey,
         );
         if (!built) {
           return fail(
@@ -4632,6 +4659,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.section,
           info.warehouseKey,
           info.receiverKey,
+          info.invoiceKey,
         );
         if (!built)
           return fail(
@@ -4847,6 +4875,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.section,
           info.warehouseKey,
           info.receiverKey,
+          info.invoiceKey,
         );
         if (!built)
           return fail(

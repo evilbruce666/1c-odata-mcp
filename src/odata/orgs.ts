@@ -66,6 +66,8 @@ export async function resolveOrganization(conn: Connection, query: string): Prom
     : /^\d{10,12}$/.test(q)
       ? (o: Organization) => o.inn === q
       : (o: Organization) => orgName(o.name).includes(orgName(q));
+  if (!orgName(q))
+    throw new InputError(`Пустое название организации "${query}". Список — в list_organizations.`);
   const found = await lookupWithRefresh(
     conn,
     ORGS_KEY,

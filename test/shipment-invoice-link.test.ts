@@ -95,3 +95,66 @@ describe("реализация на основании счёта покупат
     expect(body).toBeUndefined();
   });
 });
+
+describe("правка строк реализации, связанной со счётом (Бухгалтерия)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("новая строка получает ссылку на счёт из шапки, прежняя сохраняет свою", async () => {
+    const conn = snapshotConnection({ ODATA_WRITABLE: "true" });
+    const doc = {
+      Ref_Key: SNAPSHOT_REF,
+      Организация_Key: SNAPSHOT_REF,
+      Posted: false,
+      ВидОперации: "Товары",
+      СчетНаОплатуПокупателю_Key: INVOICE,
+      Товары: [
+        {
+          LineNumber: "1",
+          Номенклатура_Key: SNAPSHOT_REF,
+          Количество: 1,
+          Цена: 10,
+          Сумма: 10,
+          СчетНаОплатуПокупателю_Key: INVOICE,
+        },
+      ],
+    };
+    vi.spyOn(conn.client, "getEntity").mockResolvedValue(doc);
+    const patch = vi.spyOn(conn.client, "patch").mockResolvedValue({ ...doc } as never);
+    const handler = snapshotTools(conn)["write.document.update_document_lines"]!.handler;
+    const args = {
+      entitySet: "Document_РеализацияТоваровУслуг",
+      ref: SNAPSHOT_REF,
+      lines: [
+        { nomenclatureRef: SNAPSHOT_REF, quantity: 1, price: 10, vatRate: "БезНДС" },
+        { nomenclatureRef: OTHER, quantity: 2, price: 5, vatRate: "БезНДС" },
+      ],
+    };
+    await handler({ ...args, confirm: true }, {});
+    const rows = (patch.mock.calls[0]![1] as Record<string, Array<Record<string, unknown>>>)["Товары"]!;
+    expect(rows.map((r) => r["СчетНаОплатуПокупателю_Key"])).toEqual([INVOICE, INVOICE]);
+  });
+
+  it("реализация без счёта — строки без ссылки", async () => {
+    const conn = snapshotConnection({ ODATA_WRITABLE: "true" });
+    const doc = {
+      Ref_Key: SNAPSHOT_REF,
+      Организация_Key: SNAPSHOT_REF,
+      Posted: false,
+      ВидОперации: "Товары",
+      Товары: [{ LineNumber: "1", Номенклатура_Key: SNAPSHOT_REF, Количество: 1, Цена: 10, Сумма: 10 }],
+    };
+    vi.spyOn(conn.client, "getEntity").mockResolvedValue(doc);
+    const patch = vi.spyOn(conn.client, "patch").mockResolvedValue({ ...doc } as never);
+    await snapshotTools(conn)["write.document.update_document_lines"]!.handler(
+      {
+        entitySet: "Document_РеализацияТоваровУслуг",
+        ref: SNAPSHOT_REF,
+        lines: [{ nomenclatureRef: OTHER, quantity: 1, price: 10, vatRate: "БезНДС" }],
+        confirm: true,
+      },
+      {},
+    );
+    const rows = (patch.mock.calls[0]![1] as Record<string, Array<Record<string, unknown>>>)["Товары"]!;
+    expect(rows[0]).not.toHaveProperty("СчетНаОплатуПокупателю_Key");
+  });
+});
