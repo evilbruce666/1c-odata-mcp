@@ -134,11 +134,14 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
     }
     const structuredContent = { ...sc, ignoredArguments: ignored, ignoredArgumentsNote: note };
     const rendered = renderJson(sc);
-    const content = (result.content ?? []).map((item) =>
-      item.type === "text" && item.text === rendered
-        ? { ...item, text: renderJson(structuredContent) }
-        : item,
-    );
+    let replaced = false;
+    const content = (result.content ?? []).map((item) => {
+      if (item.type !== "text" || item.text !== rendered) return item;
+      replaced = true;
+      return { ...item, text: renderJson(structuredContent) };
+    });
+    // Текст подогнан под предел ответа и с JSON не совпадает — заметка отдельной строкой: модель читает текст.
+    if (!replaced) content.push({ type: "text", text: note });
     return { ...result, content, structuredContent };
   };
 }

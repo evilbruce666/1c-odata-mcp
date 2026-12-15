@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
-import { unknownArguments } from "../src/mcp/ignored-args.js";
+import { keepRawArguments, reportIgnoredArguments, unknownArguments } from "../src/mcp/ignored-args.js";
 import { fake1C } from "./helpers/fake-1c.js";
 
 /**
@@ -108,5 +108,29 @@ describe("ответ инструмента записи", () => {
     const fake = fake1C();
     const { r } = await call(fake, "read.counterparty.find_counterparty", { query: "Ромашка", zz: 1 });
     expect(r.structuredContent).not.toHaveProperty("ignoredArguments");
+  });
+});
+
+describe("текст ответа, подогнанный под предел", () => {
+  it("не совпадает с JSON — заметка отдельной строкой", async () => {
+    const schema = z.object({ name: z.string() });
+    const server = {
+      validateToolInput: async (_t: unknown, a: Record<string, unknown>) => ({ name: a["name"] }),
+    };
+    keepRawArguments(server);
+    const parsed = (await server.validateToolInput(undefined, { name: "x", nmae: "y" })) as Record<
+      string,
+      unknown
+    >;
+    const handler = reportIgnoredArguments(schema, async () => ({
+      content: [{ type: "text" as const, text: '{"payload":"…обрезано"}' }],
+      structuredContent: { payload: "x" },
+    }));
+    const r = await handler(parsed, {});
+    expect(r.structuredContent).toMatchObject({ ignoredArguments: ["nmae"] });
+    expect(r.content.map((c) => (c.type === "text" ? c.text : ""))).toEqual([
+      '{"payload":"…обрезано"}',
+      expect.stringContaining("Не распознаны и не применены: nmae"),
+    ]);
   });
 });

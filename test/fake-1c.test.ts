@@ -839,6 +839,8 @@ describe("инструменты записи называют нераспоз�
     await createServer(fake.ctx).connect(a);
     const client = new Client({ name: "t", version: "1" });
     await client.connect(b);
+    // Список инструментов — до вызова: так клиент сверяет ответ с объявленной outputSchema.
+    await client.listTools();
     const r = (await client.callTool({ name, arguments: args })) as {
       isError?: boolean;
       structuredContent?: Record<string, unknown>;
@@ -885,5 +887,7 @@ describe("инструменты записи называют нераспоз�
         [...new Set([...already, ...expected])].sort(),
       );
     for (const e of expected) expect(plain.text).not.toContain(e);
+    // Модель читает текст: имена должны быть и в нём, а не только в structuredContent.
+    for (const e of expected) expect(noisy.text).toContain(e);
   });
 });
