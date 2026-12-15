@@ -1123,23 +1123,6 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect(r.text).toContain("не проведён");
   });
 
-  it("правка строк реализации по заказу: новые строки тоже по заказу", async () => {
-    const s = setup();
-    const order = await postedOrder(s);
-    const { ref } = await s.create(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
-    const args = {
-      entitySet: "Document_РеализацияТоваровУслуг",
-      ref,
-      lines: [{ nomenclatureRef: ITEM, quantity: 2, price: 50 }],
-    };
-    const p = await s.call("write.document.update_document_lines", args);
-    expect(p.isError, p.text.slice(0, 300)).toBeFalsy();
-    await s.call("write.document.update_document_lines", { ...args, confirm: true });
-    const rows = s.patches.at(-1)!["Товары"] as Record<string, unknown>[];
-    expect(String(rows[0]!["ЗаказКлиента"]).toLowerCase()).toBe(order.toLowerCase());
-    expect(rows[0]!["КодСтроки"]).toBe(1);
-  });
-
   it("заказ другого контрагента того же партнёра — отказ, ничего не записано (ревью 15.12)", async () => {
     const s = setup();
     const order = await postedOrder(s);
@@ -1205,27 +1188,22 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[1]).not.toHaveProperty("КодСтроки");
   });
 
-  it("позиция дважды в заказе — новая строка без угаданного кода; одна свободная — привязывается", async () => {
+  it("правка строк не читает заказ и не привязывает строки — как до orderRef (ревью 15.12, раунд 2)", async () => {
     const s = setup();
-    const order = await postedOrder(s, [line(1, 50), line(1, 50), line(1, 50, { nomenclatureRef: SVC })]);
+    const order = await postedOrder(s, [line(1, 50), line(1, 50, { nomenclatureRef: SVC })]);
     const ref = await shipmentOf1C(s, order);
-    // Строка 1 заказа занята; свободны строка 2 (ITEM) и строка 3 (SVC) — у обеих позиций по одной свободной.
-    let r = await addLine(s, ref, line(1, 50));
+    const reads = vi.spyOn(globalThis, "fetch");
+    const r = await addLine(s, ref, line(1, 50, { nomenclatureRef: SVC }));
     expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
-    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[1]!["КодСтроки"]).toBe(2);
-    // Теперь у ITEM свободных нет, у SVC одна.
-    r = await addLine(s, ref, line(1, 50, { nomenclatureRef: SVC }));
-    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
-    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[2]!["КодСтроки"]).toBe(3);
-  });
-
-  it("две свободные строки заказа с одной позицией — код не угадывается", async () => {
-    const s = setup();
-    const order = await postedOrder(s, [line(1, 50), line(1, 50), line(1, 50)]);
-    const ref = await shipmentOf1C(s, order);
-    const r = await addLine(s, ref, line(1, 50));
-    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
-    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[1]).not.toHaveProperty("КодСтроки");
+    const rows = s.patches.at(-1)!["Товары"] as Record<string, unknown>[];
+    // Прежняя строка — как была, новая — без связи, хотя в заказе есть ровно одна свободная строка с ней.
+    expect(rows[0]!["КодСтроки"]).toBe(1);
+    expect(rows[1]).not.toHaveProperty("КодСтроки");
+    const orderReads = reads.mock.calls.filter(([u]) =>
+      decodeURIComponent(String(u)).includes(`Document_ЗаказКлиента(guid'${order}')`),
+    );
+    expect(reads.mock.calls.length).toBeGreaterThan(0);
+    expect(orderReads).toHaveLength(0);
   });
 
   it("Бухгалтерия: orderRef — отказ с подсказкой про invoiceRef", async () => {

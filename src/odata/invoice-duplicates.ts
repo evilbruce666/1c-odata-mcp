@@ -1,5 +1,6 @@
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
+import { ODataError } from "./errors.js";
 import { and, buildQuery, cmp, odataGuid, or } from "./query.js";
 
 /**
@@ -64,6 +65,8 @@ export async function invoicesOnBasisNote(
   try {
     return await findOnBasis(conn, invoiceSet, basisSet, basisRef);
   } catch (e) {
+    // Отмену вызова и его лимит не прячем: ответ уже никому не нужен.
+    if (e instanceof ODataError && (e.kind === "cancelled" || e.kind === "deadline")) throw e;
     const why = e instanceof Error ? e.message.slice(0, 200) : String(e);
     return `Проверить, нет ли уже счёта-фактуры на это основание, не удалось (${why}): посмотрите в 1С перед подтверждением.`;
   }

@@ -284,24 +284,6 @@ async function main(): Promise<number> {
       };
       const initial = await linked();
       check("реализация по заказу: заказ в шапке и строках", initial.ok, initial.detail);
-      // Правка строк непроведённой реализации по заказу: связь с заказом остаётся, документ снова проводится.
-      const un = await apply("write.document.post_document", { entitySet: SET, ref: byOrder, post: false });
-      const ed = un.err
-        ? un
-        : await apply("write.document.update_document_lines", {
-            entitySet: SET,
-            ref: byOrder,
-            lines: [{ nomenclatureRef: item, quantity: 1, price: 90 }],
-          });
-      const after = await linked();
-      const re = ed.err
-        ? ed
-        : await apply("write.document.post_document", { entitySet: SET, ref: byOrder, post: true });
-      check(
-        "реализация по заказу: правка строк сохраняет заказ, проводится",
-        !ed.err && after.ok && !re.err && re.sc["movementsVerified"] !== false,
-        ed.err ? ed.text.slice(0, 160) : re.err ? re.text.slice(0, 160) : after.detail,
-      );
     }
   }
   // Счёт-фактура выданный на реализацию; повторный предпросмотр на ту же реализацию предупреждает о дубле.
