@@ -62,10 +62,20 @@ describe("inheritPreviousRows — замена строк сохраняет п�
     expect(a!.incomeAccount).toBe("90.01.2");
   });
 
-  it("одна прежняя строка — одной новой: вторая строка той же номенклатуры без пары", () => {
+  it("повтор номенклатуры в новых строках — без переноса, как раньше", () => {
     const out = inheritPreviousRows([line(NOM_A), line(NOM_A)], previous);
-    expect(out[0]!.content).toBe("Услуги aaaa за ноябрь");
-    expect(out[1]!.source).toBeUndefined();
+    expect(out.every((l) => l.source === undefined && l.content === undefined)).toBe(true);
+  });
+
+  it("повтор номенклатуры в прежних строках — без переноса: пару не угадываем (ревью 15.12)", () => {
+    // Одна услуга в двух строках с разным содержанием; после правки осталась одна строка.
+    const prev = [
+      lineFromRow(row(NOM_A, { Содержание: "Разработка сайта", Сумма: 10000 })),
+      lineFromRow(row(NOM_A, { Содержание: "Хостинг на год", Сумма: 500 })),
+    ];
+    const [a] = inheritPreviousRows([line(NOM_A, { price: 600, quantity: 1 })], prev);
+    expect(a!.content).toBeUndefined();
+    expect(a!.source).toBeUndefined();
   });
 
   it("регистр GUID не мешает паре", () => {

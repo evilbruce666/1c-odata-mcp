@@ -7,7 +7,7 @@ import { and, buildQuery, cmp, odataGuid, or } from "./query.js";
  * «Документы основания»: она есть в счёте-фактуре и Бухгалтерии, и Управления торговлей и видит счета-фактуры на
  * несколько оснований. Ответ — предупреждение для предпросмотра, не отказ: бывают законные случаи, решает человек. Таблица не опубликована — проверки нет, предупреждения тоже.
  */
-export async function invoicesOnBasisNote(
+async function findOnBasis(
   conn: Connection,
   invoiceSet: string,
   basisSet: string,
@@ -49,4 +49,22 @@ export async function invoicesOnBasisNote(
     `На этот документ уже есть счёт-фактура: ${list}. Второй на то же основание обычно не нужен — проверьте, не дубль ` +
     `ли это, прежде чем подтверждать.`
   );
+}
+
+/**
+ * То же с защитой: проверка — только предупреждение, и её сбой (1С не приняла отбор, таймаут) не должен стоить
+ * записи. Тогда в предпросмотре — заметка, что проверить не удалось.
+ */
+export async function invoicesOnBasisNote(
+  conn: Connection,
+  invoiceSet: string,
+  basisSet: string,
+  basisRef: string,
+): Promise<string | undefined> {
+  try {
+    return await findOnBasis(conn, invoiceSet, basisSet, basisRef);
+  } catch (e) {
+    const why = e instanceof Error ? e.message.slice(0, 200) : String(e);
+    return `Проверить, нет ли уже счёта-фактуры на это основание, не удалось (${why}): посмотрите в 1С перед подтверждением.`;
+  }
 }

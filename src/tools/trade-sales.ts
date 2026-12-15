@@ -287,65 +287,107 @@ interface OrderToShip {
   rows: Row[];
 }
 
-/**
- * Заказ для реализации по заказу: проведён, не помечен, того же партнёра и организации — иначе 1С отгрузила бы чужой
- * заказ или не провела документ. Соглашение реализации по умолчанию — из заказа.
- */
-async function orderToShip(
-  conn: Connection,
-  orderRef: string,
-  partner: string,
-  org: string,
-): Promise<OrderToShip> {
-  const set = SALES_DOCS.customerOrder;
-  let doc: Row;
+/** Чьей реализацией должен быть заказ: партнёр, организация, контрагент и (если задан) договор реализации. */
+interface ShipmentParty {
+  partner: string;
+  org: string;
+  counterparty: string;
+  contract?: string | undefined;
+}
+
+/** Заказ клиента по ссылке; не найден — undefined. */
+async function readOrder(conn: Connection, orderRef: string): Promise<Row | undefined> {
   try {
-    doc = await conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(guidOf(orderRef))})?$format=json`);
+    return await conn.client.getEntity<ODataEntity>(
+      `${SALES_DOCS.customerOrder}(${odataGuid(guidOf(orderRef))})?$format=json`,
+    );
   } catch (e) {
-    if (e instanceof ODataError && e.kind === "not_found") refuse(`Заказ клиента ${orderRef} не найден.`);
+    if (e instanceof ODataError && e.kind === "not_found") return undefined;
     throw e;
   }
+}
+
+const orderOf = (orderRef: string, doc: Row): OrderToShip => {
+  const agreement = refOrEmpty(doc["Соглашение_Key"]);
+  return {
+    ref: guidOf(orderRef),
+    agreement: agreement || undefined,
+    rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
+  };
+};
+
+/**
+ * Заказ для реализации по заказу (orderRef при создании): проведён, не помечен, того же партнёра, организации и
+ * контрагента, договор не расходится с заданным — иначе 1С отгрузила бы чужой заказ или не провела документ.
+ * Соглашение реализации по умолчанию — из заказа.
+ */
+async function orderToShip(conn: Connection, orderRef: string, party: ShipmentParty): Promise<OrderToShip> {
+  const doc = await readOrder(conn, orderRef);
+  if (!doc) return refuse(`Заказ клиента ${orderRef} не найден.`);
   if (doc["DeletionMark"] === true) refuse(`Заказ клиента ${orderRef} помечен на удаление.`);
   if (doc["Posted"] !== true)
     refuse(`Заказ клиента ${orderRef} не проведён: сначала проведите его (post_document).`);
-  if (low(doc["Партнер_Key"]) !== low(partner))
+  if (low(doc["Партнер_Key"]) !== low(party.partner))
     refuse(`Заказ клиента ${orderRef} — другого партнёра, чем контрагент реализации.`);
-  if (low(doc["Организация_Key"]) !== low(org))
+  if (low(doc["Организация_Key"]) !== low(party.org))
     refuse(`Заказ клиента ${orderRef} — другой организации: укажите её в organization.`);
-  const agreement = String(doc["Соглашение_Key"] ?? "");
-  return {
-    ref: guidOf(orderRef),
-    agreement: agreement && !/^0{8}-/.test(agreement) ? agreement : undefined,
-    rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
-  };
+  const orderCp = refOrEmpty(doc["Контрагент_Key"]);
+  if (orderCp && low(orderCp) !== low(party.counterparty))
+    refuse(
+      `Заказ клиента ${orderRef} оформлен на другого контрагента того же партнёра: проверьте counterpartyRef.`,
+    );
+  const orderContract = refOrEmpty(doc["Договор_Key"]);
+  if (party.contract && orderContract && low(orderContract) !== low(party.contract))
+    refuse(
+      `Договор заказа клиента ${orderRef} не совпадает с contractRef: укажите договор заказа или не задавайте contractRef.`,
+    );
+  return orderOf(orderRef, doc);
 }
 
 /**
- * Строки реализации по заказу: каждой — строка заказа с той же номенклатурой и характеристикой (по порядку, одна
- * строка заказа — одной строке реализации); по коду строки 1С списывает заказ. Строки, уже связанные с этим заказом
- * (правка строк документа), сохраняют свой код. Позиции нет в заказе — отказ: иначе 1С не провела бы реализацию или
- * отгрузила бы сверх заказа.
+ * Заказ реализации при правке её строк: только чтобы привязать новые строки. Заказ не найден, помечен или
+ * распроведён — undefined: правка идёт как раньше, без привязки, а не отказом.
  */
-export function linkOrderRows(rows: Row[], order: OrderToShip): Row[] {
+async function orderForEdit(conn: Connection, orderRef: string): Promise<OrderToShip | undefined> {
+  const doc = await readOrder(conn, orderRef);
+  if (!doc || doc["DeletionMark"] === true || doc["Posted"] !== true) return undefined;
+  return orderOf(orderRef, doc);
+}
+
+/**
+ * Строки реализации по заказу; по коду строки 1С списывает заказ. Ключ — номенклатура и характеристика.
+ * create (orderRef при создании) — каждой строке строка заказа по порядку; позиции нет в заказе — отказ: реализация
+ * по заказу отгружает только его строки. edit (правка строк реализации с заказом в шапке, в том числе созданной в 1С)
+ * — уже связанные строки как есть; новой строке — строка заказа, только если свободная с этой позицией ровно одна;
+ * иначе строка остаётся без связи, как до этой правки: угадывать код строки нельзя, и отказа здесь не было.
+ */
+export function linkOrderRows(rows: Row[], order: OrderToShip, mode: "create" | "edit" = "create"): Row[] {
   const linked = (r: Row) => low(r["ЗаказКлиента"]) === low(order.ref) && r["КодСтроки"] !== undefined;
   const taken = new Set(rows.filter(linked).map((r) => String(r["КодСтроки"])));
   const free = order.rows.filter((o) => !taken.has(String(o["КодСтроки"])));
   // Пустая характеристика — и отсутствующее поле, и пустой GUID строки заказа.
   const key = (r: Row) => `${low(r["Номенклатура_Key"])}|${low(refOrEmpty(r["Характеристика_Key"]))}`;
+  const link = (r: Row, o: Row): Row => ({
+    ...r,
+    ЗаказКлиента: order.ref,
+    ЗаказКлиента_Type: `StandardODATA.${SALES_DOCS.customerOrder}`,
+    КодСтроки: o["КодСтроки"],
+  });
   return rows.map((r) => {
     if (linked(r)) return r;
+    if (mode === "edit") {
+      const same = free.filter((o) => key(o) === key(r));
+      if (same.length !== 1) return r;
+      free.splice(free.indexOf(same[0]!), 1);
+      return link(r, same[0]!);
+    }
     const i = free.findIndex((o) => key(o) === key(r));
     if (i < 0)
       refuse(
         `Позиции ${String(r["Номенклатура_Key"])} нет в заказе клиента (или она уже сопоставлена другой строке): реализация по заказу отгружает только его строки.`,
       );
     const [o] = free.splice(i, 1);
-    return {
-      ...r,
-      ЗаказКлиента: order.ref,
-      ЗаказКлиента_Type: `StandardODATA.${SALES_DOCS.customerOrder}`,
-      КодСтроки: o!["КодСтроки"],
-    };
+    return link(r, o!);
   });
 }
 
@@ -434,7 +476,14 @@ export async function createTradeSales(
   const org = await resolveOrgRef(conn, input.organization);
   if (input.orderRef && kind !== "shipment")
     refuse("orderRef — только у реализации: она отгружает заказ клиента.");
-  const order = input.orderRef ? await orderToShip(conn, input.orderRef, partner!, org) : undefined;
+  const order = input.orderRef
+    ? await orderToShip(conn, input.orderRef, {
+        partner: partner!,
+        org,
+        counterparty: cp,
+        contract: input.contractRef ? guidOf(input.contractRef) : undefined,
+      })
+    : undefined;
   const head: Record<string, unknown> = {
     Date: date,
     Posted: false,
@@ -911,13 +960,11 @@ export async function editTradeSalesLines(
       nextSeries = renumber(series.filter((s) => low(s["Номенклатура_Key"]) !== item));
     }
   }
-  // Реализация по заказу: новые строки — тоже по заказу, иначе шапка ссылалась бы на заказ, а строки нет.
+  // Реализация с заказом в шапке: новые строки — по заказу, где пара однозначна; иначе — как раньше.
   const orderRef = refOrEmpty(doc["ЗаказКлиента"]);
-  if (kind === "shipment" && orderRef && edit.op !== "remove")
-    next = linkOrderRows(
-      next,
-      await orderToShip(conn, orderRef, String(doc["Партнер_Key"]), String(doc["Организация_Key"])),
-    );
+  const order =
+    kind === "shipment" && orderRef && edit.op !== "remove" ? await orderForEdit(conn, orderRef) : undefined;
+  if (order) next = linkOrderRows(next, order, "edit");
   const t = totals(doc, next);
   if (typeof t === "string") refuse(t);
   const fields: Row = { Товары: next, ...(t as Row), ...(nextSeries ? { Серии: nextSeries } : {}) };

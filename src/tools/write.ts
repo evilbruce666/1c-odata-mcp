@@ -874,19 +874,25 @@ export function lineFromRow(r: Record<string, unknown>): GoodsLine {
 }
 
 /**
- * Замена строк целиком: новая строка наследует поля прежней строки с той же номенклатурой (содержание, счета,
- * субконто, ГТД) — иначе «поменяй цену» стирала бы их. Пары — по порядку среди строк одной номенклатуры;
- * строке без пары нечего наследовать. Номенклатура, количество, цена, ставка и заданные в строке
- * content и счета — из новой строки.
+ * Замена строк целиком: новая строка наследует поля прежней строки с той же номенклатурой (содержание, счета доходов
+ * и расходов, субконто, ГТД) — иначе «поменяй цену» стирала бы их. Только при однозначной паре: номенклатура
+ * встречается ровно один раз и среди прежних строк, и среди новых. Повтор номенклатуры (одна услуга «Разработка» и
+ * «Хостинг» с разным содержанием) — без переноса, как раньше: угаданная пара напечатала бы в УПД чужое содержание.
+ * Номенклатура, количество, цена, ставка и заданные в строке content и счета — из новой строки.
  */
 export function inheritPreviousRows(lines: GoodsLine[], previous: GoodsLine[]): GoodsLine[] {
-  const pool = new Map<string, GoodsLine[]>();
-  for (const p of previous) {
-    const key = p.nomenclatureRef.toLowerCase();
-    pool.set(key, [...(pool.get(key) ?? []), p]);
-  }
+  const count = (list: GoodsLine[]) => {
+    const m = new Map<string, number>();
+    for (const l of list)
+      m.set(l.nomenclatureRef.toLowerCase(), (m.get(l.nomenclatureRef.toLowerCase()) ?? 0) + 1);
+    return m;
+  };
+  const before = count(previous);
+  const after = count(lines);
   return lines.map((l) => {
-    const match = pool.get(l.nomenclatureRef.toLowerCase())?.shift();
+    const key = l.nomenclatureRef.toLowerCase();
+    if (before.get(key) !== 1 || after.get(key) !== 1) return l;
+    const match = previous.find((p) => p.nomenclatureRef.toLowerCase() === key);
     if (!match?.source) return l;
     return {
       ...l,
@@ -3954,8 +3960,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .array(saleLine)
           .min(1)
           .describe(
-            "Новый полный набор строк (заменяет прежние). В Бухгалтерии строка с той же номенклатурой сохраняет " +
-              "прежние содержание, счета и субконто, если content и счета в ней не заданы",
+            "Новый полный набор строк (заменяет прежние). В Бухгалтерии строка сохраняет прежние содержание, " +
+              "субконто и счета доходов и расходов, если номенклатура встречается в документе один раз и content и счета " +
+              "в строке не заданы; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно",
           ),
         confirm: confirmField,
       }),

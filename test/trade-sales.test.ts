@@ -1140,6 +1140,94 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect(rows[0]!["КодСтроки"]).toBe(1);
   });
 
+  it("заказ другого контрагента того же партнёра — отказ, ничего не записано (ревью 15.12)", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    s.docs.get(order.toLowerCase())!.body["Контрагент_Key"] = g("e", 9);
+    const before = s.posts.length;
+    const r = await s.call(SHIP, { ...base, orderRef: order, lines: [line(1, 50)] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("другого контрагента");
+    expect(s.posts.length).toBe(before);
+  });
+
+  it("договор заказа не совпадает с contractRef — отказ", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    s.docs.get(order.toLowerCase())!.body["Договор_Key"] = g("e", 8);
+    const r = await s.call(SHIP, { ...base, contractRef: CONTRACT, orderRef: order, lines: [line(1, 50)] });
+    expect(r.text).toContain("Договор заказа клиента");
+  });
+
+  /** Реализация, которую 1С создала по заказу (не через orderRef): заказ в шапке и строке, код строки 1. */
+  const shipmentOf1C = async (s: ReturnType<typeof setup>, order: string) => {
+    const { ref } = await s.create(SHIP, { ...base, lines: [line(1, 50)] });
+    const d = s.docs.get(ref.toLowerCase())!;
+    d.body["ЗаказКлиента"] = order;
+    d.body["ЗаказКлиента_Type"] = "StandardODATA.Document_ЗаказКлиента";
+    d.body["Товары"] = (d.body["Товары"] as Record<string, unknown>[]).map((r) => ({
+      ...r,
+      ЗаказКлиента: order,
+      КодСтроки: 1,
+    }));
+    return ref;
+  };
+  const addLine = async (s: ReturnType<typeof setup>, ref: string, l: Record<string, unknown>) => {
+    const args = { entitySet: "Document_РеализацияТоваровУслуг", ref, line: l };
+    const p = await s.call("write.document.add_document_line", args);
+    if (p.isError) return p;
+    return s.call("write.document.add_document_line", {
+      ...args,
+      confirm: true,
+      ...(p.sc["operationId"] ? { operationId: p.sc["operationId"] } : {}),
+    });
+  };
+
+  it("реализация из 1С по заказу: позиция не из заказа добавляется, как раньше, без связи (ревью 15.12)", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    const ref = await shipmentOf1C(s, order);
+    const r = await addLine(s, ref, line(1, 70, { nomenclatureRef: SVC }));
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    const rows = s.patches.at(-1)!["Товары"] as Record<string, unknown>[];
+    expect(rows[0]!["КодСтроки"]).toBe(1);
+    expect(rows[1]!["Номенклатура_Key"]).toBe(SVC);
+    expect(rows[1]).not.toHaveProperty("КодСтроки");
+  });
+
+  it("заказ с тех пор распроведён — правка строк идёт как раньше, без отказа и без привязки", async () => {
+    const s = setup();
+    const order = await postedOrder(s, [line(2, 50), line(1, 50, { nomenclatureRef: SVC })]);
+    const ref = await shipmentOf1C(s, order);
+    s.docs.get(order.toLowerCase())!.posted = false;
+    const r = await addLine(s, ref, line(1, 70, { nomenclatureRef: SVC }));
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[1]).not.toHaveProperty("КодСтроки");
+  });
+
+  it("позиция дважды в заказе — новая строка без угаданного кода; одна свободная — привязывается", async () => {
+    const s = setup();
+    const order = await postedOrder(s, [line(1, 50), line(1, 50), line(1, 50, { nomenclatureRef: SVC })]);
+    const ref = await shipmentOf1C(s, order);
+    // Строка 1 заказа занята; свободны строка 2 (ITEM) и строка 3 (SVC) — у обеих позиций по одной свободной.
+    let r = await addLine(s, ref, line(1, 50));
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[1]!["КодСтроки"]).toBe(2);
+    // Теперь у ITEM свободных нет, у SVC одна.
+    r = await addLine(s, ref, line(1, 50, { nomenclatureRef: SVC }));
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[2]!["КодСтроки"]).toBe(3);
+  });
+
+  it("две свободные строки заказа с одной позицией — код не угадывается", async () => {
+    const s = setup();
+    const order = await postedOrder(s, [line(1, 50), line(1, 50), line(1, 50)]);
+    const ref = await shipmentOf1C(s, order);
+    const r = await addLine(s, ref, line(1, 50));
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect((s.patches.at(-1)!["Товары"] as Record<string, unknown>[])[1]).not.toHaveProperty("КодСтроки");
+  });
+
   it("Бухгалтерия: orderRef — отказ с подсказкой про invoiceRef", async () => {
     const s = setup({ schema: "bp30" });
     const r = await s.call(SHIP, { ...base, orderRef: BASE_SALE, lines: [line(1, 50)] });

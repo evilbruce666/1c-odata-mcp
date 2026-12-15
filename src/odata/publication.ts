@@ -162,8 +162,8 @@ export function publicationHelp(
   similar: readonly string[] = [],
 ): string {
   const guess = similar.length
-    ? `Похоже, имя объекта задано неверно: в этой базе есть ${similar.map(describeObject).join(", ")}. ` +
-      "Проверьте имя (read.schema.list_entities) — если нужен один из них, повторите с ним.\n"
+    ? `Если имя объекта задано неверно — в этой базе есть похожие: ${similar.map(describeObject).join(", ")}. ` +
+      "Сверьте имя (read.schema.list_entities); если имя верное, объект не опубликован — см. ниже.\n"
     : "";
   const lines = missing
     .map((m) => `  • ${m.label}: ${[...new Set(m.candidates.map(describeObject))].join(" или ")}`)

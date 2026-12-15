@@ -103,3 +103,32 @@ describe("create_issued_invoice в Бухгалтерии: предупрежд�
     expect(JSON.stringify(r.structuredContent)).not.toContain("уже есть счёт-фактура");
   });
 });
+
+describe("сбой проверки дубля не мешает записи (ревью 15.12)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("1С отвергла отбор — заметка «проверить не удалось», а не отказ", async () => {
+    const conn = snapshotConnection();
+    vi.spyOn(conn.client, "getCollection").mockRejectedValue(
+      new Error("Нельзя сравнивать поля неограниченной длины"),
+    );
+    const note = await invoicesOnBasisNote(conn, SET, "Document_РеализацияТоваровУслуг", SALE);
+    expect(note).toContain("не удалось");
+  });
+
+  it("create_issued_invoice: при сбое проверки предпросмотр строится, заметка в нём", async () => {
+    const conn = snapshotConnection({ ODATA_WRITABLE: "true" });
+    const spy = vi.spyOn(conn.client, "getCollection");
+    const base = spy.getMockImplementation()!;
+    spy.mockImplementation(async (path: string) => {
+      if (path.startsWith(`${SET}_ДокументыОснования`)) throw new Error("timeout на проверке дубля");
+      return base(path);
+    });
+    const r = await snapshotTools(conn)["write.sales.create_issued_invoice"]!.handler(
+      { baseDocumentRef: SNAPSHOT_REF, confirm: false },
+      {},
+    );
+    expect(r.isError, JSON.stringify(r.content)).toBeFalsy();
+    expect(JSON.stringify(r.structuredContent)).toContain("не удалось (timeout на проверке дубля)");
+  });
+});

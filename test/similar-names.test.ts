@@ -41,9 +41,11 @@ describe("similarNames — похожие опубликованные имен�
       [{ label: "X", candidates: ["Catalog_Контрагент"] }],
       ["Catalog_Контрагенты"],
     );
-    expect(text.startsWith("Похоже, имя объекта задано неверно")).toBe(true);
+    expect(text.startsWith("Если имя объекта задано неверно")).toBe(true);
     expect(text).toContain("Catalog_Контрагенты");
-    expect(publicationHelp([{ label: "X", candidates: ["Catalog_Х"] }])).not.toContain("Похоже");
+    expect(publicationHelp([{ label: "X", candidates: ["Catalog_Х"] }])).not.toContain(
+      "Если имя объекта задано неверно",
+    );
   });
 
   it("get_document с угаданным именем — отказ с подсказкой", async () => {
