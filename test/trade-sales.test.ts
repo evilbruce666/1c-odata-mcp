@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -895,7 +895,7 @@ describe("продажи и закупки в Бухгалтерии — как 
 });
 
 /**
- * КА 2 и ERP 2: схема заказа клиента и счёта клиенту — как в УТ 11.5 (сверено по демо-базе КА 2.5, issue #77), но в
+ * КА 2 и ERP 2: схема заказа клиента и счёта клиенту — как в УТ 11.5 (сверено по демо-базе КА 2.5 и выгрузкам КА 2.6, ERP 2.6; issue #77), но в
  * базе есть регистр бухгалтерии. С этими двумя документами работают сборщики УТ; всё остальное — как раньше.
  */
 describe("КА и ERP: заказ клиента и счёт клиенту — сборщиками УТ", () => {
@@ -1021,6 +1021,69 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
       fields: { Комментарий: "ZZ" },
     });
     expect(posted.isError).toBe(true);
+  });
+
+  it("всё, что пишут заказ и счёт, есть в КА 2.6.3.39 и ERP 2.6.3.45 (выгрузки метаданных из #77)", async () => {
+    const ref26 = JSON.parse(
+      readFileSync(new URL("./fixtures/metadata/ka26-erp26-sales.json", import.meta.url), "utf8"),
+    ) as {
+      configs: Record<string, Record<string, Record<string, string[]>>>;
+      enums: Record<string, string[]>;
+    };
+    const s = ka();
+    const order = await s.create("write.sales.create_customer_order", {
+      ...base,
+      lines: [line(2, 50), line(1, 7)],
+    });
+    const inv = { organization: "ТЕСТ", counterpartyRef: CP, lines: [line(1, 12.2, { vatRate: "БезНДС" })] };
+    await twice(s, "write.sales.create_invoice", { ...inv, basisRef: BASE_SALE, baseDocumentEntity: ORDER });
+    await twice(s, "write.sales.create_invoice", { ...inv, basisRef: BASE_SALE });
+    await twice(s, "write.sales.create_invoice", inv);
+    await twice(s, "write.document.update_document_lines", {
+      entitySet: ORDER,
+      ref: order.ref,
+      lines: [line(3, 10)],
+    });
+    const written: { set: string; body: Record<string, unknown> }[] = [
+      ...s.posts,
+      ...s.patches.map((body) => ({ set: ORDER, body })),
+    ];
+    expect(written.map((w) => w.set).sort()).toEqual([
+      ORDER,
+      ORDER,
+      "Document_СчетНаОплатуКлиенту",
+      "Document_СчетНаОплатуКлиенту",
+      "Document_СчетНаОплатуКлиенту",
+    ]);
+    const STD = new Set(["Ref_Key", "Date", "Number", "Posted", "DeletionMark", "DataVersion", "LineNumber"]);
+    const KIND: Record<string, string> = { Document: "ДокументСсылка", Catalog: "СправочникСсылка" };
+    const problems: string[] = [];
+    const check = (cfg: string, set: string, row: Record<string, unknown>) => {
+      const fields = ref26.configs[cfg]![set];
+      if (!fields) return void problems.push(`${cfg}: нет ${set}`);
+      for (const [f, v] of Object.entries(row)) {
+        if (STD.has(f)) continue;
+        if (Array.isArray(v)) {
+          for (const r of v as Record<string, unknown>[]) check(cfg, `${set}_${f}`, r);
+          continue;
+        }
+        const types = fields[f];
+        if (!types) {
+          problems.push(`${cfg}: ${set}.${f}`);
+          continue;
+        }
+        const en =
+          types.length === 1 && types[0]!.startsWith("ПеречислениеСсылка.") ? types[0]!.slice(19) : "";
+        if (en && typeof v === "string" && v && !ref26.enums[en]!.includes(v))
+          problems.push(`${cfg}: ${set}.${f} = ${v}`);
+        if (f.endsWith("_Type") && typeof v === "string") {
+          const [kind, name] = v.replace(/^StandardODATA\./, "").split(/_(.*)/s);
+          if (!types.includes(`${KIND[kind!]}.${name}`)) problems.push(`${cfg}: ${set}.${f} = ${v}`);
+        }
+      }
+    };
+    for (const cfg of Object.keys(ref26.configs)) for (const w of written) check(cfg, w.set, w.body);
+    expect(problems).toEqual([]);
   });
 
   it("счёт в КА не копируется — создаётся новый на основании", async () => {
