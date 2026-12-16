@@ -71,7 +71,7 @@ async function fixture(entitySet = SET) {
     СуммаДокумента: 150,
     Date: "2010-03-22T00:00:00",
     НазначениеПлатежа: "Synthetic loan",
-    СубконтоДт1: id(9),
+    СубконтоДт1: "cost-analytic",
     СубконтоДт1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
     [ROWS]: [
       {

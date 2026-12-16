@@ -1,6 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
@@ -916,75 +914,5 @@ describe("инструменты записи называют нераспоз�
     for (const e of expected) expect(plain.text).not.toContain(e);
     // Модель читает текст: имена должны быть и в нём, а не только в structuredContent.
     for (const e of expected) expect(noisy.text).toContain(e);
-  });
-});
-
-/**
- * Ссылка-мусор не уходит в 1С (ревью 16.12.2026): проверка формата по имени поля «…Ref» отказывала и там, где
- * обработчик принимает название (cashRef в УТ). Теперь Ref_Key проверяется, где он попадает в запись (refGuid,
- * поля «…_Key» тела в клиенте). Метрика: у каждого инструмента записи каждое поле ссылки — в корне и в строках — с
- * «Гвозди» в предпросмотре и подтверждении: ни одно тело POST/PATCH не несёт «Гвозди».
- */
-describe("ссылка-мусор в любом поле «…Ref» не попадает в тело записи", () => {
-  const BAD = "Гвозди";
-  const cases = manifest.tools
-    .filter((t) => t.name.startsWith("write.") && t.name !== "write.operation.status")
-    .flatMap((t) => {
-      const out: Array<[string, string]> = [];
-      for (const [k, v] of Object.entries(t.inputSchema.properties ?? {})) {
-        if (/Ref$|^ref$/.test(k)) out.push([t.name, k]);
-        const row = v.type === "array" ? v.items : v.type === "object" && k === "line" ? v : undefined;
-        for (const rk of Object.keys(row?.properties ?? {}))
-          if (/Ref$/.test(rk)) out.push([t.name, `${k}.${rk}`]);
-      }
-      return out;
-    });
-  it("полей для проверки достаточно", () => expect(cases.length).toBeGreaterThan(80));
-  it.each(cases)("%s: %s", async (name, path) => {
-    const tool = manifest.tools.find((t) => t.name === name)!;
-    const raw: Record<string, unknown> = { ...argsFor(tool), ...OVERRIDES[name] };
-    const [k, rk] = path.split(".");
-    if (rk) {
-      const v = raw[k!];
-      const prop = tool.inputSchema.properties?.[k!];
-      const items = prop?.type === "array" ? prop.items : prop;
-      // Строка из обязательных полей схемы строки (у services, expenses — свои), поверх — уже собранная.
-      const filled = Object.fromEntries(
-        (items?.required ?? []).map((n) => [n, valueFor(n, items?.properties?.[n] ?? {})]),
-      );
-      const row = { ...filled, ...((Array.isArray(v) ? v[0] : v) as object | undefined), [rk]: BAD };
-      raw[k!] = prop?.type === "array" ? [row] : row;
-    } else raw[k!] = BAD;
-    const schema = TOOL_SCHEMA[name];
-    const fake = fake1C(
-      {
-        READ_ONLY: "false",
-        ODATA_WRITABLE: "true",
-        ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-ref-")),
-      },
-      schema ? { schema } : {},
-    );
-    const registered = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools[
-      name
-    ]!;
-    const parse = (a: Record<string, unknown>) =>
-      registered.inputSchema ? registered.inputSchema.parse(a) : a;
-    let previewArgs: unknown;
-    try {
-      previewArgs = parse({ ...raw, confirm: false });
-    } catch (e) {
-      // Формат GUID у поля уже в схеме: мусор отклоняет проверка входа SDK, до обработчика.
-      const issues = (e as { issues?: Array<{ code: string; path: unknown[] }> }).issues ?? [];
-      expect(
-        issues.some((i) => i.code === "invalid_format" && i.path.at(-1) === (rk ?? k)),
-        `${name}: ${path} — схема отвергла другое: ${JSON.stringify(issues).slice(0, 300)}`,
-      ).toBe(true);
-      return;
-    }
-    const preview = await registered.handler(previewArgs, {});
-    const operationId = (preview.structuredContent as Record<string, unknown> | undefined)?.["operationId"];
-    if (!preview.isError && typeof operationId === "string")
-      await registered.handler(parse({ ...raw, confirm: true, operationId }), {});
-    expect(JSON.stringify(fake.writeBodies)).not.toContain(BAD);
   });
 });

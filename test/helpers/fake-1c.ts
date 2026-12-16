@@ -31,8 +31,6 @@ export interface Fake1C {
   ctx: ServerContext;
   conn: Connection;
   requests: FakeRequest[];
-  /** Тела записей (POST/PATCH) в порядке отправки. */
-  writeBodies: unknown[];
   violations: string[];
 }
 
@@ -260,7 +258,6 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
       ? xml.replace(/<EntitySet Name="([^"]+)"[^>]*\/>/g, (m, name: string) => (hidden.has(name) ? "" : m))
       : xml;
   const requests: FakeRequest[] = [];
-  const writeBodies: unknown[] = [];
   const violations: string[] = [];
   const kinds = operationKinds();
   /** Признак и версия проведённых в этом прогоне документов, по пути «Набор(guid'…')». */
@@ -281,7 +278,6 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
 
     const base = /^[^(/]+/.exec(path)?.[0] ?? path;
     requests.push({ method, resource: base });
-    if (method === "POST" || method === "PATCH") writeBodies.push(body);
     if (process.env.FAKE_1C_TRACE)
       process.stderr.write(`[fake-1c] ${method} ${path}?${decodeURIComponent(query)}\n`);
     const fields = hidden.has(base) ? undefined : entityFields(base, schema);
@@ -467,5 +463,5 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
       ...env,
     }),
   );
-  return { ctx, conn: ctx.db(), requests, writeBodies, violations };
+  return { ctx, conn: ctx.db(), requests, violations };
 }

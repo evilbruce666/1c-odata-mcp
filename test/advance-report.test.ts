@@ -17,7 +17,7 @@ const PERSON = g("9", 1);
 const OTHER_REPORT = g("8", 1);
 const SET = "Document_АвансовыйОтчет";
 
-function setup(o: { previous?: boolean } = {}) {
+function setup(o: { previous?: boolean; posted?: boolean } = {}) {
   const persons = [{ Ref_Key: PERSON, Description: "Петров Пётр Петрович", Code: "1", DeletionMark: false }];
   const fake = fake1C(
     {
@@ -46,6 +46,15 @@ function setup(o: { previous?: boolean } = {}) {
                 },
               ]
             : [];
+        if (q.base === SET && o.posted !== undefined)
+          return [
+            {
+              Ref_Key: OTHER_REPORT,
+              Posted: o.posted,
+              Организация_Key: PERSON,
+              Прочее: [{ LineNumber: "1", Сумма: 100 }],
+            },
+          ];
         if (q.base === SET)
           return o.previous
             ? [{ Ref_Key: OTHER_REPORT, Number: "КСБП-000100", Date: "2026-12-10T12:00:00" }]
@@ -192,5 +201,20 @@ describe("create_advance_report — Бухгалтерия", () => {
     await expect(
       s.call("write.money.create_advance_report", { ...base, expenses: [receipt("5", "01.12.2026", 1)] }),
     ).rejects.toThrow("YYYY-MM-DD");
+  });
+});
+
+describe("правка строк авансового отчёта", () => {
+  it.each([false, true])("проведён: %s — сразу «не поддерживается», без записи", async (posted) => {
+    const s = setup({ posted });
+    for (const [name, args] of [
+      ["write.document.remove_document_line", { lineNumber: 1 }],
+      ["write.document.add_document_line", { line: { nomenclatureRef: PERSON, quantity: 1, price: 1 } }],
+    ] as const) {
+      const r = await s.call(name, { entitySet: SET, ref: OTHER_REPORT, ...args });
+      expect(r.err, name).toBe(true);
+      expect(r.text, name).toContain("не поддерживается");
+    }
+    expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });

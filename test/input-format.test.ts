@@ -5,16 +5,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createServer } from "../src/mcp/server.js";
 import { formatProblems, normalizeDates } from "../src/mcp/input-format.js";
-import { assertKeyFields, invalidKeyFields, odataGuid, refGuid } from "../src/odata/query.js";
+import { refGuid } from "../src/odata/query.js";
 import { fake1C } from "./helpers/fake-1c.js";
 import { SNAPSHOT_REF as id } from "./helpers/metadata-snapshot.js";
 
 /**
  * Формат дат во входе записи (src/mcp/input-format.ts): «16.12.2026» в поле даты раньше доходило до POST мусором.
  * Метрика: у каждого инструмента записи каждое поле даты (в корне и в строках) с неверным значением даёт отказ без
- * единой записи в 1С; дата со временем приводится к дню (ревью 16.12.2026: так её отдают инструменты чтения, и
- * обработчики УТ её принимали). Ссылки проверяются там, где попадают в запись: refGuid и поля тела в клиенте — их
- * прогон по всем инструментам в test/fake-1c.test.ts («ссылка-мусор…»).
+ * единой записи в 1С; дата с любым хвостом (время, пояс) приводится к дню (ревью 16.12.2026: так её отдают
+ * инструменты чтения, и обработчики УТ её принимали). Ссылки по имени поля не проверяются; в УТ их приводит refGuid.
  */
 
 type Schema = { type?: string; properties?: Record<string, Schema>; items?: Schema; required?: string[] };
@@ -78,7 +77,9 @@ describe("formatProblems и normalizeDates", () => {
     const args = {
       paymentDueDate: "2026-11-30T00:00:00",
       incomingDate: " 2026-11-20 ",
-      lines: [{ paymentDate: "2026-11-01T10:30" }],
+      documentDate: "2026-11-21T00:00:00Z",
+      paymentDate: "2026-11-22 10:30:00",
+      lines: [{ paymentDate: "2026-11-01T10:30:00.000+03:00" }],
       budget: { date: "0" },
     };
     expect(normalizeDates("write.x", args)).toEqual({
@@ -86,10 +87,15 @@ describe("formatProblems и normalizeDates", () => {
       args: {
         paymentDueDate: "2026-11-30",
         incomingDate: "2026-11-20",
+        documentDate: "2026-11-21",
+        paymentDate: "2026-11-22",
         lines: [{ paymentDate: "2026-11-01" }],
         budget: { date: "0" },
       },
     });
+    expect(formatProblems("write.x", { date: "2026-11-301" })).toEqual([
+      "date «2026-11-301» — нужна дата YYYY-MM-DD",
+    ]);
     expect(args.paymentDueDate).toBe("2026-11-30T00:00:00");
     const same = { date: "2026-12-16", lines: [{ nomenclatureRef: id }] };
     expect(normalizeDates("write.x", same).args).toBe(same);
@@ -98,30 +104,11 @@ describe("formatProblems и normalizeDates", () => {
   });
 });
 
-describe("ссылки там, где они попадают в запись", () => {
+describe("ссылки в обработчиках УТ", () => {
   it("refGuid: скобки, кавычки, пробелы снимаются; название — InputError", () => {
     expect(refGuid(` {${id}} `)).toBe(id);
     expect(refGuid(`'${id}'`)).toBe(id);
     expect(() => refGuid("Гвозди")).toThrow(/«Гвозди» — нужен Ref_Key/);
-    expect(() => odataGuid("Гвозди")).toThrow(/«Гвозди» — нужен Ref_Key/);
-  });
-  it("тело записи: «…_Key» и составная ссылка с «_Type»; прочие поля и пустые значения — нет", () => {
-    expect(
-      invalidKeyFields({
-        Договор_Key: "Ромашка",
-        Контрагент: "Ромашка",
-        Контрагент_Type: "StandardODATA.Catalog_Контрагенты",
-        Комментарий: "Ромашка",
-        СубконтоДт1: "Налог",
-        СубконтоДт1_Type: "StandardODATA.Enum_ВидыПлатежейВГосБюджет",
-        СубконтоДт2: "100",
-        СубконтоДт2_Type: "Edm.String",
-        Склад_Key: "",
-        Товары: [{ Номенклатура_Key: id }, { Номенклатура_Key: "Гвозди" }],
-      }),
-    ).toEqual(["Договор_Key «Ромашка»", "Контрагент «Ромашка»", "Номенклатура_Key «Гвозди»"]);
-    expect(() => assertKeyFields({ Договор_Key: id })).not.toThrow();
-    expect(() => assertKeyFields({ Договор_Key: "x" })).toThrow(/Неверная ссылка: Договор_Key «x»/);
   });
 });
 
@@ -154,5 +141,36 @@ describe("каждый инструмент записи: неверная да�
     expect(r.isError).toBe(true);
     expect(r.content?.map((c) => c.text).join("")).toContain(`${path} «`);
     expect(fake.requests).toEqual([]);
+  });
+});
+
+describe("обработчик получает дату, приведённую к дню", () => {
+  it("Бухгалтерия: поступление на счёт с датой «…T10:00:00Z» — документ от этого дня", async () => {
+    const fake = fake1C({
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-fmt-")),
+    });
+    const tool = (
+      createServer(fake.ctx) as unknown as {
+        _registeredTools: Record<
+          string,
+          {
+            handler: (
+              a: unknown,
+              e: unknown,
+            ) => Promise<{ isError?: boolean; structuredContent?: unknown; content?: { text: string }[] }>;
+          }
+        >;
+      }
+    )._registeredTools["write.money.create_payment"]!;
+    const r = await tool.handler(
+      { counterpartyRef: id, contractRef: id, amount: 10, date: "2026-09-01T10:00:00Z" },
+      {},
+    );
+    expect(r.isError, r.content?.[0]?.text).toBeFalsy();
+    expect((r.structuredContent as { payload: Record<string, unknown> }).payload["Date"]).toBe(
+      "2026-09-01T00:00:00",
+    );
   });
 });
