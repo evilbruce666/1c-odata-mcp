@@ -6008,6 +6008,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 СуммаДокумента: amount,
                 СтатьяДвиженияДенежныхСредств_Key: a.cashflowItemRef,
                 Комментарий: a.comment,
+                // Как у списания подотчётному: иначе 1С добавит нулевую строку расшифровки.
+                РасшифровкаПлатежа: [{ LineNumber: 1, СуммаПлатежа: amount }],
               }),
               confirm,
             );
@@ -6484,6 +6486,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               НазначениеПлатежа: purposeText,
               СтатьяДвиженияДенежныхСредств_Key: cashflowItemRef,
               Комментарий: comment,
+              // Без строки 1С при записи добавляет расшифровку с нулевой суммой, и проведение останавливает сверка
+              // суммы (ip, 16.12.2026) — строка с суммой документа, как у прочих видов без договора.
+              РасшифровкаПлатежа: [{ LineNumber: 1, СуммаПлатежа: amount }],
             }),
             confirm,
             card.ref ? [] : [`Счёт получателя не заполнен: ${card.reason}.`],
