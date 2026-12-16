@@ -2,7 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
-import { buildQuery, cmp, odataGuid } from "../odata/query.js";
+import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
 import { withoutAccounting } from "../odata/configuration.js";
 import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
@@ -105,7 +105,6 @@ const RATE: Record<string, { percent: number; name: string }> = {
 };
 /** Копейки по правилу «половина вверх»: 3.03 × 20 / 120 = 0.505 даёт 0.51, а не 0.50 из-за двоичной дроби. */
 export const round2 = (n: number) => Math.round(Number((n * 100).toFixed(6))) / 100;
-const guidOf = (s: string) => s.replace(/[{}']/g, "").trim();
 const refuse = (text: string): never => {
   throw new InputError(`${text} Ничего не записано.`);
 };
@@ -140,7 +139,7 @@ function rows(
     total += withVat;
     return {
       LineNumber: i + 1,
-      Номенклатура_Key: guidOf(l.nomenclatureRef),
+      Номенклатура_Key: refGuid(l.nomenclatureRef),
       Количество: l.quantity,
       ...(opts.services ? {} : { КоличествоУпаковок: l.quantity }),
       Цена: l.price,
@@ -161,8 +160,8 @@ function rows(
       ? {
           Серии: series.map((l, i) => ({
             LineNumber: i + 1,
-            Номенклатура_Key: guidOf(l.nomenclatureRef),
-            Серия_Key: guidOf(l.seriesRef!),
+            Номенклатура_Key: refGuid(l.nomenclatureRef),
+            Серия_Key: refGuid(l.seriesRef!),
             Количество: l.quantity,
             ...(opts.warehouse ? { Склад_Key: opts.warehouse } : {}),
           })),
@@ -255,7 +254,7 @@ async function agreementOf(
   org: string,
   given: string | undefined,
 ): Promise<{ ref: string; note?: string }> {
-  if (given) return { ref: guidOf(given) };
+  if (given) return { ref: refGuid(given) };
   const set = AGREEMENTS[side];
   const rows = (
     await conn.client.getCollection<ODataEntity>(
@@ -302,7 +301,7 @@ interface ShipmentParty {
 async function readOrder(conn: Connection, orderRef: string): Promise<Row | undefined> {
   try {
     return await conn.client.getEntity<ODataEntity>(
-      `${SALES_DOCS.customerOrder}(${odataGuid(guidOf(orderRef))})?$format=json`,
+      `${SALES_DOCS.customerOrder}(${odataGuid(refGuid(orderRef))})?$format=json`,
     );
   } catch (e) {
     if (e instanceof ODataError && e.kind === "not_found") return undefined;
@@ -313,7 +312,7 @@ async function readOrder(conn: Connection, orderRef: string): Promise<Row | unde
 const orderOf = (orderRef: string, doc: Row): OrderToShip => {
   const agreement = refOrEmpty(doc["Соглашение_Key"]);
   return {
-    ref: guidOf(orderRef),
+    ref: refGuid(orderRef),
     agreement: agreement || undefined,
     contract: refOrEmpty(doc["Договор_Key"]) || undefined,
     rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
@@ -414,7 +413,7 @@ export async function createTradeSales(
       );
     const baseSet = input.basisSet ?? (kind === "issuedInvoice" ? SALES_DOCS.shipment : SALES_DOCS.purchase);
     const base = await conn.client.getEntity<ODataEntity>(
-      `${baseSet}(${odataGuid(guidOf(input.basisRef!))})?$format=json`,
+      `${baseSet}(${odataGuid(refGuid(input.basisRef!))})?$format=json`,
     );
     if (base["Posted"] !== true) refuse("Документ-основание не проведён: сначала проведите его.");
     const head: Record<string, unknown> = {
@@ -429,7 +428,7 @@ export async function createTradeSales(
       ДокументыОснования: [
         {
           LineNumber: 1,
-          ДокументОснование: guidOf(input.basisRef!),
+          ДокументОснование: refGuid(input.basisRef!),
           ДокументОснование_Type: `StandardODATA.${baseSet}`,
         },
       ],
@@ -439,7 +438,7 @@ export async function createTradeSales(
       head["Договор_Type"] = "StandardODATA.Catalog_ДоговорыКонтрагентов";
     }
     if (kind === "issuedInvoice") {
-      head["ДокументОснование"] = guidOf(input.basisRef!);
+      head["ДокументОснование"] = refGuid(input.basisRef!);
       head["ДокументОснование_Type"] = `StandardODATA.${baseSet}`;
       head["ДатаВыставления"] = date;
       if (input.comment) head["Комментарий"] = input.comment;
@@ -452,13 +451,13 @@ export async function createTradeSales(
       head["Number"] = input.incomingNumber;
       head["ДатаСоставления"] = DAY(input.incomingDate!);
     }
-    const dup = await invoicesOnBasisNote(conn, set, baseSet, guidOf(input.basisRef!));
+    const dup = await invoicesOnBasisNote(conn, set, baseSet, refGuid(input.basisRef!));
     if (dup) notes.push(dup);
     return createCore(conn, set, head, confirm, notes, () => undefined);
   }
 
   if (!input.counterpartyRef) refuse("Укажите counterpartyRef — контрагента.");
-  const cp = guidOf(input.counterpartyRef!);
+  const cp = refGuid(input.counterpartyRef!);
   const partner = await partnerOf(conn, cp);
   if (!partner) refuse("У контрагента нет партнёра: в Управлении торговлей документы ведутся по партнёру.");
   const org = await resolveOrgRef(conn, input.organization);
@@ -469,7 +468,7 @@ export async function createTradeSales(
         partner: partner!,
         org,
         counterparty: cp,
-        contract: input.contractRef ? guidOf(input.contractRef) : undefined,
+        contract: input.contractRef ? refGuid(input.contractRef) : undefined,
       })
     : undefined;
   const head: Record<string, unknown> = {
@@ -481,7 +480,7 @@ export async function createTradeSales(
     Валюта_Key: rub,
     ...(op ? { ХозяйственнаяОперация: op } : {}),
     ...(input.contractRef
-      ? { Договор_Key: guidOf(input.contractRef) }
+      ? { Договор_Key: refGuid(input.contractRef) }
       : order?.contract
         ? { Договор_Key: order.contract }
         : {}),
@@ -511,7 +510,7 @@ export async function createTradeSales(
       // Тип основания пишется по basisSet, а 1С ссылку не проверяет: чужой GUID дал бы битую ссылку (ревью #77).
       try {
         await conn.client.getEntity(
-          `${basisSet}(${odataGuid(guidOf(input.basisRef))})?$format=json&$select=Ref_Key`,
+          `${basisSet}(${odataGuid(refGuid(input.basisRef))})?$format=json&$select=Ref_Key`,
         );
       } catch (e) {
         if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
@@ -522,7 +521,7 @@ export async function createTradeSales(
               : ' Если это заказ клиента — укажите baseDocumentEntity: "Document_ЗаказКлиента".'),
         );
       }
-      head["ДокументОснование"] = guidOf(input.basisRef);
+      head["ДокументОснование"] = refGuid(input.basisRef);
       head["ДокументОснование_Type"] = `StandardODATA.${basisSet}`;
     }
     notes.push(
@@ -597,7 +596,7 @@ export async function createTradeSales(
       refuse(
         `Возврат ${kind === "returnToSupplier" ? "поставщику — укажите basisRef: приобретение" : "от клиента — укажите basisRef: реализацию"}, по которому возвращается товар.`,
       );
-    const basis = guidOf(input.basisRef!);
+    const basis = refGuid(input.basisRef!);
     if (kind === "returnToSupplier") {
       head["ДокументПоступления_Key"] = basis;
       head["Товары"] = built.Товары.map((r) => ({ ...r, ДокументПоступления_Key: basis }));
@@ -689,7 +688,7 @@ export async function verifySalesMovements(
       movementsNote:
         "Счёт, заказ и счёт-фактура движений по складу и расчётам не делают: проверено состояние документа.",
     };
-  const guid = guidOf(ref);
+  const guid = refGuid(ref);
   try {
     const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(guid)})?$format=json`);
     const op = String(doc["ХозяйственнаяОперация"] ?? "");
@@ -850,7 +849,7 @@ const renumber = (r: Row[]) => r.map((x, i) => ({ ...x, LineNumber: i + 1 }));
 const POSTED =
   "Документ проведён. Сначала отмените проведение (write.document.post_document с post=false), затем меняйте его. Ничего не записано.";
 const readDoc = (conn: Connection, set: string, ref: string) =>
-  conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(guidOf(ref))})?$format=json`);
+  conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(refGuid(ref))})?$format=json`);
 
 /**
  * Итог документа и единственный этап графика оплаты — по строкам (сумма с НДС). Несколько этапов — разнести сумму

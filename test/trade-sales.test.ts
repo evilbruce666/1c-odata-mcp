@@ -450,6 +450,29 @@ describe("продажи и закупки УТ: состав", () => {
     expect(s.fake.violations).toEqual([]);
   });
 
+  it("ревью 16.12.2026: дата со временем (как её отдаёт чтение) и ссылка в кавычках — как до проверки формата", async () => {
+    const s = setup();
+    const inv = await s.call("write.sales.create_invoice", {
+      organization: "ТЕСТ",
+      counterpartyRef: CP,
+      lines: [line(2, 50, { vatRate: "БезНДС" })],
+      paymentDueDate: "2026-11-30T00:00:00",
+      basisRef: `'${BASE_SALE}'`,
+    });
+    expect(inv.isError, inv.text).toBeFalsy();
+    expect(payloadOf(inv)).toMatchObject({
+      ДокументОснование: BASE_SALE,
+      ЭтапыГрафикаОплаты: [{ ДатаПлатежа: "2026-11-30T00:00:00" }],
+    });
+    const rec = await s.call("write.purchase.create_received_invoice", {
+      baseDocumentRef: BASE_PUR,
+      incomingNumber: "77",
+      incomingDate: "2026-11-20T10:30:00",
+    });
+    expect(rec.isError, rec.text).toBeFalsy();
+    expect(payloadOf(rec)).toMatchObject({ ДатаСоставления: "2026-11-20T00:00:00" });
+  });
+
   it("счета-фактуры — на основании проведённого документа: контрагент и договор из основания; полученный — номер и дата обязательны", async () => {
     const s = setup();
     const iss = await s.call("write.sales.create_issued_invoice", { baseDocumentRef: BASE_SALE });

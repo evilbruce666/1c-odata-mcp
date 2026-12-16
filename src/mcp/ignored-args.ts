@@ -139,14 +139,19 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
     if (!raw) return result;
     const ignored = unknownArguments(schema, raw);
     if (!ignored.length) return result;
-    const note = `${NOTE}: ${ignored.join(", ")}. Запись идёт без них — проверьте имена по описанию инструмента.`;
     const sc = result.structuredContent;
     if (result.isError || !sc || typeof sc !== "object") {
-      return {
-        ...result,
-        content: [...(result.content ?? []), { type: "text", text: note }],
-      };
+      // Отказ: записи нет, «запись идёт без них» противоречило бы ему (ревью 16.12.2026). Отдельной строкой —
+      // клиенты склеивают части текста без пробела.
+      const refusalNote = `${NOTE}: ${ignored.join(", ")} — проверьте имена по описанию инструмента.`;
+      const content = [...(result.content ?? [])];
+      const last = content.at(-1);
+      if (last?.type === "text")
+        content[content.length - 1] = { ...last, text: `${last.text}\n${refusalNote}` };
+      else content.push({ type: "text", text: refusalNote });
+      return { ...result, content };
     }
+    const note = `${NOTE}: ${ignored.join(", ")}. Запись идёт без них — проверьте имена по описанию инструмента.`;
     const structuredContent = { ...sc, ignoredArguments: ignored, ignoredArgumentsNote: note };
     const rendered = renderJson(sc);
     let replaced = false;

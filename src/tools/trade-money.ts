@@ -2,7 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
-import { buildQuery, cmp, odataGuid } from "../odata/query.js";
+import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
 import { withoutAccounting } from "../odata/configuration.js";
 import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
@@ -178,7 +178,7 @@ async function settlementObjectRows(
     refuse(
       `Сумма строк settlementLines ${sum} не равна сумме документа ${input.amount}: суммы строк должны давать amount.`,
     );
-  const refs = lines.map((l) => guidOf(l.basisRef!).toLowerCase());
+  const refs = lines.map((l) => refGuid(l.basisRef!).toLowerCase());
   if (new Set(refs).size !== refs.length)
     refuse("В settlementLines документ повторяется: объедините суммы в одну строку.");
   const available = await conn.available();
@@ -231,7 +231,6 @@ const PERSONS = "Catalog_ФизическиеЛица";
 const CF_ITEMS = "Catalog_СтатьиДвиженияДенежныхСредств";
 const DEPARTMENTS = "Catalog_СтруктураПредприятия";
 const ASSETS = "ChartOfCharacteristicTypes_СтатьиАктивовПассивов";
-const guidOf = (s: string) => s.replace(/[{}']/g, "").trim();
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Касса или счёт организации: по Ref_Key, коду или наименованию среди её собственных; одна — сама. */
@@ -261,7 +260,7 @@ async function ownedBy(
   const q = query.trim();
   const hit = rows.filter((r) =>
     GUID.test(q)
-      ? String(r["Ref_Key"]).toLowerCase() === guidOf(q).toLowerCase()
+      ? String(r["Ref_Key"]).toLowerCase() === refGuid(q).toLowerCase()
       : r["Description"] === q || (hasCode && String(r["Code"] ?? "").trim() === q),
   );
   if (hit.length === 1) return String(hit[0]!["Ref_Key"]);
@@ -294,7 +293,7 @@ async function articleOf(conn: Connection, which: "income" | "expense", query: s
 async function nameOf(conn: Connection, set: string, ref: string): Promise<string> {
   try {
     const x = await conn.client.getEntity<ODataEntity>(
-      `${set}(${odataGuid(guidOf(ref))})${buildQuery({ select: ["Description"] })}`,
+      `${set}(${odataGuid(refGuid(ref))})${buildQuery({ select: ["Description"] })}`,
     );
     return String(x["Description"] ?? "");
   } catch (e) {
@@ -396,7 +395,7 @@ export async function createTradeMoney(
   if (needsCp && !input.counterpartyRef)
     refuse(`Операция «${input.operationKind}»: укажите counterpartyRef — контрагента.`);
   if (input.counterpartyRef) {
-    const cp = guidOf(input.counterpartyRef);
+    const cp = refGuid(input.counterpartyRef);
     head["Контрагент_Key"] = cp;
     const partner = await partnerOf(conn, cp);
     if (spec.party) {
@@ -410,7 +409,7 @@ export async function createTradeMoney(
       });
     } else if (partner) head["Партнер_Key"] = partner;
     if (input.contractRef) {
-      head["Договор"] = guidOf(input.contractRef);
+      head["Договор"] = refGuid(input.contractRef);
       head["Договор_Type"] = "StandardODATA.Catalog_ДоговорыКонтрагентов";
     }
     if (!input.partyText && (kind === "cashIn" || kind === "cashOut"))
@@ -576,7 +575,7 @@ export async function verifyMoneyMovements(
 ): Promise<Record<string, unknown> | undefined> {
   const kind = (Object.keys(MONEY_DOCS) as MoneyKind[]).find((k) => MONEY_DOCS[k] === entitySet);
   if (!kind || !(await tradeMoneySet(conn, kind))) return undefined;
-  const guid = guidOf(ref);
+  const guid = refGuid(ref);
   try {
     const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(guid)})?$format=json`);
     const opName = String(doc["ХозяйственнаяОперация"]);
@@ -788,7 +787,7 @@ export async function updateTradeMoney(
   const bad = Object.keys(fields).filter((k) => !MONEY_EDITABLE.has(k));
   if (bad.length) throw new InputError(moneyWhitelistRefusal(bad));
   const doc = await conn.client.getEntity<ODataEntity>(
-    `${entitySet}(${odataGuid(guidOf(ref))})?$format=json`,
+    `${entitySet}(${odataGuid(refGuid(ref))})?$format=json`,
   );
   if (doc["Posted"] === true)
     throw new InputError(
@@ -817,7 +816,7 @@ export async function updateTradeMoney(
   if (!confirm || result.isError || !sc || sc["dryRun"] || !("РасшифровкаПлатежа" in full)) return result;
   // Общая проверка правки табличные части не сверяет: сумму строки расшифровки перечитываем сами.
   const after = await conn.client.getEntity<ODataEntity>(
-    `${entitySet}(${odataGuid(guidOf(ref))})?$format=json`,
+    `${entitySet}(${odataGuid(refGuid(ref))})?$format=json`,
   );
   const want = Number(full["СуммаДокумента"]);
   const rows = (after["РасшифровкаПлатежа"] as ODataEntity[] | undefined) ?? [];
@@ -890,7 +889,7 @@ export async function copyTradeMoney(
   const bad = Object.keys(input.fields ?? {}).filter((k) => !MONEY_EDITABLE.has(k));
   if (bad.length) throw new InputError(moneyWhitelistRefusal(bad));
   const source = await conn.client.getEntity<ODataEntity>(
-    `${entitySet}(${odataGuid(guidOf(ref))})?$format=json`,
+    `${entitySet}(${odataGuid(refGuid(ref))})?$format=json`,
   );
   const srcOp = String(source["ХозяйственнаяОперация"]);
   const spec = Object.hasOwn(MONEY_OPS[kind], srcOp) ? MONEY_OPS[kind][srcOp] : undefined;

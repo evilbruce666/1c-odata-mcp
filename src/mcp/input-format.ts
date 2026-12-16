@@ -2,13 +2,13 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { fail } from "../tools/_shared.js";
 
 /**
- * Формат дат и ссылок во входе инструментов записи. Схемы описывают их как строки, и «16.12.2026» или «Гвозди» в
- * поле Ref_Key проходили до POST: дата склеивалась с «T00:00:00» в мусор, ссылка уходила в 1С как есть (ревью
- * 16.12.2026). Проверка по именам полей — одна на все инструменты записи, отказ до записи с полем и форматом.
+ * Формат дат во входе инструментов записи. Схемы описывают их как строки, и «16.12.2026» проходило до POST: дата
+ * склеивалась с «T00:00:00» в мусор (ревью 16.12.2026). Проверка по именам полей — одна на все инструменты записи:
+ * неверная дата — отказ до записи; дата со временем (так её отдают инструменты чтения) — приводится к дню, как и
+ * раньше делали обработчики УТ.
  *
- * Имена сверены по manifest.json: каждое поле «…Ref» и «ref» у инструментов записи — только Ref_Key (ни одно не
- * принимает название), каждое поле даты из DATE_FIELDS — YYYY-MM-DD (другой формат коннектор и раньше превращал в
- * мусор: docDate дописывает «T00:00:00»).
+ * Ссылки здесь не проверяются: часть полей «…Ref» принимает и название (cashRef в УТ). Ref_Key проверяется там, где
+ * он попадает в запись: refGuid в обработчиках УТ и поля «…_Key» тела POST/PATCH в клиенте (odata/query.ts).
  */
 
 const DATE_FIELDS: ReadonlySet<string> = new Set([
@@ -18,8 +18,8 @@ const DATE_FIELDS: ReadonlySet<string> = new Set([
   "paymentDate",
   "documentDate",
 ]);
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const GUID_RE = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
+/** День и необязательное время, как в ответах 1С: «2026-12-16», «2026-12-16T00:00:00», «2026-12-16T10:30». */
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T\d{2}:\d{2}(?::\d{2})?)?$/;
 
 /** Поддеревья аргументов, где те же имена значат другое: реквизиты платежа в бюджет — «0», «МС.12.2026» по правилам ФНС. */
 const SKIP_SUBTREES: ReadonlySet<string> = new Set(["budget"]);
@@ -28,45 +28,71 @@ const OWN_FORMAT: Readonly<Record<string, ReadonlySet<string>>> = {
   "write.pricing.create_price_setting": new Set(["date"]),
 };
 
-const isRefField = (key: string) => key === "ref" || key.endsWith("Ref");
+/** «2026-12-16» из допустимой записи даты; undefined — формат неверный или такого дня нет. */
+function dayOf(value: string): string | undefined {
+  const m = DATE_RE.exec(value.trim());
+  if (!m) return undefined;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== mo - 1 || probe.getUTCDate() !== d)
+    return undefined;
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}
 
-/** Нарушения формата: «date «16.12.2026» — дата YYYY-MM-DD». Пустые значения и не-строки не проверяются. */
-export function formatProblems(tool: string, args: unknown): string[] {
-  const out: string[] = [];
+/**
+ * Даты аргументов: нарушения («date «16.12.2026» — нужна дата YYYY-MM-DD») и аргументы с датами, приведёнными к дню.
+ * Пустые значения и не-строки не трогаются; объект без изменений возвращается тем же.
+ */
+export function normalizeDates(tool: string, args: unknown): { problems: string[]; args: unknown } {
+  const problems: string[] = [];
   const own = OWN_FORMAT[tool];
-  const visit = (v: unknown, path: string, top: boolean) => {
+  const visit = (v: unknown, path: string, top: boolean): unknown => {
     if (Array.isArray(v)) {
-      v.forEach((x) => visit(x, `${path}[]`, false));
-      return;
+      let changed = false;
+      const out = v.map((x) => {
+        const y = visit(x, `${path}[]`, false);
+        if (y !== x) changed = true;
+        return y;
+      });
+      return changed ? out : v;
     }
-    if (!v || typeof v !== "object") return;
+    if (!v || typeof v !== "object") return v;
+    let copy: Record<string, unknown> | undefined;
     for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
       if (SKIP_SUBTREES.has(k)) continue;
       const at = path ? `${path}.${k}` : k;
-      if (typeof x === "string" && x.trim()) {
-        if (DATE_FIELDS.has(k) && !(top && own?.has(k)) && !DATE_RE.test(x.trim()))
-          out.push(`${at} «${x}» — нужна дата YYYY-MM-DD`);
-        else if (isRefField(k) && !GUID_RE.test(x.trim()))
-          out.push(
-            `${at} «${x}» — нужен Ref_Key (GUID); найдите его инструментом чтения (find_counterparty, list_items…)`,
-          );
-        continue;
+      let y: unknown = x;
+      if (typeof x === "string") {
+        if (x.trim() && DATE_FIELDS.has(k) && !(top && own?.has(k))) {
+          const day = dayOf(x);
+          if (!day) problems.push(`${at} «${x}» — нужна дата YYYY-MM-DD`);
+          else y = day;
+        }
+      } else y = visit(x, at, false);
+      if (y !== x) {
+        copy ??= { ...(v as Record<string, unknown>) };
+        copy[k] = y;
       }
-      visit(x, at, false);
     }
+    return copy ?? v;
   };
-  visit(args, "", true);
-  return [...new Set(out)];
+  const out = visit(args, "", true);
+  return { problems: [...new Set(problems)], args: out };
 }
 
-/** Обёртка обработчика записи: неверный формат — отказ до записи, иначе как раньше. */
+/** Нарушения формата дат (для тестов и описаний). */
+export function formatProblems(tool: string, args: unknown): string[] {
+  return normalizeDates(tool, args).problems;
+}
+
+/** Обёртка обработчика записи: неверная дата — отказ до записи, дата со временем — к дню, иначе как раньше. */
 export function checkInputFormat<A, E>(
   tool: string,
   handler: (args: A, extra: E) => Promise<CallToolResult>,
 ): (args: A, extra: E) => Promise<CallToolResult> {
   return async (args, extra) => {
-    const problems = formatProblems(tool, args);
+    const { problems, args: normalized } = normalizeDates(tool, args);
     if (problems.length) return fail(`Неверный формат: ${problems.join("; ")}. Ничего не записано.`, "input");
-    return handler(args, extra);
+    return handler(normalized as A, extra);
   };
 }

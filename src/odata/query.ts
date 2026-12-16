@@ -1,3 +1,5 @@
+import { InputError } from "../errors.js";
+
 /**
  * Типобезопасный билдер OData-запросов (v3).
  *
@@ -11,13 +13,58 @@ export function odataString(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** GUID-литерал OData v3: guid'xxxxxxxx-...'. Валидирует формат. */
+const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** Тип составного поля, значение которого — Ref_Key объекта (не перечисление и не примитив). */
+const REF_TYPE_RE =
+  /^StandardODATA\.(Catalog|Document|ChartOfAccounts|ChartOfCharacteristicTypes|ChartOfCalculationTypes|ExchangePlan|BusinessProcess|Task)_/;
+const REF_HINT = "нужен Ref_Key (GUID); найдите его инструментом чтения (find_counterparty, list_items…)";
+
+/** GUID-литерал OData v3: guid'xxxxxxxx-...'. Не GUID — InputError: значение пришло от вызывающего. */
 export function odataGuid(value: string): string {
   const v = value.trim().replace(/[{}]/g, "");
-  if (!/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v)) {
-    throw new Error(`Некорректный GUID: ${value}`);
-  }
+  if (!GUID_RE.test(v)) throw new InputError(`Ссылка «${value}» — ${REF_HINT}.`);
   return `guid'${v}'`;
+}
+
+/**
+ * Ref_Key из входа инструмента для записи в 1С: снимает фигурные скобки, кавычки и пробелы. Не GUID — InputError до
+ * записи (ревью 16.12.2026: проверка там, где ссылка попадает в запись, а не по имени поля — часть полей «…Ref»
+ * принимает и название).
+ */
+export function refGuid(value: string): string {
+  const v = value.replace(/[{}']/g, "").trim();
+  if (!GUID_RE.test(v)) throw new InputError(`Ссылка «${value}» — ${REF_HINT}. Ничего не записано.`);
+  return v;
+}
+
+/**
+ * Ссылки тела записи (поля «…_Key» и составные «Поле» + «Поле_Type»), значение которых не GUID: «Договор_Key «Ромашка»». Пустые строки не проверяются. Клиент
+ * отказывает по ним до POST/PATCH: такая ссылка в 1С — мусор, а не объект.
+ */
+export function invalidKeyFields(body: unknown): string[] {
+  const out = new Set<string>();
+  const visit = (v: unknown) => {
+    if (Array.isArray(v)) return v.forEach(visit);
+    if (!v || typeof v !== "object") return;
+    const o = v as Record<string, unknown>;
+    for (const [k, x] of Object.entries(o)) {
+      if (typeof x === "string") {
+        // «…_Key» и составная ссылка «Поле» + «Поле_Type» на объект (Контрагент, ДокументОснование): значение —
+        // Ref_Key. Перечисление в составном поле (субконто «Виды платежей в бюджет»: «Налог») — не ссылка.
+        const isRef = k.endsWith("_Key") || REF_TYPE_RE.test(String(o[`${k}_Type`] ?? ""));
+        if (isRef && x.trim() && !GUID_RE.test(x.trim())) out.add(`${k} «${x}»`);
+      } else visit(x);
+    }
+  };
+  visit(body);
+  return [...out];
+}
+
+/** InputError по полям «…_Key» тела записи, если они не GUID; иначе ничего. */
+export function assertKeyFields(body: unknown): void {
+  const bad = invalidKeyFields(body);
+  if (bad.length)
+    throw new InputError(`Неверная ссылка: ${bad.join("; ")} — ${REF_HINT}. Ничего не записано.`);
 }
 
 /**

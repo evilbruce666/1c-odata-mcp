@@ -13,6 +13,7 @@ import {
 import { loadMetadata } from "./metadata.js";
 import type { MetadataMap } from "../types/odata.js";
 import { uuidV1 } from "./uuid-v1.js";
+import { assertKeyFields } from "./query.js";
 import { RequestLimiter } from "./limiter.js";
 import { callAbortError, callSignal, detachedFromCall, untilCallAborted } from "./call-context.js";
 
@@ -167,6 +168,8 @@ export class ODataClient {
     headers: Record<string, string> = {},
   ): Promise<T> {
     this.assertWritable(method);
+    // Ссылка-мусор в теле записи (название вместо Ref_Key) — отказ до отправки.
+    if (body !== undefined && !READ_METHODS.has(method)) assertKeyFields(body);
     const url = this.url(path);
     // Любая запись, включая bodyless Post/Unpost, отправляется один раз; retry только чтению.
     const maxAttempts = READ_METHODS.has(method) ? this.behavior.retries + 1 : 1;
@@ -300,6 +303,8 @@ export class ODataClient {
     payload: Record<string, unknown>,
     { withRefKey = true }: { withRefKey?: boolean } = {},
   ): Promise<string | undefined> {
+    // Неверная ссылка видна уже в предпросмотре, а не только при подтверждении.
+    assertKeyFields(payload);
     // Предпросмотр при выключенной записи ничего не пишет на диск (READ_ONLY по умолчанию).
     if (this.behavior.readOnly || !this.conn.writable) return undefined;
     const operationId = currentWriteOperationId();

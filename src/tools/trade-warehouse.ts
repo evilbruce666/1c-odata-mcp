@@ -5,7 +5,7 @@ import { ODataError } from "../odata/errors.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
 import { readCatalogBrief, wholeCatalogCheaper } from "../odata/catalog-whole.js";
 import { EMPTY_REF } from "../odata/pricing.js";
-import { buildQuery, cmp, odataGuid, or } from "../odata/query.js";
+import { buildQuery, cmp, odataGuid, or, refGuid } from "../odata/query.js";
 import { InputError } from "../errors.js";
 import { withoutAccounting } from "../odata/configuration.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
@@ -118,7 +118,6 @@ const REF_CHUNK = 20;
 const WHOLE_SET_FROM = 200;
 /** Сколько позиций назвать в заметке о сериях. */
 const NOTE_NAMES = 10;
-const guidOf = (s: string) => s.replace(/[{}']/g, "").trim();
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
@@ -132,7 +131,7 @@ async function seriesNotes(
   /** Что посоветовать: в перемещении — указать серию, в оприходовании и списании — оформить в 1С. */
   advice = "укажите seriesRef в строке, если склад их учитывает.",
 ): Promise<string[]> {
-  const without = [...new Set(lines.filter((l) => !l.seriesRef).map((l) => guidOf(l.nomenclatureRef)))];
+  const without = [...new Set(lines.filter((l) => !l.seriesRef).map((l) => refGuid(l.nomenclatureRef)))];
   const available = await conn.available();
   if (!without.length || !available.has(KINDS)) return [];
   const meta = await conn.getMetadata();
@@ -397,7 +396,7 @@ export async function createTradeSurplus(
     ВидЦены_Key: kind.ref,
     СтатьяДоходов_Key: item.ref,
     Валюта_Key: currency.ref,
-    ...(input.inventoryRef ? { ПересчетТоваров_Key: guidOf(input.inventoryRef) } : {}),
+    ...(input.inventoryRef ? { ПересчетТоваров_Key: refGuid(input.inventoryRef) } : {}),
     ...(input.comment ? { Комментарий: input.comment } : {}),
     ...stockRows("surplus", input.lines),
   };
@@ -455,7 +454,7 @@ export async function createTradeWriteoff(
     // Составное поле: тип рядом со значением, как у документов, созданных в 1С.
     СтатьяРасходов: item.ref,
     СтатьяРасходов_Type: `StandardODATA.${EXPENSE_ITEMS}`,
-    ...(input.inventoryRef ? { ПересчетТоваров_Key: guidOf(input.inventoryRef) } : {}),
+    ...(input.inventoryRef ? { ПересчетТоваров_Key: refGuid(input.inventoryRef) } : {}),
     ...(input.comment ? { Комментарий: input.comment } : {}),
     ...stockRows("writeoff", input.lines),
   };
@@ -673,7 +672,7 @@ export async function verifyStockMovements(
   if (!kind || !(await tradeStockSet(conn, kind))) return undefined;
   if (kind === "inventory")
     return { movementsNote: "Пересчёт товаров не делает движений по складу: проверено состояние документа." };
-  const guid = guidOf(docRef);
+  const guid = refGuid(docRef);
   try {
     const records = await stockRecords(conn, entitySet, guid);
     let expected: StockMove[] | undefined = [];

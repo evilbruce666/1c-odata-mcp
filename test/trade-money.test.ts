@@ -253,6 +253,35 @@ const rowOf = (r: { sc: Record<string, unknown> }) =>
   (payloadOf(r)["РасшифровкаПлатежа"] as Record<string, unknown>[] | undefined)?.[0];
 
 describe("денежные документы УТ: состав по хозяйственной операции", () => {
+  it("ревью 16.12.2026: название в cashRef и cashflowItemRef находится, как до проверки формата", async () => {
+    const s = setup();
+    const { cashflowItem: _cf, ...rest } = base;
+    const r = await s.call(IN, {
+      ...rest,
+      operationKind: "ПоступлениеОплатыОтКлиента",
+      cashRef: "Касса ТЕСТ",
+      cashflowItemRef: "Оплата",
+      counterpartyRef: CP,
+      contractRef: CONTRACT,
+    });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(payloadOf(r)).toMatchObject({ Касса_Key: CASH });
+    expect(rowOf(r)).toMatchObject({ СтатьяДвиженияДенежныхСредств_Key: CF });
+  });
+
+  it("ссылка-мусор в counterpartyRef — отказ уже в предпросмотре, без записи", async () => {
+    const s = setup();
+    const r = await s.call(IN, {
+      ...base,
+      operationKind: "ПоступлениеОплатыОтКлиента",
+      cash: CASH,
+      counterpartyRef: "Ромашка",
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("«Ромашка» — нужен Ref_Key");
+    expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+
   it.each([
     [
       IN,

@@ -1,7 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
-import { odataGuid } from "../odata/query.js";
+import { odataGuid, refGuid } from "../odata/query.js";
 import { fail } from "./_shared.js";
 import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write.js";
 import {
@@ -25,13 +25,12 @@ export async function tradeEditKind(conn: Connection, entitySet: string): Promis
   return kind && (await tradeStockSet(conn, kind)) ? kind : undefined;
 }
 
-const guidOf = (s: string) => s.replace(/[{}']/g, "").trim();
 type Row = Record<string, unknown>;
 const rowsOf = (doc: ODataEntity, section: string) => (doc[section] as Row[] | undefined) ?? [];
 const renumber = (rows: Row[]) => rows.map((r, i) => ({ ...r, LineNumber: i + 1 }));
 
 async function readDoc(conn: Connection, entitySet: string, ref: string): Promise<ODataEntity> {
-  return conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(guidOf(ref))})?$format=json`);
+  return conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(refGuid(ref))})?$format=json`);
 }
 
 const POSTED =
