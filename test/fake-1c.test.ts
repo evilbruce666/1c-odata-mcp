@@ -50,6 +50,27 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
   "write.money.create_payment": { counterpartyRef: id, contractRef: id },
   // Товары (lines) или услуги (services) — одно из двух; услуги проверяет test/purchase-services.test.ts.
   "write.purchase.create_purchase": { lines: [line], services: undefined },
+  // Строки со счётом затрат; разбор аналитики — test/advance-report.test.ts.
+  "write.money.create_advance_report": {
+    expenses: [
+      {
+        content: "Тест",
+        amount: 100,
+        expenseAccount: "26",
+        documentNumber: "1",
+        documentDate: "2026-12-01",
+      },
+    ],
+  },
+  // Аналитику затрат разбирает test/requisition.test.ts; здесь — счёт без субконто подделки.
+  "write.warehouse.create_requisition": { expenseAccount: "26", costItem: undefined, itemGroup: undefined },
+  // Получатель — контрагент; подотчётному лицу (person) — test/accountable.test.ts.
+  "write.money.create_payout_order": {
+    counterpartyRef: id,
+    recipientText: "Тест",
+    person: undefined,
+    personBankAccount: undefined,
+  },
   // groups — вместо group, не вместе с ним: список групп проверяют test/stock.test.ts и test/items.test.ts.
   "read.analytics.get_warehouse_stock": { warehouses: [id], groups: undefined },
   "read.analytics.get_open_supplier_orders": { warehouses: [id], partners: [id] },

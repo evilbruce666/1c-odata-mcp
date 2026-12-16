@@ -30,6 +30,14 @@ const ARGS: Record<string, Record<string, unknown>> = {
     lines: [line],
   },
   "write.purchase.create_supplier_order": { counterpartyRef: id, warehouse: id, lines: [line] },
+  "write.money.create_advance_report": {
+    person: id,
+    expenses: [{ content: "Synthetic", amount: 1, expenseAccount: id }],
+  },
+  "write.warehouse.create_requisition": {
+    expenseAccount: id,
+    lines: [{ nomenclatureRef: id, quantity: 1, materialAccount: id }],
+  },
   "write.money.create_payment_request": {
     operationKind: "ПрочаяВыдачаДенежныхСредств",
     amount: 1,

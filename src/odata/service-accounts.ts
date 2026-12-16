@@ -2,7 +2,7 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { accountingChart } from "../config/accounting.js";
-import { accountsByCode, nomenclatureAccountsMany, resolveDefaultAccounts } from "./accounting.js";
+import { accountsByCode, resolveDefaultAccounts } from "./accounting.js";
 import { buildQuery, odataGuid } from "./query.js";
 
 /**
@@ -119,12 +119,18 @@ export async function serviceRowAccounts(
   lines: readonly ServiceLineAccounts[],
   rowProps: ReadonlySet<string>,
   resolve: CatalogResolver,
+  /**
+   * Способ учёта НДС строки: у поступления услуг 1С ставит «Принимается к вычету», в «Прочем» авансового отчёта —
+   * «Списывается» (рабочие БП 3.0, 16.12.2026: все строки ip и ooo).
+   */
+  vatMethod: "ПринимаетсяКВычету" | "Списывается" = "ПринимаетсяКВычету",
+  /** Счёт НДС строки: у требования-накладной его нет — не читать регистр и счета по умолчанию. */
+  withVatAccount = true,
 ): Promise<Array<Record<string, unknown>>> {
   const accounts = new Map<string, AccountInfo>();
   for (const l of lines) {
     const key = l.expenseAccount.trim();
-    if (!key)
-      throw new InputError("services: у строки не задан expenseAccount (счёт затрат). Ничего не записано.");
+    if (!key) throw new InputError("У строки не задан expenseAccount (счёт затрат). Ничего не записано.");
     if (!accounts.has(key)) accounts.set(key, await readAccount(conn, key));
   }
   const cache = new Map<string, string>();
@@ -136,11 +142,13 @@ export async function serviceRowAccounts(
     cache.set(k, ref);
     return ref;
   };
-  const vatOf = await serviceVatAccounts(
-    conn,
-    orgKey,
-    lines.map((l) => l.nomenclatureRef),
-  );
+  const vatOf = withVatAccount
+    ? await serviceVatAccounts(
+        conn,
+        orgKey,
+        lines.map((l) => l.nomenclatureRef),
+      )
+    : () => undefined;
 
   const out: Array<Record<string, unknown>> = [];
   for (const [n, l] of lines.entries()) {
@@ -152,7 +160,7 @@ export async function serviceRowAccounts(
       const src = KINDS[kind.name];
       if (!src)
         throw new InputError(
-          `Строка услуг ${n + 1}: у счёта ${acc.code} субконто ${i + 1} — «${kind.description}», его коннектор не заполняет. Укажите счёт затрат со статьёй затрат (26, 44, 20, 25) или оформите поступление в 1С. Ничего не записано.`,
+          `Строка ${n + 1}: у счёта ${acc.code} субконто ${i + 1} — «${kind.description}», его коннектор не заполняет. Укажите счёт затрат со статьёй затрат (26, 44, 20, 25) или оформите документ в 1С. Ничего не записано.`,
         );
       const value = l[src.arg]?.trim();
       if (!value) {
@@ -165,12 +173,12 @@ export async function serviceRowAccounts(
     }
     if (missing.length)
       throw new InputError(
-        `Строка услуг ${n + 1}: счёт ${acc.code} требует ${missing.join(", ")}. Ничего не записано.`,
+        `Строка ${n + 1}: счёт ${acc.code} требует ${missing.join(", ")}. Ничего не записано.`,
       );
     for (const src of Object.values(KINDS))
       if (l[src.arg]?.trim() && !used.has(src.arg))
         throw new InputError(
-          `Строка услуг ${n + 1}: у счёта ${acc.code} нет субконто «${src.label}» — ${src.argName} не применится. Уберите его или укажите другой счёт. Ничего не записано.`,
+          `Строка ${n + 1}: у счёта ${acc.code} нет субконто «${src.label}» — ${src.argName} не применится. Уберите его или укажите другой счёт. Ничего не записано.`,
         );
     for (let i = acc.kinds.length + 1; i <= 3; i++) row[`Субконто${i}_Type`] = UNDEFINED_TYPE;
     if (l.department?.trim())
@@ -182,7 +190,7 @@ export async function serviceRowAccounts(
       row[`СубконтоНУ${i}_Type`] = row[`Субконто${i}_Type`];
     }
     row["СчетУчетаНДС_Key"] = vatOf(l.nomenclatureRef);
-    row["СпособУчетаНДС"] = "ПринимаетсяКВычету";
+    row["СпособУчетаНДС"] = vatMethod;
     row["ОтражениеВУСН"] = "Принимаются";
     out.push(Object.fromEntries(Object.entries(row).filter(([f, v]) => v !== undefined && rowProps.has(f))));
   }
@@ -190,19 +198,19 @@ export async function serviceRowAccounts(
 }
 
 /**
- * Счёт НДС строки услуг — один порядок при создании и при правке: регистр «Счета учёта номенклатуры» (НДС по
- * приобретённым ценностям), иначе группа incomingVatServices (19.04). 1С ставит его в каждую строку услуг, и при
- * «Без НДС» тоже (рабочие БП 3.0, 15.12.2026).
+ * Счёт НДС строки услуг и «Прочего» авансового отчёта — один при создании и при правке: группа incomingVatServices
+ * (19.04). Регистр «Счета учёта номенклатуры» здесь не годится: его общая запись — счёт НДС товаров (19.03), а 1С во
+ * всех строках услуг и расходов ставит 19.04, и при «Без НДС» тоже (рабочие БП 3.0, 16.12.2026: 405 строк поступлений
+ * услуг ip и ooo и авансовые отчёты).
  */
 export async function serviceVatAccounts(
   conn: Connection,
-  orgKey: string,
+  _orgKey: string,
   nomRefs: readonly string[],
 ): Promise<(nomRef: string) => string | undefined> {
   if (nomRefs.length === 0) return () => undefined;
-  const reg = await nomenclatureAccountsMany(conn, orgKey, [...nomRefs], {});
-  const fallback = (await resolveDefaultAccounts(conn, ["incomingVatServices"])).get("incomingVatServices");
-  return (nomRef) => reg?.get(nomRef)?.incomingVat ?? fallback;
+  const account = (await resolveDefaultAccounts(conn, ["incomingVatServices"])).get("incomingVatServices");
+  return () => account;
 }
 
 /** Поля строки услуг, которые описывают счёт затрат и аналитику: при правке строки переносятся из прежних строк. */

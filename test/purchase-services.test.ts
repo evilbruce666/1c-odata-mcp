@@ -3,7 +3,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createServer } from "../src/mcp/server.js";
-import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
+import { fake1C, type FakeSchema } from "./helpers/fake-1c.js";
+import {
+  g,
+  A26,
+  A2001,
+  A1904,
+  A1903,
+  COST,
+  COST2,
+  GROUP,
+  DEPT,
+  SVC,
+  CP,
+  DOC,
+  ACCOUNTS,
+  KINDS,
+  CATALOG,
+  byFilter,
+} from "./helpers/bp-analytics.js";
+
+const SET = "Document_ПоступлениеТоваровУслуг";
 
 /**
  * Поступление услуг в Бухгалтерии (create_purchase с services). Так 1С заполняет строку «Услуги» на рабочих БП 3.0
@@ -12,91 +32,6 @@ import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
  * «Принимаются» в УСН; товаров и услуг в одном документе нет. Счёт затрат задаёт пользователь: регистр счетов
  * номенклатуры его для услуг не хранит.
  */
-
-const g = (p: string, n: number) => `${p.repeat(8)}-0000-0000-0000-${String(n).padStart(12, "0")}`;
-const A26 = g("a", 26);
-const A2001 = g("a", 20);
-const A4401 = g("a", 44);
-const A9721 = g("a", 97);
-const A4402 = g("a", 45);
-const A1904 = g("a", 19);
-const A1903 = g("a", 18);
-const A6001 = g("a", 60); // 60.01 — счёт расчётов по умолчанию
-const K_COST = g("b", 1);
-const K_GROUP = g("b", 2);
-const K_RBP = g("b", 3);
-const COST = g("c", 1);
-const COST2 = g("c", 2);
-const GROUP = g("c", 3);
-const DEPT = g("c", 4);
-const SVC = g("d", 1);
-const CP = g("e", 1);
-const DOC = g("f", 1);
-const SET = "Document_ПоступлениеТоваровУслуг";
-
-const kind = (n: number, key: string) => ({ LineNumber: String(n), ExtDimensionType_Key: key });
-const ACCOUNTS = [
-  { Ref_Key: A26, Code: "26", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [kind(1, K_COST)] },
-  {
-    Ref_Key: A2001,
-    Code: "20.01",
-    ЗапретитьИспользоватьВПроводках: false,
-    ExtDimensionTypes: [kind(2, K_COST), kind(1, K_GROUP)],
-  },
-  {
-    Ref_Key: A4401,
-    Code: "44.01",
-    ЗапретитьИспользоватьВПроводках: false,
-    ExtDimensionTypes: [kind(1, K_COST)],
-  },
-  {
-    Ref_Key: A9721,
-    Code: "97.21",
-    ЗапретитьИспользоватьВПроводках: false,
-    ExtDimensionTypes: [kind(1, K_RBP)],
-  },
-  { Ref_Key: A4402, Code: "44.02", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
-  { Ref_Key: g("a", 1), Code: "44", ЗапретитьИспользоватьВПроводках: true, ExtDimensionTypes: [] },
-  { Ref_Key: A1904, Code: "19.04", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
-  { Ref_Key: A1903, Code: "19.03", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
-  { Ref_Key: A6001, Code: "60.01", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
-  // Счёт расчётов из настроек договора подделки (синтетическая ссылка).
-  {
-    Ref_Key: "11111111-1111-4111-8111-111111111111",
-    Code: "60.01",
-    ЗапретитьИспользоватьВПроводках: false,
-    ExtDimensionTypes: [],
-  },
-];
-const KINDS = [
-  { Ref_Key: K_COST, PredefinedDataName: "СтатьиЗатрат", Description: "Статьи затрат" },
-  { Ref_Key: K_GROUP, PredefinedDataName: "НоменклатурныеГруппы", Description: "Номенклатурные группы" },
-  { Ref_Key: K_RBP, PredefinedDataName: "РасходыБудущихПериодов", Description: "Расходы будущих периодов" },
-];
-const CATALOG: Record<string, Array<Record<string, unknown>>> = {
-  Catalog_СтатьиЗатрат: [
-    { Ref_Key: COST, Description: "Аренда", Code: "00001", DeletionMark: false },
-    { Ref_Key: COST2, Description: "Связь", Code: "00002", DeletionMark: false },
-  ],
-  Catalog_НоменклатурныеГруппы: [{ Ref_Key: GROUP, Description: "Основная", Code: "1", DeletionMark: false }],
-  Catalog_ПодразделенияОрганизаций: [{ Ref_Key: DEPT, Description: "Офис", Code: "1", DeletionMark: false }],
-};
-
-/** Отбор справочника, как в 1С: по ссылке, коду или названию. */
-function byFilter(rows: Array<Record<string, unknown>>, q: FakeQuery) {
-  const f = q.params.get("$filter") ?? "";
-  const ref = /Ref_Key eq guid'([^']+)'/.exec(f)?.[1];
-  const code = /Code eq '([^']*)'/.exec(f)?.[1];
-  const name = /Description eq '([^']*)'/.exec(f)?.[1];
-  const part = /substringof\('([^']*)',\s*Description\)/.exec(f)?.[1];
-  return rows.filter(
-    (r) =>
-      (!ref || r["Ref_Key"] === ref) &&
-      (code === undefined || r["Code"] === code) &&
-      (name === undefined || r["Description"] === name) &&
-      (part === undefined || String(r["Description"]).toLowerCase().includes(part.toLowerCase())),
-  );
-}
 
 /** Запись регистра «Счета учёта номенклатуры» на все позиции: НДС по приобретённым ценностям — vat. */
 const nomAccounts = (vat: string) => [
@@ -449,11 +384,11 @@ describe("правка поступления услуг: замкнутый п�
     expect(rows[0]!["СчетУчетаНДС_Key"]).toBe("00000000-0000-0000-0000-000000000000");
   });
 
-  it("счёт НДС из регистра номенклатуры — один и тот же при создании и при добавлении строки", async () => {
+  it("счёт НДС — 19.04 и при создании, и при добавлении строки, даже если в регистре номенклатуры 19.03", async () => {
     const s = setup({ doc: doc([row(1)]), nomVat: A1903 });
     const made = await s.call("write.purchase.create_purchase", { ...base, services: [svc()] });
     expect((payloadOf(made)["Услуги"] as Record<string, unknown>[])[0]).toMatchObject({
-      СчетУчетаНДС_Key: A1903,
+      СчетУчетаНДС_Key: A1904,
     });
     const add = await s.call("write.document.add_document_line", {
       entitySet: SET,
@@ -462,7 +397,7 @@ describe("правка поступления услуг: замкнутый п�
     });
     expect(add.err, add.text).toBe(false);
     const rows = (add.sc["fields"] as Record<string, unknown>)["Услуги"] as Record<string, unknown>[];
-    expect(rows[1]).toMatchObject({ СчетУчетаНДС_Key: A1903 });
+    expect(rows[1]).toMatchObject({ СчетУчетаНДС_Key: A1904 });
   });
 
   it("товары и услуги в одном поступлении — правка строк отказывает; счёт в строке поступления — отказ", async () => {
@@ -516,5 +451,62 @@ describe("правка поступления услуг: замкнутый п�
       Субконто1: COST,
     });
     expect(s.fake.violations).toEqual([]);
+  });
+});
+
+describe("возврат поставщику: счета в строке правки", () => {
+  it("incomeAccount и expenseAccount не применяются — отказ до записи", async () => {
+    const RET = "Document_ВозвратТоваровПоставщику";
+    const fake = fake1C(
+      {
+        READ_ONLY: "false",
+        ODATA_WRITABLE: "true",
+        ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-ret-")),
+      },
+      {
+        data: (q) =>
+          q.base === RET && !q.fn
+            ? [
+                {
+                  Ref_Key: DOC,
+                  Posted: false,
+                  Организация_Key: g("9", 1),
+                  Товары: [
+                    {
+                      Ref_Key: DOC,
+                      LineNumber: "1",
+                      Номенклатура_Key: SVC,
+                      Количество: 1,
+                      Цена: 5,
+                      Сумма: 5,
+                    },
+                  ],
+                },
+              ]
+            : undefined,
+      },
+    );
+    const t = (
+      createServer(fake.ctx) as unknown as {
+        _registeredTools: Record<
+          string,
+          {
+            inputSchema: { parse: (v: unknown) => unknown };
+            handler: (a: unknown, e: unknown) => Promise<{ isError?: boolean; content?: { text: string }[] }>;
+          }
+        >;
+      }
+    )._registeredTools["write.document.update_document_lines"]!;
+    const r = await t.handler(
+      t.inputSchema.parse({
+        entitySet: RET,
+        ref: DOC,
+        lines: [{ nomenclatureRef: SVC, quantity: 1, price: 1, expenseAccount: "90.02.1" }],
+      }),
+      {},
+    );
+    expect(r.isError).toBe(true);
+    expect(r.content?.map((c) => c.text).join("")).toContain("возврата поставщику");
+    expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });

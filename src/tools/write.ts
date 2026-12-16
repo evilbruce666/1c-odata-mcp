@@ -37,7 +37,7 @@ import {
   type ContactKinds,
 } from "../odata/refdata.js";
 import { fetchAll } from "../odata/pagination.js";
-import { and, buildQuery, cmp, contains, odataGuid, odataString } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import {
   createResultSchema,
@@ -116,6 +116,7 @@ import {
   serviceRowAccounts,
   serviceVatAccounts,
 } from "../odata/service-accounts.js";
+import { ACCOUNTABLE_KINDS, accountableFields, personBankAccount } from "../odata/accountable.js";
 
 /** Тип ссылки на номенклатуру в табличной части (полиморфная ссылка 1С). */
 const NOMENCLATURE_TYPE = "StandardODATA.Catalog_Номенклатура";
@@ -1185,6 +1186,11 @@ function purchaseEditRefusal(
   info: { otherCount: number; lines: GoodsLine[]; section: Section },
   userLines: ReadonlyArray<{ incomeAccount?: string | undefined; expenseAccount?: string | undefined }>,
 ): string | undefined {
+  // Возврат поставщику считается как поступление (Дт 60 Кт 41): счета доходов и расходов в его строке тоже не действуют.
+  if ((WRITE_DOCUMENTS.returnToSupplier as readonly string[]).includes(entitySet))
+    return userLines.some((l) => l.incomeAccount?.trim() || l.expenseAccount?.trim())
+      ? "В строке возврата поставщику incomeAccount и expenseAccount не применяются: счета строки берутся из регистра счетов номенклатуры. Уберите их. Ничего не записано."
+      : undefined;
   if (!(WRITE_DOCUMENTS.purchases as readonly string[]).includes(entitySet)) return undefined;
   if (info.otherCount > 0 && info.lines.length > 0)
     return "В поступлении заполнены и «Товары», и «Услуги»: какую табличную часть править, не определить. Измените строки в 1С. Ничего не записано.";
@@ -1504,6 +1510,114 @@ const expenseAccountField = z
     "Счёт расходов (себестоимости) — код как в 1С (напр. «90.02.1» или «90.02.2») либо Ref_Key. " +
       "Без указания берётся из регистра «Счета учёта номенклатуры», иначе 90.02.1.",
   );
+
+const personBankAccountField = z
+  .string()
+  .optional()
+  .describe(
+    "Бухгалтерия, подотчётное лицо: его банковский счёт (карта) — номер, последние цифры или Ref_Key. Без указания — " +
+      "единственный счёт лица в справочнике «Банковские счета»",
+  );
+
+/** ИНН физического лица — для ИННПолучателя платёжки подотчётному лицу; нет поля или пусто — undefined. */
+async function personInnOf(conn: Connection, ref: string): Promise<string | undefined> {
+  const props = new Set(
+    (await conn.getMetadata()).entities.get("Catalog_ФизическиеЛица")?.properties.map((p) => p.name) ?? [],
+  );
+  if (!props.has("ИНН")) return undefined;
+  const p = await conn.client.getEntity<ODataEntity>(
+    `Catalog_ФизическиеЛица(${odataGuid(ref)})?$format=json&$select=ИНН`,
+  );
+  return typeof p["ИНН"] === "string" && p["ИНН"].trim() ? p["ИНН"].trim() : undefined;
+}
+
+/**
+ * Чек авансового отчёта, уже включённый в другой непомеченный отчёт того же лица (тот же номер и дата документа
+ * расхода), — предупреждение: так один расход не возместят дважды. Запись не запрещается: номер чека не уникален.
+ * Строки без номера и даты не проверяются; ошибка проверки — заметка, а не отказ.
+ */
+async function advanceReceiptDuplicates(
+  conn: Connection,
+  set: string,
+  personRef: string,
+  expenses: ReadonlyArray<{ documentNumber?: string | undefined; documentDate?: string | undefined }>,
+): Promise<string[]> {
+  const keyed = expenses.filter((e) => e.documentNumber?.trim() && e.documentDate);
+  if (!keyed.length) return [];
+  try {
+    const { rows } = await fetchAll<ODataEntity>(
+      conn.client,
+      `${set}_Прочее`,
+      {
+        filter: or(
+          ...keyed
+            .slice(0, 20)
+            .map((e) =>
+              and(
+                cmp("НомерВходящегоДокумента", "eq", odataString(e.documentNumber!.trim())),
+                cmp("ДатаВходящегоДокумента", "eq", `datetime'${e.documentDate!.slice(0, 10)}T00:00:00'`),
+              ),
+            ),
+        ),
+        select: ["Ref_Key", "НомерВходящегоДокумента", "ДатаВходящегоДокумента"],
+      },
+      50,
+      50,
+    );
+    const refs = [...new Set(rows.map((r) => String(r["Ref_Key"])))];
+    if (!refs.length) return [];
+    const { rows: heads } = await fetchAll<ODataEntity>(
+      conn.client,
+      set,
+      {
+        filter: and(
+          or(...refs.slice(0, 20).map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
+          cmp("ФизЛицо_Key", "eq", odataGuid(personRef)),
+          cmp("DeletionMark", "eq", "false"),
+        ),
+        select: ["Ref_Key", "Number", "Date"],
+      },
+      20,
+      20,
+    );
+    return heads.map(
+      (h) =>
+        `Чек из этого отчёта уже есть в авансовом отчёте № ${String(h["Number"] ?? "").trim()} от ${String(h["Date"] ?? "").slice(0, 10)} того же лица (ref ${String(h["Ref_Key"])}) — проверьте, не возмещается ли расход дважды.`,
+    );
+  } catch (e) {
+    if (e instanceof ODataError && (e.kind === "cancelled" || e.kind === "deadline")) throw e;
+    return [
+      `Проверить, нет ли этих чеков в других авансовых отчётах, не удалось (${e instanceof Error ? e.message : String(e)}).`,
+    ];
+  }
+}
+
+/** Единица измерения номенклатуры (ЕдиницаИзмерения_Key) по ссылкам, пачками по 20; не прочиталась — без единицы. */
+async function nomenclatureUnits(conn: Connection, refs: readonly string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const set = resolveEntity(CATALOGS.nomenclature, await conn.available());
+  const unique = [...new Set(refs.filter((r) => GUID_RE.test(r)))];
+  if (!set || !unique.length) return out;
+  for (let i = 0; i < unique.length; i += 20) {
+    const { rows } = await fetchAll<ODataEntity>(
+      conn.client,
+      set,
+      {
+        filter: or(
+          ...unique.slice(i, i + 20).map((r) => cmp("Ref_Key", "eq", odataGuid(r.replace(/[{}]/g, "")))),
+        ),
+        select: ["Ref_Key", "ЕдиницаИзмерения_Key"],
+      },
+      20,
+      20,
+    ).catch(() => ({ rows: [] as ODataEntity[] }));
+    for (const r of rows) {
+      const unit = refOrUndefined(r["ЕдиницаИзмерения_Key"]);
+      if (unit) out.set(String(r["Ref_Key"]), unit);
+    }
+  }
+  return out;
+}
 
 const orgBankAccountField = z
   .string()
@@ -3918,6 +4032,275 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   );
 
   server.registerTool(
+    "write.warehouse.create_requisition",
+    {
+      title: "Создать требование-накладную (материалы на затраты)",
+      description:
+        "Бухгалтерия: «Требование-накладная», вид операции «Использование материалов» — списание материалов со склада " +
+        "на затраты. Счёт затрат expenseAccount и статья costItem — на весь документ (в шапке и строках, как заполняет " +
+        "1С); субконто по плану счетов, без обязательной статьи — отказ. Счёт материала строки — из регистра счетов " +
+        "номенклатуры или materialAccount, иначе отказ. Себестоимость 1С считает при проведении: Дт счёт затрат Кт 10. " +
+        "Документ НЕПРОВЕДЁННЫЙ; провести — post_document. Правка строк не поддерживается: ошибочный документ пометьте " +
+        "на удаление и создайте заново. dry-run/confirm.",
+      inputSchema: z.object({
+        database: databaseField,
+        organization: organizationField,
+        warehouse: z
+          .string()
+          .optional()
+          .describe("Склад — название, код или Ref_Key (по умолчанию — склад базы)"),
+        date: z.string().optional().describe("Дата YYYY-MM-DD (по умолчанию — момент предпросмотра)"),
+        expenseAccount: z
+          .string()
+          .min(1)
+          .describe("Счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key"),
+        costItem: z.string().optional().describe("Статья затрат — название, код или Ref_Key"),
+        itemGroup: z.string().optional().describe("Номенклатурная группа — если её требует счёт (20.01)"),
+        department: z.string().optional().describe("Подразделение затрат — название, код или Ref_Key"),
+        comment: z.string().optional().describe("Комментарий"),
+        lines: z
+          .array(
+            z.object({
+              nomenclatureRef: z.string().describe("Ref_Key материала"),
+              quantity: z.number().positive().describe("Количество"),
+              materialAccount: z
+                .string()
+                .optional()
+                .describe(
+                  "Счёт учёта материала (10.01, 10.06…) — если его нет в регистре счетов номенклатуры",
+                ),
+            }),
+          )
+          .min(1)
+          .describe("Материалы"),
+        confirm: confirmField,
+      }),
+      outputSchema: createResultSchema,
+    },
+    (a) =>
+      guard("write.warehouse.create_requisition", async () => {
+        const conn = ctx.db(a.database);
+        const set = await requireEntity(conn, WRITE_DOCUMENTS.requisition, "Документ «Требование-накладная»");
+        const md = await conn.getMetadata();
+        const props = (n: string) => new Set(md.entities.get(n)?.properties.map((x) => x.name) ?? []);
+        const head = props(set);
+        const rowProps = props(`${set}_Материалы`);
+        if (!rowProps.has("Счет_Key"))
+          throw new InputError(
+            "В этой базе у требования-накладной нет таблицы «Материалы»: создать его нельзя. Ничего не записано.",
+          );
+        const org = await resolveOrg(conn, a.organization);
+        const warehouseKey = await resolveWarehouse(conn, a.warehouse);
+        // Аналитика затрат — одна на документ: шапка и строки (СчетаУчетаЗатратВТаблице = false).
+        const [analytics] = await serviceRowAccounts(
+          conn,
+          org.key,
+          [{ ...a, nomenclatureRef: a.lines[0]!.nomenclatureRef, vatRate: "БезНДС" }],
+          new Set([...head, ...rowProps]),
+          (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
+          "ПринимаетсяКВычету",
+          false,
+        );
+        const pick = (fields: ReadonlySet<string>) =>
+          Object.fromEntries(
+            Object.entries(analytics!).filter(([f]) => fields.has(f) && !/НУ|НДС|УСН/.test(f)),
+          );
+        // Счёт материала: явный → регистр счетов номенклатуры (по складу) → отказ: 41.01 по умолчанию здесь неверен.
+        const overrides = await resolveAccountOverrides(
+          conn,
+          a.lines.map((l) => l.materialAccount),
+        );
+        const regs = await nomenclatureAccountsMany(
+          conn,
+          org.key,
+          a.lines.map((l) => l.nomenclatureRef),
+          { warehouseKey },
+        );
+        const units = await nomenclatureUnits(
+          conn,
+          a.lines.map((l) => l.nomenclatureRef),
+        );
+        const rows = a.lines.map((l, i) => {
+          const account =
+            (l.materialAccount ? overrides.get(l.materialAccount.trim()) : undefined) ??
+            regs?.get(l.nomenclatureRef)?.goods;
+          if (!account)
+            throw new InputError(
+              `Строка ${i + 1}: счёт учёта материала не найден в регистре счетов номенклатуры — укажите materialAccount (10.01, 10.06…). Ничего не записано.`,
+            );
+          return clean({
+            LineNumber: i + 1,
+            Номенклатура_Key: l.nomenclatureRef,
+            ЕдиницаИзмерения_Key: units.get(l.nomenclatureRef),
+            Коэффициент: 1,
+            Количество: l.quantity,
+            Счет_Key: account,
+            ...pick(rowProps),
+            ОтражениеВУСН: "Принимаются",
+            СпособУчетаНДС: "ПринимаетсяКВычету",
+          });
+        });
+        const payload = clean({
+          Date: await docDate(conn, a.date),
+          Posted: false,
+          ВидОперации: "ИспользованиеМатериалов",
+          Организация_Key: org.key,
+          Склад_Key: warehouseKey,
+          СчетаУчетаЗатратВТаблице: false,
+          СпособУчетаМатериаловПоСотруднику: head.has("СпособУчетаМатериаловПоСотруднику")
+            ? "Расход"
+            : undefined,
+          ...pick(head),
+          ОтражениеВУСН: "Принимаются",
+          НДСвСтоимостиТоваров: head.has("НДСвСтоимостиТоваров") ? "НеИзменять" : undefined,
+          СпособУчетаНДС: "ПринимаетсяКВычету",
+          Комментарий: a.comment,
+          Материалы: rows,
+        });
+        return createOrPreview(conn, set, payload, a.confirm);
+      }),
+  );
+
+  server.registerTool(
+    "write.money.create_advance_report",
+    {
+      title: "Создать авансовый отчёт",
+      description:
+        "Бухгалтерия: «Авансовый отчёт» подотчётного лица — расходы по чекам и квитанциям (вкладка «Прочее», вид " +
+        "операции «Покупка, оплата, прочее»). Строка — документ расхода (вид, номер, дата), содержание, сумма, счёт " +
+        "затрат expenseAccount и статья costItem (как у поступления услуг: субконто по плану счетов, без обязательной " +
+        "статьи — отказ). При проведении: Дт счёт затрат Кт 71.01 по физическому лицу. Чек с тем же номером и датой уже " +
+        "в другом отчёте этого лица — предупреждение. Документ НЕПРОВЕДЁННЫЙ; провести — post_document. Правка строк " +
+        "не поддерживается: ошибочный отчёт пометьте на удаление и создайте заново. Возместить расходы — " +
+        "create_bank_writeoff, create_payout_order или create_cash_payment с operationKind подотчётного лица. dry-run/confirm.",
+      inputSchema: z.object({
+        database: databaseField,
+        organization: organizationField,
+        person: z
+          .string()
+          .describe("Подотчётное физическое лицо — ФИО или Ref_Key (справочник «Физические лица»)"),
+        date: z.string().optional().describe("Дата отчёта YYYY-MM-DD (по умолчанию — момент предпросмотра)"),
+        purpose: z
+          .string()
+          .optional()
+          .describe("Назначение аванса (НазначениеАванса), напр. «Транспортные расходы»"),
+        department: z
+          .string()
+          .optional()
+          .describe(
+            "Подразделение организации — название, код или Ref_Key (шапка; в строку — department строки)",
+          ),
+        warehouse: z
+          .string()
+          .optional()
+          .describe("Склад — название, код или Ref_Key (по умолчанию — склад базы)"),
+        comment: z.string().optional().describe("Комментарий"),
+        expenses: z
+          .array(
+            z.object({
+              documentKind: z
+                .string()
+                .default("Кассовый чек")
+                .describe("Вид документа расхода, как в 1С: «Кассовый чек», «Квитанция», «Чек»"),
+              documentNumber: z.string().optional().describe("Номер документа расхода (номер чека)"),
+              documentDate: z.string().optional().describe("Дата документа расхода YYYY-MM-DD"),
+              content: z
+                .string()
+                .describe("Содержание: что оплачено, напр. «ООО Деловые Линии, перевозка груза»"),
+              amount: z.number().positive().describe("Сумма"),
+              vatRate: z.enum(VAT_RATES).default("БезНДС").describe("Ставка НДС"),
+              nomenclatureRef: z.string().optional().describe("Ref_Key номенклатуры (необязательно)"),
+              expenseAccount: z
+                .string()
+                .min(1)
+                .describe("Счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key"),
+              costItem: z.string().optional().describe("Статья затрат — название, код или Ref_Key"),
+              itemGroup: z
+                .string()
+                .optional()
+                .describe("Номенклатурная группа — если её требует счёт (20.01)"),
+              department: z.string().optional().describe("Подразделение затрат — название, код или Ref_Key"),
+            }),
+          )
+          .min(1)
+          .describe("Расходы — строки вкладки «Прочее»"),
+        confirm: confirmField,
+      }),
+      outputSchema: createResultSchema,
+    },
+    (a) =>
+      guard("write.money.create_advance_report", async () => {
+        const conn = ctx.db(a.database);
+        if (await tradeMoneySet(conn, "request"))
+          return fail("Авансовый отчёт коннектор создаёт только в Бухгалтерии. Ничего не записано.");
+        const set = await requireEntity(conn, WRITE_DOCUMENTS.advanceReport, "Документ «Авансовый отчёт»");
+        const rowProps = new Set(
+          (await conn.getMetadata()).entities.get(`${set}_Прочее`)?.properties.map((x) => x.name) ?? [],
+        );
+        if (!rowProps.has("СчетЗатрат_Key"))
+          throw new InputError(
+            "В этой базе у авансового отчёта нет вкладки «Прочее» со счётом затрат: создать его нельзя. Ничего не записано.",
+          );
+        const resolver = (sets: readonly string[], label: string, query: string) =>
+          resolveCatalogItem(conn, sets, label, query);
+        const org = await resolveOrg(conn, a.organization);
+        const person = await resolveCatalogItem(
+          conn,
+          ["Catalog_ФизическиеЛица"],
+          "Физическое лицо",
+          a.person,
+        );
+        const warehouseKey = await resolveWarehouse(conn, a.warehouse);
+        const department = a.department?.trim()
+          ? (await resolver(["Catalog_ПодразделенияОрганизаций"], "Подразделение", a.department)).ref
+          : undefined;
+        const analytics = await serviceRowAccounts(
+          conn,
+          org.key,
+          a.expenses.map((e) => ({ ...e, nomenclatureRef: e.nomenclatureRef ?? "" })),
+          rowProps,
+          resolver,
+          "Списывается",
+        );
+        const rows = a.expenses.map((e, i) =>
+          clean({
+            LineNumber: i + 1,
+            ВидДокВходящий: e.documentKind,
+            НомерВходящегоДокумента: e.documentNumber,
+            ДатаВходящегоДокумента: e.documentDate ? `${e.documentDate.slice(0, 10)}T00:00:00` : undefined,
+            Номенклатура_Key: e.nomenclatureRef,
+            Содержание: e.content,
+            Сумма: roundMoney(e.amount),
+            СтавкаНДС: e.vatRate,
+            ...analytics[i],
+          }),
+        );
+        const notes = await advanceReceiptDuplicates(conn, set, person.ref, a.expenses);
+        const payload = clean({
+          Date: await docDate(conn, a.date),
+          Posted: false,
+          ВидОперации: "ПокупкаОплатаПрочее",
+          Организация_Key: org.key,
+          ФизЛицо_Key: person.ref,
+          Склад_Key: warehouseKey,
+          ПодразделениеОрганизации_Key: department,
+          ВалютаДокумента_Key: await resolveDefaultCurrency(conn),
+          КурсДокумента: 1,
+          КратностьДокумента: "1",
+          СуммаВключаетНДС: true,
+          // Как во всех авансовых отчётах рабочих баз.
+          НДСВключенВСтоимость: true,
+          НДСНеВыделять: a.expenses.every((e) => e.vatRate === "БезНДС"),
+          НазначениеАванса: a.purpose,
+          Комментарий: a.comment,
+          СуммаДокумента: rowsTotal(rows),
+          Прочее: rows,
+        });
+        return createOrPreview(conn, set, payload, a.confirm, notes);
+      }),
+  );
+
+  server.registerTool(
     "write.purchase.create_supplier_invoice",
     {
       title: "Зарегистрировать счёт от поставщика",
@@ -4010,11 +4393,24 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "проведение делайте отдельно через post_document, если вообще нужно. Номер (number) — " +
         "задаётся явно вызывающим (обычно чтобы совпасть с номером уже отправленной банковской " +
         "платёжки), не генерируется автоматически. По умолчанию dry-run (confirm=false); создание — " +
-        "при confirm=true. Счёт организации и валюта — резолвятся автоматически, если не заданы.",
+        "при confirm=true. Счёт организации и валюта — резолвятся автоматически, если не заданы. " +
+        "Бухгалтерия, подотчётному лицу на карту: operationKind «ПеречислениеПодотчетномуЛицу» и person вместо " +
+        "counterpartyRef — получатель, его ИНН и счёт (personBankAccount) берутся из «Физических лиц».",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
-        counterpartyRef: z.string().describe("Ref_Key контрагента-получателя (из find_counterparty)"),
+        counterpartyRef: z
+          .string()
+          .optional()
+          .describe("Ref_Key контрагента-получателя (из find_counterparty); подотчётному лицу — person"),
+        person: z
+          .string()
+          .optional()
+          .describe(
+            "Бухгалтерия, operationKind «ПеречислениеПодотчетномуЛицу»: подотчётное физическое лицо — ФИО или Ref_Key " +
+              "(вместо counterpartyRef и contractRef); счёт получателя — personBankAccount",
+          ),
+        personBankAccount: personBankAccountField,
         counterpartyAccountRef: z
           .string()
           .optional()
@@ -4037,7 +4433,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .optional()
           .describe("Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра)"),
         purposeText: z.string().describe("Назначение платежа (НазначениеПлатежа)"),
-        recipientText: z.string().describe("Текст получателя — как печатается в платёжке (ТекстПолучателя)"),
+        recipientText: z
+          .string()
+          .optional()
+          .describe(
+            "Текст получателя — как печатается в платёжке (ТекстПолучателя). Обязателен для контрагента; подотчётному лицу — по умолчанию его ФИО",
+          ),
         recipientInn: z.string().optional().describe("ИНН получателя"),
         recipientKpp: z.string().optional().describe("КПП получателя"),
         payerText: z.string().optional().describe("Текст плательщика (по умолчанию — имя организации)"),
@@ -4069,6 +4470,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       database,
       organization,
       counterpartyRef,
+      person,
+      personBankAccount: personAccount,
       counterpartyAccountRef,
       contractRef,
       amount,
@@ -4094,6 +4497,25 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         if (await tradeMoneySet(conn, "request")) return fail(PAYOUT_ORDER_IN_TRADE);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.paymentOrder, "Документ «Платёжное поручение»");
+        // Подотчётному лицу: получатель — физическое лицо и его счёт (карта), без договора.
+        const acc = await accountableFields(
+          { operationKind, person, counterpartyRef, contractRef },
+          (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
+        );
+        if (!acc && !counterpartyRef)
+          return fail(
+            "Укажите counterpartyRef — получателя (или person для «ПеречислениеПодотчетномуЛицу»). Ничего не записано.",
+          );
+        if (!acc && !recipientText)
+          return fail("Укажите recipientText — текст получателя. Ничего не записано.");
+        const card = acc ? await personBankAccount(conn, acc.personRef, personAccount) : undefined;
+        if (acc && !card?.ref && !counterpartyAccountRef)
+          return fail(
+            `Счёт получателя: ${card?.reason}. Без счёта банк платёж не примет. Ничего не записано.`,
+          );
+        if (!acc && personAccount)
+          return fail("personBankAccount — только вместе с person. Ничего не записано.");
+        const personInn = acc ? await personInnOf(conn, acc.personRef) : undefined;
         const responsible = await checkResponsible(conn, responsibleRef);
         const org = await resolveOrgOrDefault(conn, organization);
         const [resolvedOrgAccount, resolvedCurrency] = await Promise.all([
@@ -4107,17 +4529,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Number: number,
           Организация_Key: org.ref,
           СчетОрганизации_Key: resolvedOrgAccount,
-          Контрагент: counterpartyRef,
-          Контрагент_Type: COUNTERPARTY_TYPE,
-          СчетКонтрагента_Key: counterpartyAccountRef,
+          ...(acc ? acc.fields : { Контрагент: counterpartyRef, Контрагент_Type: COUNTERPARTY_TYPE }),
+          СчетКонтрагента_Key: counterpartyAccountRef ?? card?.ref,
           ДоговорКонтрагента_Key: contractRef,
           СуммаДокумента: amount,
           СтавкаНДС: vatRate,
           ВидОперации: operationKind,
           ОчередностьПлатежа: priority,
           НазначениеПлатежа: purposeText,
-          ТекстПолучателя: recipientText,
-          ИННПолучателя: recipientInn,
+          ТекстПолучателя: recipientText ?? acc?.personName,
+          ИННПолучателя: recipientInn ?? personInn,
           КПППолучателя: recipientKpp,
           ТекстПлательщика: payerText ?? org.name,
           ИННПлательщика: payerInn ?? org.inn,
@@ -5382,7 +5803,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     person: z
       .string()
       .optional()
-      .describe("Управление торговлей, выдача подотчётнику: физическое лицо — название или Ref_Key"),
+      .describe(
+        "Подотчётное физическое лицо — ФИО или Ref_Key (справочник «Физические лица»). Управление торговлей: выдача " +
+          "подотчётнику. Бухгалтерия: ВыдачаПодотчетномуЛицу (РКО), ВозвратОтПодотчетногоЛица (ПКО, поступление на счёт), " +
+          "ПеречислениеПодотчетномуЛицу (списание с расчётного счёта) — вместо counterpartyRef и contractRef",
+      ),
     fromCash: z
       .string()
       .optional()
@@ -5417,8 +5842,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   };
   type TradeMoneyArgs = { [K in keyof typeof tradeMoneyFields]?: unknown };
   const noTradeMoney = (a: TradeMoneyArgs) => {
+    // person в Бухгалтерии — подотчётное лицо (src/odata/accountable.ts), его проверяет accountableFields.
     const used = (Object.keys(tradeMoneyFields) as Array<keyof typeof tradeMoneyFields>).filter(
-      (k) => a[k] !== undefined,
+      (k) => k !== "person" && a[k] !== undefined,
     );
     if (used.length)
       throw new InputError(
@@ -5552,6 +5978,41 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const { organization, amount, orgBankAccount, date, confirm } = a;
         // Вид операции с учётом настройки базы: «ПрочееПоступление» из operationKinds.customerPayment — тот же путь.
         const operationKind = configuredOperationKind(conn.cfg, "customerPayment", a.operationKind);
+        // Возврат подотчётного лица на расчётный счёт: плательщик — физическое лицо, без договора (Дт 51 Кт 71.01).
+        if (ACCOUNTABLE_KINDS.has(operationKind) || a.person) {
+          const acc = await accountableFields({ ...a, operationKind }, (sets, label, query) =>
+            resolveCatalogItem(conn, sets, label, query),
+          );
+          if (acc) {
+            if (a.settlementLines || a.commission !== undefined || a.corrAccount)
+              throw new InputError(
+                `«${operationKind}»: settlementLines, commission и corrAccount не применяются. Ничего не записано.`,
+              );
+            const set = await requireEntity(
+              conn,
+              WRITE_DOCUMENTS.bankIn,
+              "Документ «Поступление на расчётный счёт»",
+            );
+            const org = await resolveOrg(conn, organization);
+            const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
+            return createOrPreview(
+              conn,
+              set,
+              clean({
+                Date: await docDate(conn, date),
+                Posted: false,
+                ВидОперации: operationKind,
+                Организация_Key: org.key,
+                СчетОрганизации_Key: bank,
+                ...acc.fields,
+                СуммаДокумента: amount,
+                СтатьяДвиженияДенежныхСредств_Key: a.cashflowItemRef,
+                Комментарий: a.comment,
+              }),
+              confirm,
+            );
+          }
+        }
         // Прочее поступление (проценты банка, возвраты, прочие доходы): без договора, счёт — corrAccount, строка
         // расшифровки — с суммой документа, как в документах рабочих баз БП 3.0 (Кт 91.01 со статьёй).
         if (operationKind === "ПрочееПоступление") {
@@ -5958,6 +6419,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Бухгалтерия, «ПереводНаДругойСчет» (ОБЯЗАТЕЛЕН): счёт-получатель — банковский счёт той же организации, Ref_Key, номер или часть названия",
           ),
         settlementLines: settlementLinesField,
+        personBankAccount: personBankAccountField,
         ...tradeMoneyFields,
         confirm: confirmField,
       }),
@@ -5994,6 +6456,39 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ? WRITEOFF_REFUSED[operationKind]
           : undefined;
         if (refused) throw new InputError(`${refused} Ничего не записано.`);
+        const acc = await accountableFields(a, (sets, label, query) =>
+          resolveCatalogItem(conn, sets, label, query),
+        );
+        if (acc) {
+          if (a.settlementLines || a.corrAccount || a.targetBankAccount !== undefined)
+            throw new InputError(
+              `«${operationKind}»: settlementLines, corrAccount и targetBankAccount не применяются. Ничего не записано.`,
+            );
+          const org = await resolveOrg(conn, organization);
+          const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
+          const card = await personBankAccount(conn, acc.personRef, a.personBankAccount);
+          if (a.personBankAccount && !card.ref)
+            throw new InputError(`personBankAccount: ${card.reason}. Ничего не записано.`);
+          return createOrPreview(
+            conn,
+            set,
+            clean({
+              Date: await docDate(conn, date),
+              Posted: false,
+              ВидОперации: operationKind,
+              Организация_Key: org.key,
+              СчетОрганизации_Key: bank,
+              ...acc.fields,
+              СчетКонтрагента_Key: card.ref,
+              СуммаДокумента: amount,
+              НазначениеПлатежа: purposeText,
+              СтатьяДвиженияДенежныхСредств_Key: cashflowItemRef,
+              Комментарий: comment,
+            }),
+            confirm,
+            card.ref ? [] : [`Счёт получателя не заполнен: ${card.reason}.`],
+          );
+        }
         // Оплата поставщику или возврат покупателю без договора: расшифровка расчётов не собирается, и 1С такой
         // документ не проводит (нулевая строка расшифровки) — отказ с подсказкой, а не документ-тупик.
         if (a.settlementLines && !/Поставщик|Покупател/i.test(operationKind))
@@ -6109,8 +6604,28 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       comment?: string;
       corrAccount?: string;
       otherItemRef?: string;
+      person?: string;
     },
   ): Promise<{ payload: Record<string, unknown>; other?: { notes: string[] } }> => {
+    // Подотчётное лицо: получатель — физическое лицо, без договора и расшифровки по договору (как в документах 1С).
+    const acc = await accountableFields(a, (sets, label, query) =>
+      resolveCatalogItem(conn, sets, label, query),
+    );
+    if (acc)
+      return {
+        payload: clean({
+          Date: await docDate(conn, a.date),
+          Posted: false,
+          ВидОперации: a.operationKind,
+          Организация_Key: org.key,
+          СчетКасса_Key: a.cashRef,
+          ...acc.fields,
+          СуммаДокумента: a.amount,
+          Основание: a.basis,
+          СтатьяДвиженияДенежныхСредств_Key: a.cashflowItemRef,
+          Комментарий: a.comment,
+        }),
+      };
     // Прочий приход и расход: контрагент и договор — субконто корреспондирующего счёта, в шапке их нет (так
     // заполнены документы рабочих баз БП 3.0).
     const other = await otherOperationFields(conn, a.operationKind, a);

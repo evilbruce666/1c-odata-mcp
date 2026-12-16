@@ -150,14 +150,21 @@ describe("документация совпадает с кодом", () => {
     const recent = changelog.slice(changelog.indexOf("## [Не выпущено]"), changelog.indexOf("\n## [1.0.0]"));
     // Без заголовка «[Не выпущено]» или раздела 1.0.0 срез пуст, и проверять было бы нечего.
     expect(recent.length, "в CHANGELOG нет «## [Не выпущено]» выше «## [1.0.0]»").toBeGreaterThan(0);
+    // С выпуска после 1.4.0 первым идёт новое (решение владельца 16.12.2026: сначала функционал, исправления — кратко
+    // в конце); выпущенные разделы 1.0.0–1.4.0 остаются в прежнем порядке.
     const ORDER = [
-      "Что изменится при обновлении",
       "Добавлено",
+      "Что изменится при обновлении",
       "Исправлено",
       "Удалено",
       "Безопасность",
       "Прочее",
     ];
+    const OLD_ORDER = [
+      "Что изменится при обновлении",
+      ...ORDER.filter((h) => h !== "Что изменится при обновлении"),
+    ];
+    const released = (v: string) => /^1\.[0-4]\.\d+$/.test(v);
     const problems: string[] = [];
     for (const section of recent.split(/\n(?=## \[)/)) {
       const version = /^## \[([^\]]+)\]/.exec(section)?.[1] ?? "?";
@@ -169,8 +176,9 @@ describe("документация совпадает с кодом", () => {
       if (!body.startsWith("**Главное.**")) at("нет абзаца «**Главное.**» в начале раздела");
       const headings = [...section.matchAll(/^### (.+)$/gm)].map((m) => m[1]!.trim());
       for (const h of headings) if (!ORDER.includes(h)) at(`заголовок «${h}» не из списка`);
-      const known = headings.filter((h) => ORDER.includes(h));
-      if (known.join() !== [...known].sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)).join())
+      const order = released(version) ? OLD_ORDER : ORDER;
+      const known = headings.filter((h) => order.includes(h));
+      if (known.join() !== [...known].sort((a, b) => order.indexOf(a) - order.indexOf(b)).join())
         at(`порядок заголовков: ${known.join(" → ")}`);
       for (const part of section.split(/^### /m).slice(1)) {
         const list = part.slice(part.indexOf("\n") + 1).trim();

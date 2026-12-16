@@ -2,7 +2,7 @@
 
 # Инструменты
 
-96 инструментов (48 чтение/аналитика + 48 записей). У всех есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
+98 инструментов (48 чтение/аналитика + 50 записей). У всех есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
 
 **Чтение — в Бухгалтерии и в Управлении торговлей** (документы, справочники, схема; деньги — по счетам в Бухгалтерии и по регистрам денежных средств в УТ; в доработанных конфигурациях — если документы называются как в типовых):
 
@@ -81,6 +81,7 @@
 | `write.warehouse.create_return_from_customer` / `write.warehouse.create_return_to_supplier` | Возврат товаров от покупателя / поставщику |
 | `write.warehouse.create_transfer` | Перемещение товаров между складами |
 | `write.warehouse.create_surplus` / `write.warehouse.create_writeoff` | Оприходование / списание товаров |
+| `write.warehouse.create_requisition` | Бухгалтерия: требование-накладная — материалы со склада на затраты (счёт затрат и статья на документ) |
 | `write.warehouse.create_inventory` | Инвентаризация товаров на складе |
 | `write.sales.create_act` | Реализация услуг (акт) |
 | `write.sales.create_services_act` | Акт об оказании услуг (доходы/расходы по номенклатурной группе) |
@@ -89,7 +90,8 @@
 | `write.money.create_payment_request` | Управление торговлей: заявка на расходование денежных средств — согласование будущей оплаты (поставщику, прочей выдачи, возврата клиенту, в бюджет); по умолчанию «Не согласована» |
 | `write.sales.create_customer_order` | Управление торговлей, КА и ERP: заказ клиента — товары, склад, соглашение; по умолчанию «К обеспечению» |
 | `write.purchase.create_supplier_order` | Управление торговлей: заказ поставщику — товары, склад; по умолчанию «Не согласован»; приём на комиссию — operationKind |
-| `write.money.create_cash_receipt` / `write.money.create_cash_payment` | Приходный / расходный кассовый ордер (ПКО / РКО); прочий приход и расход — с корреспондирующим счётом `corrAccount` и субконто |
+| `write.money.create_cash_receipt` / `write.money.create_cash_payment` | Приходный / расходный кассовый ордер (ПКО / РКО); прочий приход и расход — с корреспондирующим счётом `corrAccount` и субконто; выдача и возврат подотчётного лица — `person` |
+| `write.money.create_advance_report` | Бухгалтерия: авансовый отчёт подотчётного лица — расходы по чекам (вкладка «Прочее») со счётом затрат и статьёй |
 | `write.sales.create_issued_invoice` / `write.purchase.create_received_invoice` | Счёт-фактура выданный / полученный (на основании реализации / поступления) |
 | `write.entity.create_folder` / `write.entity.move_to_folder` | Папка (группа) справочника / перемещение в папку |
 | `write.counterparty.update_counterparty` / `write.catalog.update_nomenclature` / `write.entity.update_entity` | Изменение реквизитов (PATCH) |

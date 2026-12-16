@@ -42,6 +42,9 @@ export const DOCUMENTS = {
   cashIn: ["Document_ПриходныйКассовыйОрдер"],
   cashOut: ["Document_РасходныйКассовыйОрдер"],
   cardPayment: ["Document_ОплатаПлатежнойКартой"],
+  // Подотчёт и материалы на затраты (Бухгалтерия).
+  advanceReport: ["Document_АвансовыйОтчет"],
+  requisition: ["Document_ТребованиеНакладная"],
   // Счета-фактуры (фаза 3) — создаются на основании реализации/поступления.
   issuedInvoice: ["Document_СчетФактураВыданный"],
   commissionReport: ["Document_ОтчетКомитентуОПродажах"],
