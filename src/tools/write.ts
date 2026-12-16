@@ -111,7 +111,11 @@ import {
   verifyStockMovements,
 } from "./trade-warehouse.js";
 import { STOCK_DOCS as STOCK_SET } from "./trade-warehouse.js";
-import { SERVICE_ANALYTIC_FIELDS, serviceRowAccounts } from "../odata/service-accounts.js";
+import {
+  SERVICE_ANALYTIC_FIELDS,
+  serviceRowAccounts,
+  serviceVatAccounts,
+} from "../odata/service-accounts.js";
 
 /** Тип ссылки на номенклатуру в табличной части (полиморфная ссылка 1С). */
 const NOMENCLATURE_TYPE = "StandardODATA.Catalog_Номенклатура";
@@ -1031,6 +1035,8 @@ async function getDocInfo(
   lines: GoodsLine[];
   section: Section;
   otherTotal: number;
+  /** Строк во второй табличной части: у поступления с товарами и услугами сразу правка отказывает. */
+  otherCount: number;
   /** Счёт покупателю в шапке реализации (Бухгалтерия): новые строки получают ту же ссылку. */
   invoiceKey: string | undefined;
 }> {
@@ -1053,6 +1059,7 @@ async function getDocInfo(
     lines: sectionRows(doc, section).map(lineFromRow),
     section,
     otherTotal: rowsSum(sectionRows(doc, otherSection(section))),
+    otherCount: sectionRows(doc, otherSection(section)).length,
     invoiceKey: refOrUndefined(doc["СчетНаОплатуПокупателю_Key"]),
   };
 }
@@ -1168,6 +1175,25 @@ async function invoiceBasis(
  * section — куда пойдут строки: для «Услуг» счёт учёта 41 не ставится (склада нет).
  */
 /**
+ * Отказ правки строк поступления (Бухгалтерия) до записи. Документ с товарами и услугами сразу: какую табличную часть
+ * правят, не определить (на рабочих базах таких нет, 1С так их не оформляет). Счета доходов и расходов в строке
+ * поступления неприменимы, а счёт затрат строки услуг правка не меняет (новая строка берёт его у прежних) — заданный
+ * счёт пропал бы молча. undefined — можно править.
+ */
+function purchaseEditRefusal(
+  entitySet: string,
+  info: { otherCount: number; lines: GoodsLine[] },
+  userLines: ReadonlyArray<{ incomeAccount?: string | undefined; expenseAccount?: string | undefined }>,
+): string | undefined {
+  if (!(WRITE_DOCUMENTS.purchases as readonly string[]).includes(entitySet)) return undefined;
+  if (info.otherCount > 0 && info.lines.length > 0)
+    return "В поступлении заполнены и «Товары», и «Услуги»: какую табличную часть править, не определить. Измените строки в 1С. Ничего не записано.";
+  if (userLines.some((l) => l.incomeAccount?.trim() || l.expenseAccount?.trim()))
+    return "В строке поступления incomeAccount и expenseAccount не применяются: счёт затрат строки услуг правка берёт у прежних строк, другой счёт задайте в 1С или создайте поступление заново через create_purchase с services. Ничего не записано.";
+  return undefined;
+}
+
+/**
  * Строки табличной части при правке документа. У реализации, связанной со счётом покупателю (ссылка в шапке),
  * строка без ссылки получает её — как строки, которые поставила 1С или create_shipment с invoiceRef.
  */
@@ -1180,8 +1206,19 @@ async function buildSectionRows(
   warehouseKey?: string,
   receiverKey?: string,
   invoiceKey?: string,
+  /** Строки документа до правки: у них новая строка услуг берёт счёт затрат и статью. */
+  previous?: GoodsLine[],
 ): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
-  const built = await buildSectionRowsOf(conn, entitySet, orgKey, lines, section, warehouseKey, receiverKey);
+  const built = await buildSectionRowsOf(
+    conn,
+    entitySet,
+    orgKey,
+    lines,
+    section,
+    warehouseKey,
+    receiverKey,
+    previous,
+  );
   if (!built || !invoiceKey) return built;
   return {
     ...built,
@@ -1198,6 +1235,7 @@ async function buildSectionRowsOf(
   warehouseKey?: string,
   /** Склад-получатель перемещения: по нему — НовыйСчетУчета_Key строк. */
   receiverKey?: string,
+  previous?: GoodsLine[],
 ): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
   const inList = (arr: readonly string[]): boolean => arr.includes(entitySet);
   if (inList(WRITE_DOCUMENTS.customerInvoice)) {
@@ -1218,7 +1256,7 @@ async function buildSectionRowsOf(
     inList(WRITE_DOCUMENTS.returnToSupplier)
   ) {
     const sale = inList(WRITE_DOCUMENTS.sales) || inList(WRITE_DOCUMENTS.returnFromCustomer);
-    if (!sale && section === "Услуги") return purchaseServiceRows(conn, lines);
+    if (!sale && section === "Услуги") return purchaseServiceRows(conn, orgKey, lines, previous ?? lines);
     const kind = sale ? (section === "Услуги" ? "service" : "shipment") : "purchase";
     const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, kind, undefined, warehouseKey);
     const rows = buildGoodsRows(lines, lineAccountsFor);
@@ -1251,40 +1289,43 @@ async function buildSectionRowsOf(
 }
 
 /**
- * Строки «Услуги» поступления при правке (добавить, удалить, заменить строки, копия). У прежней строки счёт затрат,
- * субконто, подразделение и признаки НДС и УСН переносятся из неё самой (carriedRowFields). Новая строка берёт их у
- * прежних строк документа, только если у всех прежних они одинаковы: иначе неизвестно, к какой статье её отнести, —
- * отказ. Счёт товаров (СчетУчета_Key) сюда не пишется: в строке услуг его нет. Счёт НДС — 19.04, как при создании.
+ * Строки «Услуги» поступления при правке (добавить, удалить, заменить строки). Строка, перенесённая из документа,
+ * сохраняет свои счета, субконто, подразделение, признаки НДС и УСН (carriedRowFields) — её не трогаем, и счёт НДС
+ * тоже. Новая строка берёт счёт затрат и аналитику у строк документа до правки, только если у всех они одинаковы:
+ * иначе неизвестно, к какой статье её отнести, — отказ. Её счёт НДС — как при создании (serviceVatAccounts). Счёт
+ * товаров (СчетУчета_Key) сюда не пишется: в строке услуг его нет.
  */
 async function purchaseServiceRows(
   conn: Connection,
+  orgKey: string,
   lines: GoodsLine[],
+  previous: GoodsLine[],
 ): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
   refuseBpSeries(lines);
+  const sources = previous.flatMap((l) => (l.source ? [l.source] : []));
   const pick = (r: Record<string, unknown>) =>
     JSON.stringify(SERVICE_ANALYTIC_FIELDS.map((f) => r[f] ?? null));
-  const sources = lines.flatMap((l) => (l.source ? [l.source] : []));
   const variants = new Set(sources.map(pick));
-  const fresh = lines.some((l) => !l.source);
-  if (fresh && variants.size !== 1)
+  const fresh = lines.filter((l) => !l.source);
+  if (fresh.length && variants.size !== 1)
     throw new InputError(
       variants.size === 0
-        ? "Новая строка услуг: счёт затрат и статью взять не у кого — в документе нет прежних строк. Создайте поступление заново через create_purchase с services. Ничего не записано."
-        : "Новая строка услуг: у прежних строк разные счета затрат или статьи, к какой отнести новую — неизвестно. Добавьте её в 1С или создайте отдельное поступление через create_purchase с services. Ничего не записано.",
+        ? "Новая строка услуг: счёт затрат и статью взять не у кого — в документе нет строк услуг. Создайте поступление заново через create_purchase с services. Ничего не записано."
+        : "Новая строка услуг: у строк документа разные счета затрат или статьи, к какой отнести новую — неизвестно. Добавьте её в 1С или создайте отдельное поступление через create_purchase с services. Ничего не записано.",
     );
   const template = sources[0]
     ? Object.fromEntries(
         SERVICE_ANALYTIC_FIELDS.flatMap((f) => (sources[0]![f] === undefined ? [] : [[f, sources[0]![f]]])),
       )
     : {};
-  // Счёт НДС — в каждой строке, и «Без НДС» тоже: так заполняет 1С.
-  const noVatAccount = (l: GoodsLine) => !refOrUndefined(l.source?.["СчетУчетаНДС_Key"]);
-  const vat = lines.some(noVatAccount)
-    ? (await resolveDefaultAccounts(conn, ["incomingVatServices"])).get("incomingVatServices")
-    : undefined;
+  const vatOf = await serviceVatAccounts(
+    conn,
+    orgKey,
+    fresh.map((l) => l.nomenclatureRef),
+  );
   const rows = lines.map((l, i) =>
     clean({
-      ...(l.source ? {} : template),
+      ...(l.source ? {} : { ...template, СчетУчетаНДС_Key: vatOf(l.nomenclatureRef) }),
       ...carriedRowFields(l),
       LineNumber: i + 1,
       Номенклатура_Key: l.nomenclatureRef,
@@ -1293,7 +1334,6 @@ async function purchaseServiceRows(
       Цена: l.price,
       Сумма: lineSum(l),
       СтавкаНДС: l.vatRate,
-      ...(noVatAccount(l) ? { СчетУчетаНДС_Key: vat } : {}),
     }),
   );
   return { rows, total: rowsTotal(rows) };
@@ -4222,6 +4262,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
           );
         }
+        const refusal = purchaseEditRefusal(entitySet, info, lines);
+        if (refusal) return fail(refusal);
         const built = await buildSectionRows(
           conn,
           entitySet,
@@ -4231,6 +4273,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.warehouseKey,
           info.receiverKey,
           info.invoiceKey,
+          info.lines,
         );
         if (!built) {
           return fail(
@@ -4854,6 +4897,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
+        const refusal = purchaseEditRefusal(entitySet, info, [line]);
+        if (refusal) return fail(refusal);
         const built = await buildSectionRows(
           conn,
           entitySet,
@@ -4863,6 +4908,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.warehouseKey,
           info.receiverKey,
           info.invoiceKey,
+          info.lines,
         );
         if (!built)
           return fail(
@@ -5066,6 +5112,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
+        const refusal = purchaseEditRefusal(entitySet, info, []);
+        if (refusal) return fail(refusal);
         if (lineNumber > info.lines.length) return fail(`В документе всего ${info.lines.length} строк(и).`);
         const kept = info.lines.filter((_, i) => i + 1 !== lineNumber);
         if (kept.length === 0)
@@ -5079,6 +5127,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.warehouseKey,
           info.receiverKey,
           info.invoiceKey,
+          info.lines,
         );
         if (!built)
           return fail(

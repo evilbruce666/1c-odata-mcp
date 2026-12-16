@@ -2,6 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { nameSimilarity } from "../odata/publication.js";
 import { renderJson } from "../tools/_shared.js";
+import { logger } from "../logger.js";
 
 /**
  * Нераспознанные аргументы инструментов записи. Схема входа отбрасывает незнакомые ключи молча: модель передала
@@ -23,11 +24,24 @@ export function rawArgumentsOf(args: unknown): Record<string, unknown> | undefin
   return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : undefined;
 }
 
-/** Прикрепляет исходные аргументы к разобранным в каждом вызове инструмента. */
-export function keepRawArguments(server: object): void {
+let warned = false;
+
+/**
+ * Прикрепляет исходные аргументы к разобранным в каждом вызове инструмента. false — в этой версии SDK метода нет
+ * (переименовали): запись работает как раньше, но о лишних ключах не говорит. Тогда — предупреждение в журнал один
+ * раз; тест test/ignored-arguments.test.ts падает на такой версии SDK.
+ */
+export function keepRawArguments(server: object): boolean {
   const target = server as { validateToolInput?: (...a: unknown[]) => Promise<unknown> };
   const validate = target.validateToolInput;
-  if (typeof validate !== "function") return;
+  if (typeof validate !== "function") {
+    if (!warned)
+      logger.warn(
+        "MCP SDK без validateToolInput: инструменты записи не будут называть нераспознанные аргументы (src/mcp/ignored-args.ts).",
+      );
+    warned = true;
+    return false;
+  }
   const bound = validate.bind(server);
   target.validateToolInput = async (tool: unknown, args: unknown, name: unknown) => {
     const parsed = await bound(tool, args, name);
@@ -35,6 +49,7 @@ export function keepRawArguments(server: object): void {
       Object.defineProperty(parsed, RAW, { value: args, enumerable: false });
     return parsed;
   };
+  return true;
 }
 
 type Def = {

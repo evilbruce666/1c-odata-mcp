@@ -191,6 +191,14 @@ describe("list_contracts — Управление торговлей 11", () => 
         ДатаОкончанияДействия: "2027-01-31T00:00:00",
         DeletionMark: false,
       },
+      {
+        Ref_Key: g("c", 3),
+        Description: "Без статуса",
+        Контрагент_Key: CP,
+        ТипДоговора: "СКомитентомНаЗакупку",
+        Статус: "",
+        DeletionMark: false,
+      },
       { Ref_Key: g("c", 2), Description: "Чужой", Контрагент_Key: OTHER, DeletionMark: false },
     ]);
     const r = await s.call({ counterpartyRef: CP });
@@ -212,6 +220,8 @@ describe("list_contracts — Управление торговлей 11", () => 
         status: "Закрыт",
         closed: true,
       },
+      // Пустой статус — без поля status и без признака «закрыт».
+      { ref: g("c", 3), name: "Без статуса", kind: "СКомитентомНаЗакупку", role: "комитент на закупку" },
     ]);
     expect(s.fake.violations).toEqual([]);
     const f = s.queries[0]!.params.get("$filter")!;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { McpServer } from "@modelcontextprotocol/server";
 import { createServer } from "../src/mcp/server.js";
 import { keepRawArguments, reportIgnoredArguments, unknownArguments } from "../src/mcp/ignored-args.js";
 import { fake1C } from "./helpers/fake-1c.js";
@@ -132,5 +133,13 @@ describe("текст ответа, подогнанный под предел", 
       '{"payload":"…обрезано"}',
       expect.stringContaining("Не распознаны и не применены: nmae"),
     ]);
+  });
+});
+
+describe("версия SDK", () => {
+  it("у McpServer есть validateToolInput — иначе предупреждение о лишних ключах тихо пропадёт", () => {
+    const server = new McpServer({ name: "t", version: "1" });
+    expect(keepRawArguments(server)).toBe(true);
+    expect(keepRawArguments({})).toBe(false);
   });
 });

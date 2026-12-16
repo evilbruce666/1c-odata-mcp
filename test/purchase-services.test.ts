@@ -20,6 +20,7 @@ const A4401 = g("a", 44);
 const A9721 = g("a", 97);
 const A4402 = g("a", 45);
 const A1904 = g("a", 19);
+const A1903 = g("a", 18);
 const A6001 = g("a", 60); // 60.01 — счёт расчётов по умолчанию
 const K_COST = g("b", 1);
 const K_GROUP = g("b", 2);
@@ -57,6 +58,7 @@ const ACCOUNTS = [
   { Ref_Key: A4402, Code: "44.02", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
   { Ref_Key: g("a", 1), Code: "44", ЗапретитьИспользоватьВПроводках: true, ExtDimensionTypes: [] },
   { Ref_Key: A1904, Code: "19.04", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
+  { Ref_Key: A1903, Code: "19.03", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
   { Ref_Key: A6001, Code: "60.01", ЗапретитьИспользоватьВПроводках: false, ExtDimensionTypes: [] },
   // Счёт расчётов из настроек договора подделки (синтетическая ссылка).
   {
@@ -96,7 +98,23 @@ function byFilter(rows: Array<Record<string, unknown>>, q: FakeQuery) {
   );
 }
 
-function setup(o: { schema?: FakeSchema; doc?: Record<string, unknown> } = {}) {
+/** Запись регистра «Счета учёта номенклатуры» на все позиции: НДС по приобретённым ценностям — vat. */
+const nomAccounts = (vat: string) => [
+  {
+    Организация_Key: "00000000-0000-0000-0000-000000000000",
+    Номенклатура_Key: "00000000-0000-0000-0000-000000000000",
+    ВидНоменклатуры_Key: "00000000-0000-0000-0000-000000000000",
+    Склад_Key: "00000000-0000-0000-0000-000000000000",
+    ТипСклада: "",
+    СчетУчета_Key: "00000000-0000-0000-0000-000000000000",
+    СчетУчетаНДСПоПриобретеннымЦенностям_Key: vat,
+    СчетУчетаНДСПоРеализации_Key: "00000000-0000-0000-0000-000000000000",
+    СчетДоходовОтРеализации_Key: "00000000-0000-0000-0000-000000000000",
+    СчетРасходовОтРеализации_Key: "00000000-0000-0000-0000-000000000000",
+  },
+];
+
+function setup(o: { schema?: FakeSchema; doc?: Record<string, unknown>; nomVat?: string } = {}) {
   const fake = fake1C(
     {
       READ_ONLY: "false",
@@ -114,6 +132,8 @@ function setup(o: { schema?: FakeSchema; doc?: Record<string, unknown> } = {}) {
         if (q.base === "ChartOfCharacteristicTypes_ВидыСубконтоХозрасчетные") return KINDS;
         if (CATALOG[q.base]) return byFilter(CATALOG[q.base]!, q);
         if (q.base === SET && o.doc) return [o.doc];
+        if (q.base === "InformationRegister_СчетаУчетаНоменклатуры")
+          return o.nomVat ? nomAccounts(o.nomVat) : [];
         return undefined;
       },
     },
@@ -375,6 +395,100 @@ describe("правка поступления услуг: замкнутый п�
       [10, A26, COST, "Новая"],
     ]);
     expect(s.fake.violations).toEqual([]);
+  });
+
+  it("правка цены, когда одна услуга в двух строках: аналитика — у строк документа", async () => {
+    const s = setup({ doc: doc([row(1), row(2)]) });
+    const r = await s.call("write.document.update_document_lines", {
+      entitySet: SET,
+      ref: DOC,
+      lines: [
+        { nomenclatureRef: SVC, quantity: 1, price: 150 },
+        { nomenclatureRef: SVC, quantity: 1, price: 250 },
+      ],
+    });
+    expect(r.err, r.text).toBe(false);
+    const rows = (r.sc["fields"] as Record<string, unknown>)["Услуги"] as Record<string, unknown>[];
+    expect(
+      rows.map((x) => [x["Сумма"], x["СчетЗатрат_Key"], x["Субконто1"], x["ПодразделениеЗатрат_Key"]]),
+    ).toEqual([
+      [150, A26, COST, DEPT],
+      [250, A26, COST, DEPT],
+    ]);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("замена услуги другой номенклатурой: аналитика — у прежней строки", async () => {
+    const s = setup({ doc: doc([row(1)]) });
+    const r = await s.call("write.document.update_document_lines", {
+      entitySet: SET,
+      ref: DOC,
+      lines: [{ nomenclatureRef: g("d", 7), quantity: 1, price: 80, content: "Другая" }],
+    });
+    expect(r.err, r.text).toBe(false);
+    const rows = (r.sc["fields"] as Record<string, unknown>)["Услуги"] as Record<string, unknown>[];
+    expect(rows[0]).toMatchObject({
+      Номенклатура_Key: g("d", 7),
+      СчетЗатрат_Key: A26,
+      Субконто1: COST,
+      СчетУчетаНДС_Key: A1904,
+    });
+  });
+
+  it("удаление строки не трогает счёт НДС соседней", async () => {
+    const s = setup({ doc: doc([row(1), row(2)]) });
+    const r = await s.call("write.document.remove_document_line", {
+      entitySet: SET,
+      ref: DOC,
+      lineNumber: 1,
+    });
+    expect(r.err, r.text).toBe(false);
+    const rows = (r.sc["fields"] as Record<string, unknown>)["Услуги"] as Record<string, unknown>[];
+    expect(rows).toHaveLength(1);
+    // Как было в документе (пусто), а не 19.04.
+    expect(rows[0]!["СчетУчетаНДС_Key"]).toBe("00000000-0000-0000-0000-000000000000");
+  });
+
+  it("счёт НДС из регистра номенклатуры — один и тот же при создании и при добавлении строки", async () => {
+    const s = setup({ doc: doc([row(1)]), nomVat: A1903 });
+    const made = await s.call("write.purchase.create_purchase", { ...base, services: [svc()] });
+    expect((payloadOf(made)["Услуги"] as Record<string, unknown>[])[0]).toMatchObject({
+      СчетУчетаНДС_Key: A1903,
+    });
+    const add = await s.call("write.document.add_document_line", {
+      entitySet: SET,
+      ref: DOC,
+      line: { nomenclatureRef: SVC, quantity: 1, price: 1 },
+    });
+    expect(add.err, add.text).toBe(false);
+    const rows = (add.sc["fields"] as Record<string, unknown>)["Услуги"] as Record<string, unknown>[];
+    expect(rows[1]).toMatchObject({ СчетУчетаНДС_Key: A1903 });
+  });
+
+  it("товары и услуги в одном поступлении — правка строк отказывает; счёт в строке поступления — отказ", async () => {
+    const mixed = {
+      ...doc([row(1)]),
+      Товары: [{ Ref_Key: DOC, LineNumber: "1", Номенклатура_Key: SVC, Количество: 1, Цена: 5, Сумма: 5 }],
+    };
+    const s = setup({ doc: mixed });
+    for (const [name, args] of [
+      ["write.document.update_document_lines", { lines: [{ nomenclatureRef: SVC, quantity: 1, price: 1 }] }],
+      ["write.document.add_document_line", { line: { nomenclatureRef: SVC, quantity: 1, price: 1 } }],
+      ["write.document.remove_document_line", { lineNumber: 1 }],
+    ] as const) {
+      const r = await s.call(name, { entitySet: SET, ref: DOC, ...args });
+      expect(r.err, name).toBe(true);
+      expect(r.text).toContain("и «Товары», и «Услуги»");
+    }
+    const one = setup({ doc: doc([row(1)]) });
+    const acc = await one.call("write.document.update_document_lines", {
+      entitySet: SET,
+      ref: DOC,
+      lines: [{ nomenclatureRef: SVC, quantity: 1, price: 1, expenseAccount: "44.01" }],
+    });
+    expect(acc.err).toBe(true);
+    expect(acc.text).toContain("incomeAccount и expenseAccount не применяются");
+    expect([...s.fake.requests, ...one.fake.requests].filter((q) => q.method !== "GET")).toEqual([]);
   });
 
   it("копия поступления услуг — строки со счетами и статьёй, без лишних полей", async () => {

@@ -136,14 +136,11 @@ export async function serviceRowAccounts(
     cache.set(k, ref);
     return ref;
   };
-  // Счёт НДС 1С ставит в каждую строку услуг, и «Без НДС» тоже (рабочие БП 3.0, 15.12.2026).
-  const nomVat = await nomenclatureAccountsMany(
+  const vatOf = await serviceVatAccounts(
     conn,
     orgKey,
     lines.map((l) => l.nomenclatureRef),
-    {},
   );
-  const vatDefault = (await resolveDefaultAccounts(conn, ["incomingVatServices"])).get("incomingVatServices");
 
   const out: Array<Record<string, unknown>> = [];
   for (const [n, l] of lines.entries()) {
@@ -184,12 +181,28 @@ export async function serviceRowAccounts(
       if (row[`Субконто${i}`] !== undefined) row[`СубконтоНУ${i}`] = row[`Субконто${i}`];
       row[`СубконтоНУ${i}_Type`] = row[`Субконто${i}_Type`];
     }
-    row["СчетУчетаНДС_Key"] = nomVat?.get(l.nomenclatureRef)?.incomingVat ?? vatDefault;
+    row["СчетУчетаНДС_Key"] = vatOf(l.nomenclatureRef);
     row["СпособУчетаНДС"] = "ПринимаетсяКВычету";
     row["ОтражениеВУСН"] = "Принимаются";
     out.push(Object.fromEntries(Object.entries(row).filter(([f, v]) => v !== undefined && rowProps.has(f))));
   }
   return out;
+}
+
+/**
+ * Счёт НДС строки услуг — один порядок при создании и при правке: регистр «Счета учёта номенклатуры» (НДС по
+ * приобретённым ценностям), иначе группа incomingVatServices (19.04). 1С ставит его в каждую строку услуг, и при
+ * «Без НДС» тоже (рабочие БП 3.0, 15.12.2026).
+ */
+export async function serviceVatAccounts(
+  conn: Connection,
+  orgKey: string,
+  nomRefs: readonly string[],
+): Promise<(nomRef: string) => string | undefined> {
+  if (nomRefs.length === 0) return () => undefined;
+  const reg = await nomenclatureAccountsMany(conn, orgKey, [...nomRefs], {});
+  const fallback = (await resolveDefaultAccounts(conn, ["incomingVatServices"])).get("incomingVatServices");
+  return (nomRef) => reg?.get(nomRef)?.incomingVat ?? fallback;
 }
 
 /** Поля строки услуг, которые описывают счёт затрат и аналитику: при правке строки переносятся из прежних строк. */

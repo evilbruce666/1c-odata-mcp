@@ -40,7 +40,10 @@ function toCounterparty(r: ODataEntity): Counterparty {
   };
 }
 
-/** Вид договора БП → роль контрагента. Неизвестный вид — как есть (не угадываем). */
+/**
+ * Вид договора БП (ВидДоговора) и УТ (ТипДоговора, те же значения — сверено на копии УТ 11.5 15.12.2026) → роль
+ * контрагента. Неизвестный вид — как есть (не угадываем).
+ */
 const CONTRACT_ROLES: Record<string, string> = {
   СПокупателем: "покупатель",
   СПоставщиком: "поставщик",
@@ -50,6 +53,8 @@ const CONTRACT_ROLES: Record<string, string> = {
   СКомиссионеромНаЗакупку: "комиссионер на закупку",
   СФакторинговойКомпанией: "факторинговая компания",
   СЛизингодателем: "лизингодатель",
+  СТранспортнойКомпанией: "транспортная компания",
+  ЗаемПолученный: "займодавец",
   Прочее: "прочее",
 };
 
@@ -283,7 +288,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         };
         const items = rows.map((r) => {
           const kind = kindField ? String(r[kindField] ?? "") : "";
-          const status = typeof r["Статус"] === "string" ? r["Статус"] : undefined;
+          const status = typeof r["Статус"] === "string" && r["Статус"] ? r["Статус"] : undefined;
           const closed =
             typeof r["ДоговорЗакрыт"] === "boolean"
               ? r["ДоговорЗакрыт"]
