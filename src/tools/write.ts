@@ -1182,14 +1182,16 @@ async function invoiceBasis(
  */
 function purchaseEditRefusal(
   entitySet: string,
-  info: { otherCount: number; lines: GoodsLine[] },
+  info: { otherCount: number; lines: GoodsLine[]; section: Section },
   userLines: ReadonlyArray<{ incomeAccount?: string | undefined; expenseAccount?: string | undefined }>,
 ): string | undefined {
   if (!(WRITE_DOCUMENTS.purchases as readonly string[]).includes(entitySet)) return undefined;
   if (info.otherCount > 0 && info.lines.length > 0)
     return "В поступлении заполнены и «Товары», и «Услуги»: какую табличную часть править, не определить. Измените строки в 1С. Ничего не записано.";
   if (userLines.some((l) => l.incomeAccount?.trim() || l.expenseAccount?.trim()))
-    return "В строке поступления incomeAccount и expenseAccount не применяются: счёт затрат строки услуг правка берёт у прежних строк, другой счёт задайте в 1С или создайте поступление заново через create_purchase с services. Ничего не записано.";
+    return info.section === "Услуги"
+      ? "В строке поступления incomeAccount и expenseAccount не применяются: счёт затрат строки услуг правка берёт у строк документа, другой счёт задайте в 1С или создайте поступление заново через create_purchase с services. Ничего не записано."
+      : "В строке поступления товаров incomeAccount и expenseAccount не применяются: счёт учёта товаров берётся из регистра счетов номенклатуры. Уберите их. Ничего не записано.";
   return undefined;
 }
 

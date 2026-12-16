@@ -488,6 +488,22 @@ describe("правка поступления услуг: замкнутый п�
     });
     expect(acc.err).toBe(true);
     expect(acc.text).toContain("incomeAccount и expenseAccount не применяются");
+    // Товарное поступление: отказ с текстом про товары, а не про услуги.
+    const goods = setup({
+      doc: {
+        ...doc([]),
+        ВидОперации: "Товары",
+        Товары: [{ Ref_Key: DOC, LineNumber: "1", Номенклатура_Key: SVC, Количество: 1, Цена: 5, Сумма: 5 }],
+      },
+    });
+    const g2 = await goods.call("write.document.add_document_line", {
+      entitySet: SET,
+      ref: DOC,
+      line: { nomenclatureRef: SVC, quantity: 1, price: 1, expenseAccount: "90.02.1" },
+    });
+    expect(g2.err).toBe(true);
+    expect(g2.text).toContain("поступления товаров");
+    expect(g2.text).not.toContain("services");
     expect([...s.fake.requests, ...one.fake.requests].filter((q) => q.method !== "GET")).toEqual([]);
   });
 
