@@ -147,6 +147,13 @@ describe("create_requisition — Бухгалтерия", () => {
       ПодразделениеЗатрат_Key: DEPT,
     });
     expect(rows[1]).toMatchObject({ Счет_Key: A1006 });
+    // Ссылка в фигурных скобках — без скобок в документе, единица и счёт находятся.
+    const braced = await s.call({ ...base, lines: [{ nomenclatureRef: `{${MAT}}`, quantity: 1 }] });
+    expect((payloadOf(braced)["Материалы"] as Record<string, unknown>[])[0]).toMatchObject({
+      Номенклатура_Key: MAT,
+      ЕдиницаИзмерения_Key: UNIT,
+      Счет_Key: A1001,
+    });
     for (const row of [p, ...rows])
       expect(Object.keys(row).filter((k) => /НУ\d?_|НУ_Key/.test(k))).toEqual([]);
     expect(s.fake.violations).toEqual([]);

@@ -4100,6 +4100,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.warehouse.create_requisition", async () => {
         const conn = ctx.db(a.database);
+        // Ссылки 1С — без фигурных скобок: иначе не найдутся единица и счёт материала.
+        a = {
+          ...a,
+          lines: a.lines.map((l) => ({ ...l, nomenclatureRef: l.nomenclatureRef.replace(/[{}]/g, "") })),
+        };
         const set = await requireEntity(conn, WRITE_DOCUMENTS.requisition, "Документ «Требование-накладная»");
         const md = await conn.getMetadata();
         const props = (n: string) => new Set(md.entities.get(n)?.properties.map((x) => x.name) ?? []);

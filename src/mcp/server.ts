@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { keepRawArguments, reportIgnoredArguments } from "./ignored-args.js";
+import { checkInputFormat } from "./input-format.js";
 import type { Connection, ServerContext } from "../context.js";
 import { createResultSchema } from "../schemas/output.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
@@ -766,7 +767,12 @@ export function createServer(ctx: ServerContext): McpServer {
     config: Record<string, unknown>,
     cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) =>
-    register(name, config, name.startsWith("write.") ? reportIgnoredArguments(config.inputSchema, cb) : cb);
+    register(
+      name,
+      config,
+      // Формат дат и ссылок — до обработчика (src/mcp/input-format.ts); нераспознанные ключи — поверх ответа.
+      name.startsWith("write.") ? reportIgnoredArguments(config.inputSchema, checkInputFormat(name, cb)) : cb,
+    );
   const registerTool = (
     name: string,
     config: Record<string, unknown>,
