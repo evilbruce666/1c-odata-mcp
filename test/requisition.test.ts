@@ -29,7 +29,7 @@ const MAT2 = g("7", 2);
 const UNIT = g("6", 1);
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 
-function setup(o: { register?: boolean } = {}) {
+function setup(o: { register?: boolean; posted?: boolean } = {}) {
   const fake = fake1C(
     {
       READ_ONLY: "false",
@@ -49,7 +49,7 @@ function setup(o: { register?: boolean } = {}) {
           return [
             {
               Ref_Key: g("5", 1),
-              Posted: false,
+              Posted: o.posted === true,
               Организация_Key: g("9", 1),
               Материалы: [{ LineNumber: "1", Номенклатура_Key: MAT, Количество: 1 }],
             },
@@ -174,34 +174,40 @@ describe("create_requisition — Бухгалтерия", () => {
     expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 
-  it("правка строк требования — понятный отказ без записи; материал не ссылкой — отказ схемы", async () => {
-    const s = setup();
-    const tools = (
-      createServer(s.fake.ctx) as unknown as {
-        _registeredTools: Record<
-          string,
-          {
-            inputSchema: { parse: (v: unknown) => unknown };
-            handler: (a: unknown, e: unknown) => Promise<{ isError?: boolean; content?: { text: string }[] }>;
-          }
-        >;
+  it.each([false, true])(
+    "правка строк требования (проведён: %s) — сразу «не поддерживается», без записи",
+    async (posted) => {
+      const s = setup({ posted });
+      const tools = (
+        createServer(s.fake.ctx) as unknown as {
+          _registeredTools: Record<
+            string,
+            {
+              inputSchema: { parse: (v: unknown) => unknown };
+              handler: (
+                a: unknown,
+                e: unknown,
+              ) => Promise<{ isError?: boolean; content?: { text: string }[] }>;
+            }
+          >;
+        }
+      )._registeredTools;
+      for (const [name, args] of [
+        ["write.document.remove_document_line", { lineNumber: 1 }],
+        ["write.document.add_document_line", { line: { nomenclatureRef: MAT, quantity: 1, price: 0 } }],
+      ] as const) {
+        const t = tools[name]!;
+        const r = await t.handler(
+          t.inputSchema.parse({ entitySet: "Document_ТребованиеНакладная", ref: g("5", 1), ...args }),
+          {},
+        );
+        expect(r.isError, name).toBe(true);
+        expect(r.content?.map((c) => c.text).join("")).toContain("не поддерживается");
       }
-    )._registeredTools;
-    for (const [name, args] of [
-      ["write.document.remove_document_line", { lineNumber: 1 }],
-      ["write.document.add_document_line", { line: { nomenclatureRef: MAT, quantity: 1, price: 0 } }],
-    ] as const) {
-      const t = tools[name]!;
-      const r = await t.handler(
-        t.inputSchema.parse({ entitySet: "Document_ТребованиеНакладная", ref: g("5", 1), ...args }),
-        {},
+      await expect(s.call({ ...base, lines: [{ nomenclatureRef: "Гвозди", quantity: 1 }] })).rejects.toThrow(
+        "GUID",
       );
-      expect(r.isError, name).toBe(true);
-      expect(r.content?.map((c) => c.text).join("")).toContain("не поддерживается");
-    }
-    await expect(s.call({ ...base, lines: [{ nomenclatureRef: "Гвозди", quantity: 1 }] })).rejects.toThrow(
-      "GUID",
-    );
-    expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
-  });
+      expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+    },
+  );
 });

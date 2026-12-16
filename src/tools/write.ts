@@ -4716,13 +4716,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             ),
           );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
+        // Отказ по виду документа — раньше совета отменить проведение: иначе пользователь распровёл бы документ впустую.
+        const refusal = purchaseEditRefusal(entitySet, info, lines);
+        if (refusal) return fail(refusal);
         if (info.posted) {
           return fail(
             "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
           );
         }
-        const refusal = purchaseEditRefusal(entitySet, info, lines);
-        if (refusal) return fail(refusal);
         const built = await buildSectionRows(
           conn,
           entitySet,
@@ -5355,9 +5356,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             ),
           );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
-        if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
         const refusal = purchaseEditRefusal(entitySet, info, [line]);
         if (refusal) return fail(refusal);
+        if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
         const built = await buildSectionRows(
           conn,
           entitySet,
@@ -5570,9 +5571,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               ),
           );
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
-        if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
         const refusal = purchaseEditRefusal(entitySet, info, []);
         if (refusal) return fail(refusal);
+        if (info.posted) return fail("Документ проведён. Сначала отмените проведение, затем меняйте строки.");
         if (lineNumber > info.lines.length) return fail(`В документе всего ${info.lines.length} строк(и).`);
         const kept = info.lines.filter((_, i) => i + 1 !== lineNumber);
         if (kept.length === 0)
