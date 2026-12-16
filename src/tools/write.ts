@@ -116,7 +116,12 @@ import {
   serviceRowAccounts,
   serviceVatAccounts,
 } from "../odata/service-accounts.js";
-import { ACCOUNTABLE_KINDS, accountableFields, personBankAccount } from "../odata/accountable.js";
+import {
+  ACCOUNTABLE_BY_DOC,
+  ACCOUNTABLE_KINDS,
+  accountableFields,
+  personBankAccount,
+} from "../odata/accountable.js";
 
 /** Тип ссылки на номенклатуру в табличной части (полиморфная ссылка 1С). */
 const NOMENCLATURE_TYPE = "StandardODATA.Catalog_Номенклатура";
@@ -459,6 +464,12 @@ type LineAccountsFor = (line: GoodsLine) => Record<string, string>;
 
 /** Счета в строке не заполняются (счёт поставщика, счёт покупателю — проводок нет). */
 const noAccounts: LineAccountsFor = () => ({});
+
+/** НДС, входящий в сумму, по ставке «НДС20» и т. п.; «БезНДС» и «НДС0» — 0. */
+const includedVat = (amount: number, rate: string): number => {
+  const pct = Number(/^НДС(\d+)$/.exec(rate)?.[1] ?? 0);
+  return pct ? Math.round(((amount * pct) / (100 + pct)) * 100) / 100 : 0;
+};
 
 /** Округление денег до копеек — суммы складываем только через него. */
 const roundMoney = (n: number): number => Math.round(n * 100) / 100;
@@ -1186,6 +1197,12 @@ function purchaseEditRefusal(
   info: { otherCount: number; lines: GoodsLine[]; section: Section },
   userLines: ReadonlyArray<{ incomeAccount?: string | undefined; expenseAccount?: string | undefined }>,
 ): string | undefined {
+  // Авансовый отчёт и требование-накладная: правку строк коннектор не ведёт (их таблицы — «Прочее», «Материалы»).
+  if (
+    (WRITE_DOCUMENTS.advanceReport as readonly string[]).includes(entitySet) ||
+    (WRITE_DOCUMENTS.requisition as readonly string[]).includes(entitySet)
+  )
+    return "Правка строк авансового отчёта и требования-накладной не поддерживается: пометьте документ на удаление (write.entity.mark_for_deletion) и создайте заново. Ничего не записано.";
   // Возврат поставщику считается как поступление (Дт 60 Кт 41): счета доходов и расходов в его строке тоже не действуют.
   if ((WRITE_DOCUMENTS.returnToSupplier as readonly string[]).includes(entitySet))
     return userLines.some((l) => l.incomeAccount?.trim() || l.expenseAccount?.trim())
@@ -4061,7 +4078,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         lines: z
           .array(
             z.object({
-              nomenclatureRef: z.string().describe("Ref_Key материала"),
+              nomenclatureRef: z
+                .string()
+                .regex(GUID_RE, "Ref_Key материала (GUID)")
+                .describe("Ref_Key материала"),
               quantity: z.number().positive().describe("Количество"),
               materialAccount: z
                 .string()
@@ -4203,13 +4223,21 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 .default("Кассовый чек")
                 .describe("Вид документа расхода, как в 1С: «Кассовый чек», «Квитанция», «Чек»"),
               documentNumber: z.string().optional().describe("Номер документа расхода (номер чека)"),
-              documentDate: z.string().optional().describe("Дата документа расхода YYYY-MM-DD"),
+              documentDate: z
+                .string()
+                .regex(/^\d{4}-\d{2}-\d{2}$/, "дата документа расхода — YYYY-MM-DD")
+                .optional()
+                .describe("Дата документа расхода YYYY-MM-DD"),
               content: z
                 .string()
                 .describe("Содержание: что оплачено, напр. «ООО Деловые Линии, перевозка груза»"),
               amount: z.number().positive().describe("Сумма"),
               vatRate: z.enum(VAT_RATES).default("БезНДС").describe("Ставка НДС"),
-              nomenclatureRef: z.string().optional().describe("Ref_Key номенклатуры (необязательно)"),
+              nomenclatureRef: z
+                .string()
+                .regex(GUID_RE, "Ref_Key номенклатуры (GUID)")
+                .optional()
+                .describe("Ref_Key номенклатуры (необязательно)"),
               expenseAccount: z
                 .string()
                 .min(1)
@@ -4272,6 +4300,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             Содержание: e.content,
             Сумма: roundMoney(e.amount),
             СтавкаНДС: e.vatRate,
+            // Сумма включает НДС (шапка): налог — выделенная часть суммы по ставке.
+            СуммаНДС: includedVat(e.amount, e.vatRate),
             ...analytics[i],
           }),
         );
@@ -4501,6 +4531,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const acc = await accountableFields(
           { operationKind, person, counterpartyRef, contractRef },
           (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
+          "paymentOrder",
         );
         if (!acc && !counterpartyRef)
           return fail(
@@ -5980,8 +6011,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const operationKind = configuredOperationKind(conn.cfg, "customerPayment", a.operationKind);
         // Возврат подотчётного лица на расчётный счёт: плательщик — физическое лицо, без договора (Дт 51 Кт 71.01).
         if (ACCOUNTABLE_KINDS.has(operationKind) || a.person) {
-          const acc = await accountableFields({ ...a, operationKind }, (sets, label, query) =>
-            resolveCatalogItem(conn, sets, label, query),
+          const acc = await accountableFields(
+            { ...a, operationKind },
+            (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
+            "bankIn",
           );
           if (acc) {
             if (a.settlementLines || a.commission !== undefined || a.corrAccount)
@@ -6430,6 +6463,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.money.create_bank_writeoff", async () => {
         const conn = ctx.db(a.database);
+        // Счёт карты — только у перечисления подотчётному лицу в Бухгалтерии; иначе он пропал бы молча.
+        if (a.personBankAccount && !ACCOUNTABLE_BY_DOC.bankOut.some((k) => k === a.operationKind))
+          return fail(
+            "personBankAccount — только для «ПеречислениеПодотчетномуЛицу» в Бухгалтерии (вместе с person). Ничего не записано.",
+          );
         const trade = await tradeMoney(conn, "bankOut", a);
         if (trade) return trade;
         noTradeMoney(a);
@@ -6458,8 +6496,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ? WRITEOFF_REFUSED[operationKind]
           : undefined;
         if (refused) throw new InputError(`${refused} Ничего не записано.`);
-        const acc = await accountableFields(a, (sets, label, query) =>
-          resolveCatalogItem(conn, sets, label, query),
+        const acc = await accountableFields(
+          a,
+          (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
+          "bankOut",
         );
         if (acc) {
           if (a.settlementLines || a.corrAccount || a.targetBankAccount !== undefined)
@@ -6597,6 +6637,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   const buildCashPayload = async (
     conn: Connection,
     org: { key: string },
+    doc: "cashIn" | "cashOut",
     a: {
       operationKind: string;
       amount: number;
@@ -6613,8 +6654,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     },
   ): Promise<{ payload: Record<string, unknown>; other?: { notes: string[] } }> => {
     // Подотчётное лицо: получатель — физическое лицо, без договора и расшифровки по договору (как в документах 1С).
-    const acc = await accountableFields(a, (sets, label, query) =>
-      resolveCatalogItem(conn, sets, label, query),
+    const acc = await accountableFields(
+      a,
+      (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
+      doc,
     );
     if (acc)
       return {
@@ -6690,7 +6733,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         noTradeMoney(a);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.cashIn, "Документ «Приходный кассовый ордер»");
         const org = await resolveOrg(conn, a.organization);
-        const { payload, other } = await buildCashPayload(conn, org, a);
+        const { payload, other } = await buildCashPayload(conn, org, "cashIn", a);
         return other
           ? createOrPreview(conn, set, payload, a.confirm, other.notes, {
               keepSettlement: true,
@@ -6721,7 +6764,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         noTradeMoney(a);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.cashOut, "Документ «Расходный кассовый ордер»");
         const org = await resolveOrg(conn, a.organization);
-        const { payload, other } = await buildCashPayload(conn, org, a);
+        const { payload, other } = await buildCashPayload(conn, org, "cashOut", a);
         return other
           ? createOrPreview(conn, set, payload, a.confirm, other.notes, {
               keepSettlement: true,

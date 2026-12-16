@@ -45,6 +45,15 @@ function setup(o: { register?: boolean } = {}) {
         }
         if (q.base === "ChartOfCharacteristicTypes_ВидыСубконтоХозрасчетные") return KINDS;
         if (CATALOG[q.base]) return byFilter(CATALOG[q.base]!, q);
+        if (q.base === "Document_ТребованиеНакладная")
+          return [
+            {
+              Ref_Key: g("5", 1),
+              Posted: false,
+              Организация_Key: g("9", 1),
+              Материалы: [{ LineNumber: "1", Номенклатура_Key: MAT, Количество: 1 }],
+            },
+          ];
         if (q.base === "Catalog_Номенклатура")
           return [
             { Ref_Key: MAT, ЕдиницаИзмерения_Key: UNIT },
@@ -155,6 +164,37 @@ describe("create_requisition — Бухгалтерия", () => {
     });
     expect(noCost.err).toBe(true);
     expect(noCost.text).toContain("статья затрат (costItem)");
+    expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+
+  it("правка строк требования — понятный отказ без записи; материал не ссылкой — отказ схемы", async () => {
+    const s = setup();
+    const tools = (
+      createServer(s.fake.ctx) as unknown as {
+        _registeredTools: Record<
+          string,
+          {
+            inputSchema: { parse: (v: unknown) => unknown };
+            handler: (a: unknown, e: unknown) => Promise<{ isError?: boolean; content?: { text: string }[] }>;
+          }
+        >;
+      }
+    )._registeredTools;
+    for (const [name, args] of [
+      ["write.document.remove_document_line", { lineNumber: 1 }],
+      ["write.document.add_document_line", { line: { nomenclatureRef: MAT, quantity: 1, price: 0 } }],
+    ] as const) {
+      const t = tools[name]!;
+      const r = await t.handler(
+        t.inputSchema.parse({ entitySet: "Document_ТребованиеНакладная", ref: g("5", 1), ...args }),
+        {},
+      );
+      expect(r.isError, name).toBe(true);
+      expect(r.content?.map((c) => c.text).join("")).toContain("не поддерживается");
+    }
+    await expect(s.call({ ...base, lines: [{ nomenclatureRef: "Гвозди", quantity: 1 }] })).rejects.toThrow(
+      "GUID",
+    );
     expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });

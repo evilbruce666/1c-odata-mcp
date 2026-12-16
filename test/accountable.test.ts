@@ -148,6 +148,31 @@ describe("подотчётные деньги — Бухгалтерия", () =>
         { operationKind: "ВыдачаПодотчетномуЛицу", person: "Сидоров" },
         "не найдено",
       ],
+      [
+        "write.money.create_cash_payment",
+        { operationKind: "ВыдачаПодотчетномуЛицу", person: PERSON, corrAccount: "91.02" },
+        "corrAccount и otherItemRef не применяются",
+      ],
+      [
+        "write.money.create_bank_writeoff",
+        { operationKind: "ВыдачаПодотчетномуЛицу", person: PERSON },
+        "вид операции другого документа",
+      ],
+      [
+        "write.money.create_cash_receipt",
+        { operationKind: "ВыдачаПодотчетномуЛицу", person: PERSON },
+        "вид операции другого документа",
+      ],
+      [
+        "write.money.create_bank_writeoff",
+        {
+          operationKind: "ОплатаПоставщику",
+          counterpartyRef: CP,
+          contractRef: CP,
+          personBankAccount: "2710",
+        },
+        "personBankAccount — только",
+      ],
     ];
     for (const [name, args, text] of cases) {
       const r = await s.call(name, { amount: 10, ...args });

@@ -122,6 +122,7 @@ describe("create_advance_report — Бухгалтерия", () => {
       Содержание: "ООО «Деловые Линии», перевозка груза",
       Сумма: 4818,
       СтавкаНДС: "БезНДС",
+      СуммаНДС: 0,
       СчетЗатрат_Key: A4401,
       Субконто1: COST,
       Субконто1_Type: "StandardODATA.Catalog_СтатьиЗатрат",
@@ -174,5 +175,22 @@ describe("create_advance_report — Бухгалтерия", () => {
     expect(nobody.err).toBe(true);
     expect(nobody.text).toContain("Физическое лицо");
     expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+
+  it("НДС в строке: сумма налога — выделенная часть суммы; дата не в формате YYYY-MM-DD — отказ схемы", async () => {
+    const s = setup();
+    const r = await s.call("write.money.create_advance_report", {
+      ...base,
+      expenses: [{ ...receipt("5", "2026-12-01", 120), vatRate: "НДС20" }],
+    });
+    expect(r.err, r.text).toBe(false);
+    expect((payloadOf(r)["Прочее"] as Record<string, unknown>[])[0]).toMatchObject({
+      СтавкаНДС: "НДС20",
+      СуммаНДС: 20,
+    });
+    expect(payloadOf(r)).toMatchObject({ НДСНеВыделять: false });
+    await expect(
+      s.call("write.money.create_advance_report", { ...base, expenses: [receipt("5", "01.12.2026", 1)] }),
+    ).rejects.toThrow("YYYY-MM-DD");
   });
 });

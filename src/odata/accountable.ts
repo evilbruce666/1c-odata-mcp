@@ -33,7 +33,19 @@ export interface AccountableArgs {
   person?: string | undefined;
   counterpartyRef?: string | undefined;
   contractRef?: string | undefined;
+  corrAccount?: string | undefined;
+  otherItemRef?: string | undefined;
 }
+
+/** Подотчётные виды по документам: вид другого документа 1С отклонит, лучше отказать до записи. */
+export const ACCOUNTABLE_BY_DOC = {
+  cashOut: ["ВыдачаПодотчетномуЛицу"],
+  cashIn: ["ВозвратОтПодотчетногоЛица"],
+  bankOut: ["ПеречислениеПодотчетномуЛицу"],
+  bankIn: ["ВозвратОтПодотчетногоЛица"],
+  paymentOrder: ["ПеречислениеПодотчетномуЛицу"],
+} as const;
+export type AccountableDoc = keyof typeof ACCOUNTABLE_BY_DOC;
 
 /**
  * Поля шапки «Контрагент» для подотчётного вида: физическое лицо по person. undefined — вид не подотчётный (и person не
@@ -43,6 +55,7 @@ export interface AccountableArgs {
 export async function accountableFields(
   a: AccountableArgs,
   resolve: CatalogResolver,
+  doc: AccountableDoc,
 ): Promise<
   { fields: Record<string, unknown>; personRef: string; personName?: string | undefined } | undefined
 > {
@@ -54,6 +67,15 @@ export async function accountableFields(
       );
     return undefined;
   }
+  const own: readonly string[] = ACCOUNTABLE_BY_DOC[doc];
+  if (!own.includes(a.operationKind))
+    throw new InputError(
+      `«${a.operationKind}» — вид операции другого документа; у этого — ${own.join(", ")}. Ничего не записано.`,
+    );
+  if (a.corrAccount || a.otherItemRef)
+    throw new InputError(
+      `«${a.operationKind}»: corrAccount и otherItemRef не применяются — счёт 71.01 и физическое лицо 1С ставит по виду операции. Ничего не записано.`,
+    );
   if (!a.person?.trim())
     throw new InputError(
       `«${a.operationKind}»: укажите person — подотчётное физическое лицо (ФИО или Ref_Key из справочника «Физические лица»). Ничего не записано.`,
