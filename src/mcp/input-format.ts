@@ -7,8 +7,9 @@ import { fail } from "../tools/_shared.js";
  * в начале не дата — отказ до записи; дата с любым хвостом (время, пояс) — приводится к дню, как и раньше делали
  * обработчики УТ (ревью 16.12.2026: отказ по формату резал входы, которые работали).
  *
- * Ссылки здесь не проверяются: часть полей «…Ref» принимает и название (cashRef в УТ). В обработчиках УТ ссылку
- * приводит refGuid (odata/query.ts): снимает скобки и кавычки, отказывает только на названии.
+ * Ссылки здесь не проверяются (часть полей «…Ref» принимает и название, cashRef в УТ), только приводятся: «{guid}»,
+ * «'guid'» и пробелы вокруг — к голому GUID (1С в Бухгалтерии отвечала 400 на скобки, живая проверка ip 16.12.2026).
+ * Название остаётся как есть. В обработчиках УТ ссылку дополнительно проверяет refGuid (odata/query.ts).
  */
 
 const DATE_FIELDS: ReadonlySet<string> = new Set([
@@ -23,6 +24,10 @@ const DATE_FIELDS: ReadonlySet<string> = new Set([
  * Хвост отбрасывается, как раньше в обработчиках УТ (первые 10 символов): отказ — только когда в начале не дата.
  */
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?![\d])/;
+
+const isRefField = (key: string) => key === "ref" || key.endsWith("Ref");
+const WRAPPED_GUID_RE =
+  /^\s*['{]*\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*['}]*\s*$/;
 
 /** Поддеревья аргументов, где те же имена значат другое: реквизиты платежа в бюджет — «0», «МС.12.2026» по правилам ФНС. */
 const SKIP_SUBTREES: ReadonlySet<string> = new Set(["budget"]);
@@ -43,7 +48,8 @@ function dayOf(value: string): string | undefined {
 }
 
 /**
- * Даты аргументов: нарушения («date «16.12.2026» — нужна дата YYYY-MM-DD») и аргументы с датами, приведёнными к дню.
+ * Даты аргументов: нарушения («date «16.12.2026» — нужна дата YYYY-MM-DD») и аргументы с датами, приведёнными к дню, и
+ * ссылками без скобок и кавычек.
  * Пустые значения и не-строки не трогаются; объект без изменений возвращается тем же.
  */
 export function normalizeDates(tool: string, args: unknown): { problems: string[]; args: unknown } {
@@ -70,6 +76,9 @@ export function normalizeDates(tool: string, args: unknown): { problems: string[
           const day = dayOf(x);
           if (!day) problems.push(`${at} «${x}» — нужна дата YYYY-MM-DD`);
           else y = day;
+        } else if (isRefField(k)) {
+          const guid = WRAPPED_GUID_RE.exec(x)?.[1];
+          if (guid) y = guid;
         }
       } else y = visit(x, at, false);
       if (y !== x) {
@@ -88,7 +97,7 @@ export function formatProblems(tool: string, args: unknown): string[] {
   return normalizeDates(tool, args).problems;
 }
 
-/** Обёртка обработчика записи: неверная дата — отказ до записи, дата со временем — к дню, иначе как раньше. */
+/** Обёртка обработчика записи: неверная дата — отказ до записи; дата — к дню, ссылка — без скобок; иначе как раньше. */
 export function checkInputFormat<A, E>(
   tool: string,
   handler: (args: A, extra: E) => Promise<CallToolResult>,

@@ -104,6 +104,30 @@ describe("formatProblems и normalizeDates", () => {
   });
 });
 
+describe("ссылки: скобки и кавычки снимаются, название не трогается", () => {
+  it("normalizeDates: «{guid}», «'guid'», пробелы — к GUID в корне и в строках; название и пустое — как есть", () => {
+    const args = {
+      counterpartyRef: `{${id}}`,
+      ref: ` '${id}' `,
+      cashRef: "Касса ТЕСТ",
+      contractRef: "",
+      lines: [{ nomenclatureRef: `{${id.toUpperCase()}}` }],
+      comment: `{${id}}`,
+    };
+    expect(normalizeDates("write.x", args)).toEqual({
+      problems: [],
+      args: {
+        counterpartyRef: id,
+        ref: id,
+        cashRef: "Касса ТЕСТ",
+        contractRef: "",
+        lines: [{ nomenclatureRef: id.toUpperCase() }],
+        comment: `{${id}}`,
+      },
+    });
+  });
+});
+
 describe("ссылки в обработчиках УТ", () => {
   it("refGuid: скобки, кавычки, пробелы снимаются; название — InputError", () => {
     expect(refGuid(` {${id}} `)).toBe(id);
@@ -172,5 +196,33 @@ describe("обработчик получает дату, приведённую
     expect((r.structuredContent as { payload: Record<string, unknown> }).payload["Date"]).toBe(
       "2026-09-01T00:00:00",
     );
+  });
+});
+
+describe("Бухгалтерия: GUID в скобках доходит до записи голым", () => {
+  it("поступление на счёт с counterpartyRef «{guid}» и contractRef «'guid'»", async () => {
+    const fake = fake1C({
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-fmt-")),
+    });
+    const tool = (
+      createServer(fake.ctx) as unknown as {
+        _registeredTools: Record<
+          string,
+          {
+            handler: (
+              a: unknown,
+              e: unknown,
+            ) => Promise<{ isError?: boolean; structuredContent?: unknown; content?: { text: string }[] }>;
+          }
+        >;
+      }
+    )._registeredTools["write.money.create_payment"]!;
+    const r = await tool.handler({ counterpartyRef: `{${id}}`, contractRef: `'${id}'`, amount: 10 }, {});
+    expect(r.isError, r.content?.[0]?.text).toBeFalsy();
+    const payload = (r.structuredContent as { payload: Record<string, unknown> }).payload;
+    expect(payload["Контрагент"]).toBe(id);
+    expect(payload["ДоговорКонтрагента_Key"]).toBe(id);
   });
 });
