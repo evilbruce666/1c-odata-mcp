@@ -782,6 +782,20 @@ const PARTY_REGISTER: Record<Party, string> = {
  * накладной, возврат — по отгрузке (ревью 1.5.0, третья находка класса; решение владельца — проверка по остатку).
  * 0 — остатка нет.
  */
+/** Тип заказа строки, когда заказа нет: так пишет форма 1С (Дебитор/Кредитор — по стороне расчётов). */
+const EMPTY_ORDER_TYPE: Record<Party, string> = {
+  customer: "StandardODATA.Document_ЗаказПокупателя",
+  supplier: "StandardODATA.Document_ЗаказПоставщику",
+};
+const EMPTY_REF = "00000000-0000-0000-0000-000000000000";
+
+/** Строка остатка документа: заказ (пустой — без заказа) и открытая сумма, руб. */
+interface OpenSlice {
+  order: string;
+  orderType: string;
+  open: number;
+}
+
 async function unfOpenBalance(
   conn: Connection,
   d: { set: string; ref: string },
@@ -789,18 +803,36 @@ async function unfOpenBalance(
   contract: string,
   party: Party,
   advance: boolean,
-): Promise<number> {
+): Promise<OpenSlice[]> {
   const condition =
     `Документ eq cast(guid'${guid(d.ref)}', '${d.set}') and Контрагент_Key eq guid'${guid(counterparty)}' ` +
     `and Договор_Key eq guid'${contract}' and ТипРасчетов eq '${advance ? "Аванс" : "Долг"}'`;
+  // Заказ в расчётах с покупателями — составное поле, с поставщиками — ссылка на заказ поставщику (живая rtl).
+  const orderFields = party === "customer" ? ["Заказ", "Заказ_Type"] : ["Заказ_Key"];
   const { value } = await conn.client.getCollection<ODataEntity>(
     `${PARTY_REGISTER[party]}/Balance(Condition='${condition.replace(/'/g, "''")}')${buildQuery({
-      select: ["СуммаBalance"],
+      select: [...orderFields, "СуммаBalance"],
     })}`,
   );
-  const balance = cents(value.reduce((t, r) => t + Number(r["СуммаBalance"] ?? 0), 0));
-  const open = advance ? -balance : balance;
-  return open > 0 ? open / 100 : 0;
+  const byOrder = new Map<string, OpenSlice>();
+  for (const r of value) {
+    const raw = String((party === "customer" ? r["Заказ"] : r["Заказ_Key"]) ?? "");
+    const order = raw && !/^0{8}-/.test(raw) ? guid(raw) : EMPTY_REF;
+    const orderType =
+      order !== EMPTY_REF && party === "customer" && r["Заказ_Type"]
+        ? String(r["Заказ_Type"])
+        : EMPTY_ORDER_TYPE[party];
+    const prev = byOrder.get(order);
+    const amount = cents(Number(r["СуммаBalance"] ?? 0)) * (advance ? -1 : 1);
+    byOrder.set(order, { order, orderType, open: (prev ? cents(prev.open) : 0) / 100 + amount / 100 });
+  }
+  // Сначала остаток без заказа, затем заказы по ссылке — порядок один и тот же при предпросмотре и подтверждении.
+  return [...byOrder.values()]
+    .map((x) => ({ ...x, open: cents(x.open) / 100 }))
+    .filter((x) => x.open > 0)
+    .sort((a, b) =>
+      a.order === EMPTY_REF ? -1 : b.order === EMPTY_REF ? 1 : a.order.localeCompare(b.order),
+    );
 }
 
 interface UnfDoc {
@@ -881,11 +913,11 @@ async function unfRows(
   advance: boolean,
   party: Party,
 ): Promise<Record<string, unknown>[]> {
-  const rows: Record<string, unknown>[] = [];
   const rub = await rubOf(conn);
   const checked = new Set<string>();
-  /** Сумма строк по одному документу и договору, в копейках: не больше открытого остатка. */
-  const used = new Map<string, number>();
+  /** Строки остатка по документу и договору; их суммы уменьшаются по мере раскладки строк. */
+  const slices = new Map<string, OpenSlice[]>();
+  const pieces: Record<string, unknown>[] = [];
   for (const [i, l] of side.lines.entries()) {
     const where = lineText(name, i);
     if (!l.documentRef)
@@ -911,35 +943,49 @@ async function unfRows(
           : `${where}: у документа нет договора — по нему нет расчётов.`,
       );
     const key = `${d.ref}|${contract}`;
-    const open = await unfOpenBalance(conn, d, side.counterpartyRef, contract!, party, advance);
-    if (!open)
+    if (!slices.has(key))
+      slices.set(key, await unfOpenBalance(conn, d, side.counterpartyRef, contract!, party, advance));
+    const open = slices.get(key)!;
+    const total = cents(open.reduce((t, x) => t + x.open, 0)) / 100;
+    if (!total)
       refuse(
         `${where}: за документом ${d.set.replace("Document_", "")} нет открытого ${advance ? "аванса" : "долга"} ` +
           `в расчётах ${PARTY_TEXT[party]} по этому контрагенту и договору — нужен документ с остатком ` +
           `(${party === "customer" ? (advance ? "оплата от покупателя" : "продажа покупателю") : advance ? "оплата поставщику" : "поступление от поставщика"}).`,
       );
-    used.set(key, cents((used.get(key) ?? 0) / 100 + l.amount));
-    if (used.get(key)! > cents(open))
+    // Строки — как «Заполнить» формы 1С: по строкам остатка документа (без заказа и по каждому заказу); сумма строки
+    // раскладывается по ним по порядку. Строка без заказа там, где остаток числится за заказом, 1С не проводит или
+    // проводит мимо заказа (ревью 1.5.0, живая rtl).
+    let rest = cents(l.amount);
+    for (const x of open) {
+      if (!rest) break;
+      const take = Math.min(rest, cents(x.open));
+      if (take <= 0) continue;
+      x.open = (cents(x.open) - take) / 100;
+      rest -= take;
+      pieces.push({
+        Договор_Key: contract,
+        Документ: d.ref,
+        Документ_Type: `StandardODATA.${d.set}`,
+        Заказ: x.order,
+        Заказ_Type: x.orderType,
+        ПризнакАванса: advance,
+        Курс: 1,
+        Кратность: "1",
+        СуммаРасчетов: take / 100,
+        СуммаУчета: take / 100,
+      });
+    }
+    if (rest)
       refuse(
-        `${where}: по документу открыто ${open}, а в строках — ${used.get(key)! / 100}: сумма больше остатка.`,
+        `${where}: по документу открыто ${total}, а в строках по нему больше — на ${rest / 100}: сумма больше остатка.`,
       );
     if (rub && !checked.has(contract!)) {
       checked.add(contract!);
       await unfCurrency(conn, contract!, rub, where);
     }
-    rows.push({
-      LineNumber: String(i + 1),
-      Договор_Key: contract,
-      Документ: d.ref,
-      Документ_Type: `StandardODATA.${d.set}`,
-      ПризнакАванса: advance,
-      Курс: 1,
-      Кратность: "1",
-      СуммаРасчетов: l.amount,
-      СуммаУчета: l.amount,
-    });
   }
-  return rows;
+  return pieces.map((r, i) => ({ LineNumber: String(i + 1), ...r }));
 }
 
 async function unfPayload(

@@ -43,8 +43,17 @@ const CASH_CLOSED = "aaaaaaaa-0000-4000-8000-00000000dd06";
  * контрагент, договор, вид, остаток]. Долг — положительный, аванс — отрицательный, как в живой rtl. По ним инструмент
  * проверяет сторону, вид и сумму строки (ревью 1.5.0: ни тип документа, ни движения регистратора этого не дают).
  */
-const BALANCES: Array<[string, string, string, string, "Долг" | "Аванс", number]> = [
+const ORDER_C = "aaaaaaaa-0000-4000-8000-00000000ab01";
+const ORDER_S = "aaaaaaaa-0000-4000-8000-00000000ab02";
+/** Отгрузка A, остаток которой разделён: 30 — без заказа, 70 — по заказу покупателя (как у 20 из 23 в живой rtl). */
+const SALE_ORDER = "aaaaaaaa-0000-4000-8000-00000000dd07";
+/** Поступление от B: остаток 100 — весь по заказу поставщику. */
+const PURCHASE_ORDER = "aaaaaaaa-0000-4000-8000-00000000dd08";
+const BALANCES: Array<[string, string, string, string, "Долг" | "Аванс", number, string?]> = [
   ["РасчетыСПокупателями", SALE, A, A_BUY, "Долг", 100],
+  ["РасчетыСПокупателями", SALE_ORDER, A, A_BUY, "Долг", 30],
+  ["РасчетыСПокупателями", SALE_ORDER, A, A_BUY, "Долг", 70, ORDER_C],
+  ["РасчетыСПоставщиками", PURCHASE_ORDER, B, B_SUP, "Долг", 100, ORDER_S],
   ["РасчетыСПокупателями", SALE_USD, A, A_USD, "Долг", 100],
   ["РасчетыСПокупателями", CASH_IN, A, A_BUY, "Аванс", -50],
   ["РасчетыСПоставщиками", PURCHASE, B, B_SUP, "Долг", 100],
@@ -129,7 +138,16 @@ function setup(
               cond.includes(cp) &&
               cond.includes(ct) &&
               k === kind,
-          ).map(([, , , , , СуммаBalance]) => ({ СуммаBalance }));
+          ).map(([reg, , , , , СуммаBalance, order]) =>
+            // Заказ: у покупателей — составное поле, у поставщиков — ссылка (как в живой rtl и снимке).
+            reg === "РасчетыСПокупателями"
+              ? {
+                  СуммаBalance,
+                  Заказ: order ?? "00000000-0000-0000-0000-000000000000",
+                  Заказ_Type: "StandardODATA.Document_ЗаказПокупателя",
+                }
+              : { СуммаBalance, Заказ_Key: order ?? "00000000-0000-0000-0000-000000000000" },
+          );
         }
         if (q.fn) return undefined;
         // Счёт 76.09 с субконто «Контрагенты»: отказ по субконто называет параметр инструмента.
@@ -164,9 +182,9 @@ function setup(
           return OBJECTS.filter((x) => x.Ref_Key === by[ref]);
         }
         if (q.base === "Document_РасходнаяНакладная")
-          return [unfDoc(SALE, A, A_BUY), unfDoc(SALE_USD, A, A_USD)];
+          return [unfDoc(SALE, A, A_BUY), unfDoc(SALE_USD, A, A_USD), unfDoc(SALE_ORDER, A, A_BUY)];
         if (q.base === "Document_ПриходнаяНакладная")
-          return [unfDoc(PURCHASE, B, B_SUP), unfDoc(RETURN, A, A_BUY)];
+          return [unfDoc(PURCHASE, B, B_SUP), unfDoc(RETURN, A, A_BUY), unfDoc(PURCHASE_ORDER, B, B_SUP)];
         if (q.base === "Document_ПоступлениеВКассу")
           return [unfDoc(CASH_IN, A, A_BUY, true), unfDoc(CASH_CLOSED, A, A_BUY, true)];
         if (
@@ -468,6 +486,39 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
     expect(usd.isError, usd.text.slice(0, 300)).toBeFalsy();
     expect(JSON.stringify(usd.sc["notes"])).toContain("Валюта договоров не проверена");
     expect(s.posts).toEqual([]);
+  });
+});
+
+describe("Розница: строки — по строкам остатка документа, с заказом (как «Заполнить»)", () => {
+  it("сумма раскладывается: сначала без заказа, затем по заказу; заказ поставщику — ссылкой; больше остатка — отказ", async () => {
+    const s = setup("rtl30");
+    const r = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(A, [{ documentRef: SALE_ORDER, amount: 90 }]),
+      creditor: side(B, [{ documentRef: PURCHASE_ORDER, amount: 90 }]),
+    });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    const p = r.sc["payload"] as Record<string, Array<Record<string, unknown>>>;
+    expect(p["Дебитор"]!.map((x) => [x["Заказ"], x["СуммаРасчетов"], x["LineNumber"]])).toEqual([
+      ["00000000-0000-0000-0000-000000000000", 30, "1"],
+      [ORDER_C, 60, "2"],
+    ]);
+    expect(p["Дебитор"]![1]!["Заказ_Type"]).toBe("StandardODATA.Document_ЗаказПокупателя");
+    expect(p["Кредитор"]).toEqual([
+      expect.objectContaining({
+        Заказ: ORDER_S,
+        Заказ_Type: "StandardODATA.Document_ЗаказПоставщику",
+        СуммаРасчетов: 90,
+      }),
+    ]);
+    expect(s.fake.violations).toEqual([]);
+    const over = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(A, [{ documentRef: SALE_ORDER, amount: 100.01 }]),
+      creditor: side(B, [{ documentRef: PURCHASE_ORDER, amount: 100.01 }]),
+    });
+    expect(over.isError).toBe(true);
+    expect(over.text).toContain("сумма больше остатка");
   });
 });
 
