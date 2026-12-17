@@ -31,7 +31,7 @@ import { registerSalesReportTools } from "../tools/sales-report.js";
 import { registerPricingTools } from "../tools/pricing.js";
 import { registerWarehouseTools } from "../tools/warehouses.js";
 import { tradeWithoutAccounting, unfRetail, withoutAccounting } from "../odata/configuration.js";
-import { PRICE_DOC, priceMechanisms } from "../odata/pricing.js";
+import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
 import { STOCK_DOCS, tradeStockSchema } from "../tools/trade-warehouse.js";
@@ -663,6 +663,9 @@ const UNF_CATALOGS = new Set([
   "Catalog_Номенклатура",
 ]);
 const published = (set: string) => async (conn: Connection) => (await conn.available()).has(set);
+/** Цены Розницы: документ установки цен и независимый регистр с видом цен и актуальностью. */
+const unfPrices = async (conn: Connection) =>
+  (await conn.available()).has(PRICE_DOC) && (await unfPriceSchema(conn));
 const UNF_WRITE: Record<string, TradeWrite> = {
   "write.counterparty.create_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
   "write.counterparty.create_partner": { applies: () => true, ready: async () => true },
@@ -727,8 +730,10 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: published("Document_ИнвентаризацияЗапасов"),
   },
+  "write.pricing.create_price_setting": { applies: () => true, ready: unfPrices },
   "write.document.post_document": {
     applies: (a) =>
+      a.entitySet === PRICE_DOC ||
       UNF_GOODS_SETS.has(String(a.entitySet)) ||
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
       UNF_STOCK_SETS.has(String(a.entitySet)),
@@ -736,6 +741,7 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   },
   "write.entity.mark_for_deletion": {
     applies: (a) =>
+      a.entitySet === PRICE_DOC ||
       UNF_CATALOGS.has(String(a.entitySet)) ||
       UNF_GOODS_SETS.has(String(a.entitySet)) ||
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
@@ -755,7 +761,7 @@ const UNF_WRITE_HINT =
   "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order), деньги по расчётам с " +
   "покупателями и поставщиками (write.money.create_cash_receipt, create_cash_payment, create_payment, " +
   "create_bank_writeoff), склад (write.warehouse.create_transfer, create_surplus, create_writeoff, " +
-  "create_inventory; проведение — " +
+  "create_inventory), цены (write.pricing.create_price_setting; проведение — " +
   "write.document.post_document) и пометка на удаление этих справочников и документов (write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */

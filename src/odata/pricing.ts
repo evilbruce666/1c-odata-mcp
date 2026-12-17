@@ -21,7 +21,7 @@ const PRICE_DOC_TYPE = `StandardODATA.${PRICE_DOC}`;
 
 export type PriceMechanism = "legacy" | "2.5" | "bp";
 
-interface MechanismSchema {
+export interface MechanismSchema {
   /** Справочник видов (УТ) или типов (Бухгалтерия) цен. */
   kinds: "Catalog_ВидыЦен" | "Catalog_ТипыЦенНоменклатуры";
   /** Поле вида цен в строке документа и в регистре. */
@@ -35,7 +35,7 @@ interface MechanismSchema {
   row: readonly string[];
   record: readonly string[];
   /** Табличная часть документа. */
-  rows: "Товары" | "Товары2_5";
+  rows: "Товары" | "Товары2_5" | "Запасы";
   /** Регистр: набор записей по регистратору. */
   register: string;
   /** Записи регистра: срез последних и отбор по периоду. */
@@ -504,6 +504,7 @@ export async function verifyPriceMovements(
   post: boolean,
 ): Promise<Record<string, unknown> | undefined> {
   if (entitySet !== PRICE_DOC) return undefined;
+  if (await unfPriceSchema(conn)) return verifyUnfPriceMovements(conn, ref, post);
   const found = await priceMechanisms(conn);
   if (!found.length) return undefined;
   const guid = ref.replace(/[{}']/g, "");
@@ -545,10 +546,11 @@ export async function verifyPriceMovements(
 }
 
 /**
- * Цены в Рознице 3.0 и УНФ — только чтение: независимый регистр сведений «Цены номенклатуры» (без регистратора,
- * срез последних по самому регистру), вид цен — ВидЦен_Key, справочник «Виды цен». Запись с Актуальность = false —
- * цена снята: в действующие не входит. Документа «Установка цен номенклатуры» как в УТ нет — запись цен (write.pricing)
- * здесь не открывается: priceMechanisms Розницу не находит.
+ * Цены в Рознице 3.0 и УНФ: независимый регистр сведений «Цены номенклатуры» (без регистратора, срез последних по
+ * самому регистру), вид цен — ВидЦен_Key, справочник «Виды цен». Запись с Актуальность = false — цена снята: в
+ * действующие не входит. Документ «Установка цен номенклатуры» (строки «Запасы», вид цен — ВидЦены_Key строки) при
+ * проведении пишет в регистр записи с ДокументУстановки = документ (живая rtl, 17.12.2026). priceMechanisms Розницу
+ * не находит (у неё своя ветка — mechanism «unf»).
  */
 const UNF_PRICES = "InformationRegister_ЦеныНоменклатуры";
 const UNF_KINDS = "Catalog_ВидыЦен";
@@ -634,4 +636,113 @@ export async function sliceUnfPrices(
     }
   }
   return out;
+}
+
+/** Розница и УНФ: цены вида с периодом не раньше момента — новая цена с ранней датой их не перекроет. */
+export async function laterUnfPrices(
+  conn: Connection,
+  { kindRef, itemRefs, after }: { kindRef: string; itemRefs: readonly string[]; after: string },
+): Promise<PriceRecord[]> {
+  const out: PriceRecord[] = [];
+  for (const items of chunk([...new Set(itemRefs)], BATCH)) {
+    const filter = [
+      cmp("ВидЦен_Key", "eq", odataGuid(kindRef)),
+      cmp("Period", "ge", `datetime'${after}'`),
+      `(${or(...items.map((i) => cmp("Номенклатура_Key", "eq", odataGuid(i))))})`,
+    ].join(" and ");
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      UNF_PRICES,
+      { filter, select: ["Period", "ВидЦен_Key", "Номенклатура_Key", "Характеристика_Key", "Цена"] },
+      "более поздние цены",
+    );
+    for (const r of rows) {
+      const itemRef = refOf(r["Номенклатура_Key"]);
+      if (!itemRef) continue;
+      const characteristicRef = refOf(r["Характеристика_Key"]);
+      out.push({
+        itemRef,
+        ...(characteristicRef ? { characteristicRef } : {}),
+        kindRef,
+        price: num(r["Цена"]),
+        period: String(r["Period"] ?? ""),
+      });
+    }
+  }
+  return out;
+}
+
+/** Розница и УНФ: сверка проведения документа цен — записи регистра с ДокументУстановки = документ. */
+export async function verifyUnfPriceMovements(
+  conn: Connection,
+  ref: string,
+  post: boolean,
+): Promise<Record<string, unknown>> {
+  const guid = ref.replace(/[{}']/g, "").toLowerCase();
+  try {
+    const doc = await conn.client.getEntity<ODataEntity>(
+      `${PRICE_DOC}(${odataGuid(guid)})${buildQuery({ select: ["Posted", "Запасы"] })}`,
+    );
+    const lines: PriceLine[] = ((doc["Запасы"] as ODataEntity[] | undefined) ?? []).flatMap((r) => {
+      const itemRef = refOf(r["Номенклатура_Key"]);
+      const kindRef = refOf(r["ВидЦены_Key"]);
+      if (!itemRef || !kindRef) return [];
+      const characteristicRef = refOf(r["Характеристика_Key"]);
+      return [
+        { itemRef, ...(characteristicRef ? { characteristicRef } : {}), kindRef, price: num(r["Цена"]) },
+      ];
+    });
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      UNF_PRICES,
+      {
+        // Поле составное: сравнение только через cast к типу документа (живая rtl: иначе 500 «несовместимых типов»).
+        filter: `ДокументУстановки eq cast(${odataGuid(guid)}, '${PRICE_DOC}')`,
+        select: ["Period", "ВидЦен_Key", "Номенклатура_Key", "Характеристика_Key", "Цена"],
+      },
+      "записи документа цен",
+    );
+    const movements: PriceRecord[] = rows.flatMap((r) => {
+      const itemRef = refOf(r["Номенклатура_Key"]);
+      const kindRef = refOf(r["ВидЦен_Key"]);
+      if (!itemRef || !kindRef) return [];
+      const characteristicRef = refOf(r["Характеристика_Key"]);
+      return [
+        {
+          itemRef,
+          ...(characteristicRef ? { characteristicRef } : {}),
+          kindRef,
+          price: num(r["Цена"]),
+          period: String(r["Period"] ?? ""),
+        },
+      ];
+    });
+    const check = compareMovements(lines, movements, post);
+    return {
+      movementsVerified: check.matched,
+      movements: {
+        mechanism: "unf",
+        expected: check.expected,
+        found: check.found,
+        ...(check.mismatches.length ? { mismatches: check.mismatches.slice(0, 20) } : {}),
+      },
+      ...(check.matched
+        ? {}
+        : {
+            verified: false,
+            note: post
+              ? "Документ проведён, но записи регистра цен не совпали со строками. Проверьте документ в 1С; " +
+                "отменить проведение — write.document.post_document с post=false."
+              : "Проведение отменено, но в регистре цен остались записи документа. Проверьте его в 1С.",
+          }),
+    };
+  } catch (e) {
+    return {
+      movementsVerified: false,
+      verified: false,
+      note:
+        `Действие выполнено, но записи регистра цен прочитать не удалось (${e instanceof Error ? e.message : String(e)}). ` +
+        "Проверьте документ в 1С, прежде чем повторять.",
+    };
+  }
 }

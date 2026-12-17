@@ -20,11 +20,13 @@ import {
   dependentKinds,
   detectMechanism,
   laterPrices,
+  laterUnfPrices,
   priceKey,
   readPriceKinds,
   readUnfPriceKinds,
   sliceUnfPrices,
   unfPriceSchema,
+  type MechanismSchema,
   type PriceMechanism,
   resolvePriceKind,
   slicePrices,
@@ -296,9 +298,27 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
         const conn = ctx.db(database);
         // Ответственный — первым: неверная ссылка не должна ждать разбора вида цен и строк.
         const responsible = await checkResponsible(conn, responsibleRef);
-        const mech = await detectMechanism(conn, mechanism);
-        const s = MECHANISMS[mech];
-        const kinds = await readPriceKinds(conn, mech);
+        // Розница и УНФ: независимый регистр цен, документ «Установка цен номенклатуры» со строками «Запасы».
+        const unf = !mechanism && (await unfRetail(conn)) && (await unfPriceSchema(conn));
+        if (unf && responsible)
+          throw new InputError(
+            "У документа цен Розницы нет реквизита «Ответственный» (автора ставит 1С): уберите responsibleRef.",
+          );
+        const mech: PriceMechanism | "unf" = unf ? "unf" : await detectMechanism(conn, mechanism);
+        const s: Pick<
+          MechanismSchema,
+          "trade" | "headerKind" | "rows" | "kindKey" | "emptyKeys" | "characteristic"
+        > =
+          mech === "unf"
+            ? {
+                trade: false,
+                rows: "Запасы",
+                kindKey: "ВидЦены_Key",
+                emptyKeys: [],
+                characteristic: "Характеристика_Key",
+              }
+            : MECHANISMS[mech];
+        const kinds = mech === "unf" ? await readUnfPriceKinds(conn) : await readPriceKinds(conn, mech);
         if (!s.characteristic && lines.some((l) => l.characteristicRef))
           throw new InputError("В этой базе цены задаются без характеристик: уберите characteristicRef.");
         const kind = resolvePriceKind(priceKind, kinds);
@@ -346,16 +366,28 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
         const current = new Map(
           (
             await kindWide(
-              () => slicePrices(conn, mech, { kindRefs: [kind.ref], at, lean: true }),
-              () => slicePrices(conn, mech, { kindRefs: [kind.ref], itemRefs, at }),
+              () =>
+                mech === "unf"
+                  ? sliceUnfPrices(conn, { kindRefs: [kind.ref], at })
+                  : slicePrices(conn, mech, { kindRefs: [kind.ref], at, lean: true }),
+              () =>
+                mech === "unf"
+                  ? sliceUnfPrices(conn, { kindRefs: [kind.ref], itemRefs, at })
+                  : slicePrices(conn, mech, { kindRefs: [kind.ref], itemRefs, at }),
             )
           )
             .filter((r) => seen.has(priceKey(r)))
             .map((r) => [priceKey(r), r]),
         );
         const later = await kindWide(
-          () => laterPrices(conn, mech, { kindRef: kind.ref, after: at, lean: true }),
-          () => laterPrices(conn, mech, { kindRef: kind.ref, itemRefs, after: at }),
+          () =>
+            mech === "unf"
+              ? laterUnfPrices(conn, { kindRef: kind.ref, itemRefs, after: at })
+              : laterPrices(conn, mech, { kindRef: kind.ref, after: at, lean: true }),
+          () =>
+            mech === "unf"
+              ? laterUnfPrices(conn, { kindRef: kind.ref, itemRefs, after: at })
+              : laterPrices(conn, mech, { kindRef: kind.ref, itemRefs, after: at }),
         );
         const sameMoment = later.filter((r) => r.period === at && seen.has(priceKey(r)));
         if (sameMoment.length)

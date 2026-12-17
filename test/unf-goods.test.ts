@@ -721,3 +721,37 @@ describe("склад Розницы: перемещение, оприходов�
     vi.unstubAllGlobals();
   });
 });
+
+describe("сверка установки цен Розницы", () => {
+  it("записи регистра — по ДокументУстановки через cast (составное поле); цена совпала", async () => {
+    const { verifyPriceMovements } = await import("../src/odata/pricing.js");
+    const fake = fake1C({}, { schema: "rtl30" });
+    const DOC = "aaaaaaaa-0000-4000-8000-000000000097";
+    const KIND = "aaaaaaaa-0000-4000-8000-000000000096";
+    const urls: string[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = decodeURIComponent(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      const json = (v: unknown) =>
+        new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
+      if (url.includes(`Document_УстановкаЦенНоменклатуры(guid'${DOC}')`))
+        return json({ Posted: true, Запасы: [{ Номенклатура_Key: ITEM, ВидЦены_Key: KIND, Цена: 799 }] });
+      if (url.includes("InformationRegister_ЦеныНоменклатуры?")) {
+        urls.push(url);
+        return json({
+          value: [{ Period: "2026-12-17T10:00:00", ВидЦен_Key: KIND, Номенклатура_Key: ITEM, Цена: 799 }],
+        });
+      }
+      return inner(input, init);
+    });
+    const r = await verifyPriceMovements(fake.ctx.db(), "Document_УстановкаЦенНоменклатуры", DOC, true);
+    expect(r).toMatchObject({
+      movementsVerified: true,
+      movements: { mechanism: "unf", expected: 1, found: 1 },
+    });
+    expect(urls[0]).toContain(`ДокументУстановки eq cast(guid'${DOC}', 'Document_УстановкаЦенНоменклатуры')`);
+    vi.unstubAllGlobals();
+  });
+});
