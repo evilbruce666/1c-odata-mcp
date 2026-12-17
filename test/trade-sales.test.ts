@@ -276,6 +276,31 @@ const line = (q = 2, price = 50, extra: Record<string, unknown> = {}) => ({
 const base = { organization: "ТЕСТ", counterpartyRef: CP, warehouse: "Основной" };
 const payloadOf = (r: { sc: Record<string, unknown> }) => r.sc["payload"] as Record<string, unknown>;
 
+describe("приобретение УТ: номер ГТД в строке (живая utm, 17.12.2026)", () => {
+  it("customsDeclaration — НомерГТД_Key строки; страна и характеристика — отказ без записи", async () => {
+    const s = setup();
+    const r = await s.call(PUR, {
+      ...base,
+      contractRef: CONTRACT,
+      lines: [line(1, 10, { customsDeclaration: "10702070/171226/0000001/001" })],
+    });
+    expect(r.isError, r.text).toBeFalsy();
+    const row = (payloadOf(r)["Товары"] as Array<Record<string, unknown>>)[0]!;
+    expect(row["НомерГТД_Key"]).toMatch(/^[0-9a-f-]{36}$/);
+    const plain = await s.call(PUR, { ...base, contractRef: CONTRACT, lines: [line()] });
+    expect((payloadOf(plain)["Товары"] as Array<Record<string, unknown>>)[0]).not.toHaveProperty(
+      "НомерГТД_Key",
+    );
+    for (const extra of [{ country: "156" }, { characteristicRef: ITEM }]) {
+      const bad = await s.call(PUR, { ...base, contractRef: CONTRACT, lines: [line(1, 10, extra)] });
+      expect(bad.isError).toBe(true);
+      expect(bad.text).toContain(Object.keys(extra)[0]!);
+    }
+    expect(s.posts).toEqual([]);
+    expect(s.fake.violations).toEqual([]);
+  });
+});
+
 describe("продажи и закупки УТ: состав", () => {
   it("реализация: партнёр, единственное соглашение, налогообложение из последней реализации, график оплаты, склад в строке", async () => {
     const s = setup();

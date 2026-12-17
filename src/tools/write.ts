@@ -4316,11 +4316,37 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (unf) return unf;
         const extras = [...new Set(lines.flatMap((l) => RECEIPT_EXTRAS.filter((k) => l[k] !== undefined)))];
         const tradeBase = extras.length > 0 && (await tradeSalesSet(conn, "purchase")) !== undefined;
-        if (tradeBase)
-          return fail(
-            `Параметры строки ${extras.join(", ")} в Управлении торговлей пока не поддержаны (сделаны для Розницы и ` +
-              "Бухгалтерии). Ничего не записано.",
-          );
+        if (tradeBase) {
+          // УТ: номер ГТД — поле строки приобретения (живая utm, 17.12.2026); страна — у самого номера ГТД
+          // (create_customs_declaration), характеристики в тестовой базе не опубликованы.
+          const other = extras.filter((k) => k !== "customsDeclaration");
+          if (other.length)
+            return fail(
+              `Параметры строки ${other.join(", ")} в Управлении торговлей не поддержаны: страна происхождения — у ` +
+                "номера ГТД (write.catalog.create_customs_declaration с country), характеристики коннектор в УТ пока " +
+                "не записывает. Ничего не записано.",
+            );
+          const keyed = [];
+          for (const [i, l] of lines.entries()) {
+            const g = l.customsDeclaration
+              ? await findCustomsDeclaration(conn, l.customsDeclaration)
+              : undefined;
+            if (g && typeof g !== "string") return fail(`Строка ${i + 1}: ${g.refusal}. Ничего не записано.`);
+            keyed.push({ ...l, customsDeclarationKey: g });
+          }
+          const trade = await tradeSales(conn, "purchase", {
+            ...ut,
+            organization,
+            counterpartyRef,
+            contractRef,
+            warehouse,
+            date,
+            sumIncludesVat,
+            lines: keyed,
+            confirm,
+          });
+          if (trade) return trade;
+        }
         // Бухгалтерия: характеристик нет; ГТД и страна — поля строки «Товары» поступления.
         if (extras.includes("characteristicRef"))
           return fail("characteristicRef: в Бухгалтерии характеристик номенклатуры нет. Ничего не записано.");

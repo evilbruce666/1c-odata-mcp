@@ -167,6 +167,8 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     quantity: 1,
     components: [{ nomenclatureRef: id, quantity: 2 }],
   },
+  "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
+  "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
   "write.warehouse.create_inventory": {
     lines: [{ nomenclatureRef: id, accountingQuantity: 0, factQuantity: 1, price: 100 }],
   },
@@ -261,6 +263,10 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.purchase.create_supplier_order": "документ Управления торговлей",
   // В синтетике у всех объектов одна ссылка: комплект совпал с комплектующим. Тело — test/assembly.test.ts.
   "write.warehouse.create_assembly": "своим комплектующим",
+  // Снимок Бухгалтерии: характеристик там нет — отказ с заменой.
+  "write.catalog.create_characteristic": "характеристик номенклатуры нет",
+  // Синтетика отвечает строкой на любой отбор: номер «уже есть». Тело — test/supplier-catalogs.test.ts.
+  "write.catalog.create_customs_declaration": "уже есть в справочнике",
 };
 
 afterEach(() => {
@@ -450,6 +456,8 @@ const TRADE_REGISTERS = [
 
 /** Запись, проверенная для Управления торговлей (TRADE_WRITE в src/mcp/server.ts): её допуск — отдельным тестом ниже. */
 const TRADE_WRITE_TOOLS = new Set([
+  "write.catalog.create_customs_declaration",
+  "write.catalog.create_characteristic",
   "write.pricing.create_price_setting",
   "write.counterparty.create_counterparty",
   "write.counterparty.create_partner",

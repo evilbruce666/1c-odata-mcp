@@ -94,6 +94,8 @@ export interface SalesLine {
   vatRate: string;
   content?: string | undefined;
   seriesRef?: string | undefined;
+  /** Поступление: Ref_Key номера ГТД строки (найден по customsDeclaration в create_purchase). */
+  customsDeclarationKey?: string | undefined;
 }
 const RATE: Record<string, { percent: number; name: string }> = {
   БезНДС: { percent: 0, name: "Без НДС" },
@@ -151,6 +153,7 @@ function rows(
       ...(l.content ? { Содержание: l.content } : {}),
       ...(opts.warehouse && !opts.services ? { Склад_Key: opts.warehouse } : {}),
       ...(l.seriesRef ? { СтатусУказанияСерий: 2 } : {}),
+      ...(l.customsDeclarationKey ? { НомерГТД_Key: l.customsDeclarationKey } : {}),
     };
   });
   const series = lines.filter((l) => l.seriesRef);

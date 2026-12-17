@@ -1,6 +1,7 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
+import { registerSupplierCatalogTools } from "../tools/supplier-catalogs.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
 import { UNF_MONEY_SETS } from "../tools/unf-money.js";
 import { UNF_DOC_SETS } from "../tools/unf-docs.js";
@@ -507,6 +508,7 @@ interface TradeWrite {
 }
 /** Справочники, которые запись в УТ создаёт. */
 const TRADE_CATALOGS = new Set([
+  "Catalog_НомераГТД",
   "Catalog_Контрагенты",
   PARTNERS,
   "Catalog_БанковскиеСчетаКонтрагентов",
@@ -576,7 +578,9 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
               ? stock(String(a.entitySet))(conn)
               : a.entitySet === NOMENCLATURE
                 ? nomenclature(conn)
-                : partners(conn),
+                : a.entitySet === "Catalog_НомераГТД"
+                  ? published("Catalog_НомераГТД")(conn)
+                  : partners(conn),
   },
   "write.counterparty.create_counterparty": { applies: () => true, ready: partners },
   "write.counterparty.create_partner": { applies: () => true, ready: partners },
@@ -586,6 +590,9 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.catalog.create_contract": { applies: () => true, ready: partners },
   "write.catalog.create_agreement": { applies: () => true, ready: partners },
   "write.catalog.create_nomenclature": { applies: () => true, ready: nomenclature },
+  // Номер ГТД (страна — у элемента) и характеристика (пока отказ) — решает сам инструмент.
+  "write.catalog.create_customs_declaration": { applies: () => true, ready: async () => true },
+  "write.catalog.create_characteristic": { applies: () => true, ready: async () => true },
   "write.catalog.update_nomenclature": { applies: () => true, ready: nomenclature },
   // Правка, копия и поля складских документов УТ — только этих четырёх документов (белый список полей — в trade-edit).
   ...Object.fromEntries(
@@ -658,6 +665,8 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
  * отказал с заменой (в Рознице их нет).
  */
 const UNF_CATALOGS = new Set([
+  "Catalog_НомераГТД",
+  "Catalog_ХарактеристикиНоменклатуры",
   "Catalog_Контрагенты",
   "Catalog_ДоговорыКонтрагентов",
   "Catalog_БанковскиеСчета",
@@ -684,6 +693,9 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   },
   "write.catalog.create_agreement": { applies: () => true, ready: async () => true },
   "write.catalog.create_nomenclature": { applies: () => true, ready: published("Catalog_Номенклатура") },
+  // Номер ГТД и характеристика: публикацию и устройство проверяет сам инструмент (отказ с причиной).
+  "write.catalog.create_customs_declaration": { applies: () => true, ready: async () => true },
+  "write.catalog.create_characteristic": { applies: () => true, ready: async () => true },
   // Наименование, полное наименование, артикул — те же поля, что в Бухгалтерии: общая ветка.
   "write.catalog.update_nomenclature": { applies: () => true, ready: published("Catalog_Номенклатура") },
   // Группы контрагентов и папки — иерархия справочников та же, что в Бухгалтерии: общие ветки.
@@ -1230,6 +1242,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerSettlementSettingsTools(server, ctx);
   registerCounterpartyGroupTools(server, ctx);
   registerAssemblyTools(server, ctx);
+  registerSupplierCatalogTools(server, ctx);
   registerPrompts(server, listed);
   registerApps(server);
 

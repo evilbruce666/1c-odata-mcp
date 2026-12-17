@@ -34,6 +34,8 @@ const ARGS: Record<string, Record<string, unknown>> = {
     person: id,
     expenses: [{ content: "Synthetic", amount: 1, expenseAccount: id }],
   },
+  "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
+  "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
   "write.warehouse.create_assembly": {
     warehouse: id,
     kitRef: id,
@@ -120,6 +122,8 @@ const ARGS: Record<string, Record<string, unknown>> = {
 };
 
 /** Инструменты Управления торговлей: в Бухгалтерии они законно отказывают, их журнал проверяется на снимке УТ. */
+/** Пишут только в Рознице (в Бухгалтерии и УТ — отказ): сверка после таймаута — в test/supplier-catalogs.test.ts. */
+const RETAIL_ONLY = new Set(["write.catalog.create_characteristic"]);
 const UT_TOOLS = new Set([
   "write.sales.create_customer_order",
   "write.purchase.create_supplier_order",
@@ -225,7 +229,7 @@ describe("сверка записи после потерянного ответ
     expect(journaled.filter((name) => !ARGS[name])).toEqual([]);
   });
 
-  it.each(journaled.filter((name) => ARGS[name]))("%s", async (name) => {
+  it.each(journaled.filter((name) => ARGS[name] && !RETAIL_ONLY.has(name)))("%s", async (name) => {
     const { conn, tools } = setup(UT_TOOLS.has(name) ? "ut11" : "bp30");
     const args = ARGS[name]!;
     const preview = await tools[name]!.handler({ ...args, confirm: false }, {});
