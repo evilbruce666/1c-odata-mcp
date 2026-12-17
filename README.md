@@ -163,6 +163,7 @@ MCP-клиент (Claude, Codex, Cursor…) ⇄ stdio ⇄ 1c-odata-mcp на ва
 - **По HTTP** (для бота или своего приложения) — только с токеном; запись — отдельным экземпляром с журналом на томе
   и инструментами поимённо — [docs/CONNECTING.md](docs/CONNECTING.md#запись-по-http).
 
+Что OData не умеет и как коннектор это закрывает без установки чего-либо в 1С — [docs/ODATA-LIMITS.md](docs/ODATA-LIMITS.md).
 Подробно — **[docs/WRITE.md](docs/WRITE.md)**, как включить запись — [docs/WRITE.md](docs/WRITE.md#как-включить-запись),
 об уязвимостях — [SECURITY.md](SECURITY.md).
 
