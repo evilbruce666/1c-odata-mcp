@@ -1,3 +1,4 @@
+import { requirePublished } from "../odata/publication.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -412,6 +413,8 @@ export async function createTradeSales(
         `Счёт-фактура ${kind === "issuedInvoice" ? "выданный" : "полученный"} создаётся на основании документа: укажите basisRef.`,
       );
     const baseSet = input.basisSet ?? (kind === "issuedInvoice" ? SALES_DOCS.shipment : SALES_DOCS.purchase);
+    // Имя основания задаёт пользователь: неизвестное — отказ до запроса, а не 404 от 1С.
+    if (input.basisSet) await requirePublished(conn, input.basisSet, "Документ-основание");
     const base = await conn.client.getEntity<ODataEntity>(
       `${baseSet}(${odataGuid(refGuid(input.basisRef!))})?$format=json`,
     );
@@ -507,6 +510,7 @@ export async function createTradeSales(
       refuse("Счёт клиенту: baseDocumentEntity указан без basisRef — укажите и сам документ-основание.");
     if (input.basisRef) {
       const basisSet = input.basisSet ?? SALES_DOCS.shipment;
+      if (input.basisSet) await requirePublished(conn, input.basisSet, "Документ-основание");
       // Тип основания пишется по basisSet, а 1С ссылку не проверяет: чужой GUID дал бы битую ссылку (ревью #77).
       try {
         await conn.client.getEntity(

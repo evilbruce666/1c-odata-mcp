@@ -6825,6 +6825,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           WRITE_DOCUMENTS.issuedInvoice,
           "Документ «Счёт-фактура выданный»",
         );
+        if (baseDocumentEntity) await requirePublished(conn, baseDocumentEntity, "Документ-основание");
         const baseSet =
           baseDocumentEntity ??
           (await requireEntity(
@@ -6908,6 +6909,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           WRITE_DOCUMENTS.receivedInvoice,
           "Документ «Счёт-фактура полученный»",
         );
+        if (baseDocumentEntity) await requirePublished(conn, baseDocumentEntity, "Документ-основание");
         const baseSet =
           baseDocumentEntity ??
           (await requireEntity(

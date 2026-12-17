@@ -813,6 +813,31 @@ describe("с заполненными необязательными аргум�
   });
 });
 
+/**
+ * Все инструменты на снимках УТ 11 и Розницы 3.0 с заполненными необязательными аргументами (чтение и предпросмотр
+ * записи): ни один не шлёт запрос к полю, которого в этой конфигурации нет, а отказ — понятный. Так в Рознице поля
+ * одноимённых регистров УТ давали 400 (живая rtl, 16.12.2026): проверка ловит класс до живой базы.
+ */
+describe.each(["ut11", "rtl30"] as const)(
+  "все инструменты с необязательными аргументами на снимке %s",
+  (schema) => {
+    it.each(manifest.tools.map((t) => [t.name, t] as const))("%s", async (name, tool) => {
+      for (const optional of [false, true]) {
+        const raw: Record<string, unknown> = { ...argsFor(tool, optional), ...OVERRIDES[name] };
+        for (const arg of [...(OPTIONAL_OMIT[name] ?? []), ...(optional ? [] : (FLAGS_OMIT[name] ?? []))])
+          delete raw[arg];
+        if (name.startsWith("write.")) raw.confirm = false;
+        const { fake, r, text } = await call(name, raw, schema);
+        expect(fake.violations, `${name}: запросы к полям, которых нет в схеме ${schema}`).toEqual([]);
+        if (r.isError) {
+          const kind = (r as { _meta?: Record<string, string> })._meta?.["odata-1c/errorKind"];
+          expect(UT_ALLOWED_ERRORS.has(kind ?? ""), `${name}: ${kind} — ${text.slice(0, 200)}`).toBe(true);
+        }
+      }
+    });
+  },
+);
+
 /** Инструменты, которые принимают любой документ: прогоняются по всем видам документов из маппинга. */
 const ANY_DOCUMENT: Record<string, string> = {
   "read.document.search_documents": "entitySet",
