@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
 import { verifyUnfGoodsMovements } from "../src/tools/unf-sales.js";
+import { verifyUnfMoneyMovements } from "../src/tools/unf-money.js";
 import { fake1C, type FakeQuery } from "./helpers/fake-1c.js";
 
 /**
@@ -92,6 +93,7 @@ function setup(o: { contracts?: Record<string, unknown>[] } = {}) {
               Ref_Key: /guid'([0-9a-f-]{36})'/.exec(f)?.[1] ?? SALE,
               Number: "АСФР-1",
               Контрагент_Key: f.includes(SALE) ? CP : OTHER,
+              Договор_Key: C2,
               Posted: true,
             },
           ];
@@ -343,5 +345,106 @@ describe("заказы и счёт Розницы", () => {
     expect(inv.sc["payload"]).not.toHaveProperty("ВидОперации");
     expect(inv.sc["payload"]).not.toHaveProperty("СтруктурнаяЕдиница_Key");
     expect(s.posts).toEqual([]);
+  });
+});
+
+describe("деньги Розницы: касса и банк по расчётам", () => {
+  const pay = { operationKind: "ОплатаПокупателя", amount: 400, counterpartyRef: CP };
+
+  it("поступление в кассу по накладной: вид операции Розницы, договор, документ расчётов — не аванс", async () => {
+    const s = setup();
+    const r = await s.call("write.money.create_cash_receipt", { ...pay, settlementDocRef: SALE });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    const p = r.sc["payload"] as Record<string, unknown> & {
+      РасшифровкаПлатежа: Array<Record<string, unknown>>;
+    };
+    expect(p).toMatchObject({ ВидОперации: "ОтПокупателя", Контрагент_Key: CP, СуммаДокумента: 400 });
+    expect(p.РасшифровкаПлатежа).toEqual([
+      {
+        LineNumber: "1",
+        Договор_Key: C2,
+        СуммаПлатежа: 400,
+        СуммаРасчетов: 400,
+        ПризнакАванса: false,
+        Документ: SALE,
+        Документ_Type: "StandardODATA.Document_РасходнаяНакладная",
+      },
+    ]);
+    const done = await s.call("write.money.create_cash_receipt", {
+      ...pay,
+      settlementDocRef: SALE,
+      confirm: true,
+      operationId: r.sc["operationId"],
+    });
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((x) => x.set)).toEqual(["Document_ПоступлениеВКассу"]);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("поступление на счёт без накладной — аванс с предупреждением; вид операции по умолчанию — от покупателя", async () => {
+    const s = setup();
+    const r = await s.call("write.money.create_payment", { amount: 50, counterpartyRef: CP });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect(r.sc["payload"]).toMatchObject({ ВидОперации: "ОтПокупателя" });
+    expect((r.sc["payload"] as { РасшифровкаПлатежа: unknown[] }).РасшифровкаПлатежа[0]).toMatchObject({
+      ПризнакАванса: true,
+    });
+    expect(r.text).toContain("авансом");
+  });
+
+  it.each([
+    ["write.money.create_cash_payment", { operationKind: "ПрочийРасход", amount: 10 }, "не создаётся"],
+    [
+      "write.money.create_bank_writeoff",
+      { operationKind: "ОплатаПоставщику", amount: 10, counterpartyRef: CP, corrAccount: "60.01" },
+      "corrAccount",
+    ],
+  ])("%s — отказ без записи", async (name, args, says) => {
+    const s = setup();
+    const r = await s.call(name, args);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(says);
+    expect(s.posts).toEqual([]);
+  });
+
+  it("settlementDocRef в Бухгалтерии — отказ", async () => {
+    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" }, { schema: "bp30" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const r = (await client.callTool({
+      name: "write.money.create_cash_receipt",
+      arguments: { ...pay, settlementDocRef: SALE },
+    })) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBe(true);
+    expect(r.content.map((c) => c.text).join("")).toContain("только для Розницы");
+  });
+
+  it.each([
+    ["оплата покупателя: деньги +, расчёты −", "Document_ПоступлениеВКассу", "ОтПокупателя", 1, -1],
+    ["оплата поставщику: деньги −, расчёты −", "Document_РасходСоСчета", "Поставщику", -1, -1],
+    ["возврат покупателю: деньги −, расчёты +", "Document_РасходИзКассы", "Покупателю", -1, 1],
+  ])("сверка: %s", async (_n, set, op, money, party) => {
+    const fake = fake1C({}, { schema: "rtl30" });
+    const DOC = "aaaaaaaa-0000-4000-8000-000000000088";
+    const inner = globalThis.fetch;
+    const rec = (sign: number) => [{ RecordType: sign > 0 ? "Receipt" : "Expense", Сумма: 400 }];
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = decodeURIComponent(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      const json = (v: unknown) =>
+        new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
+      if (url.includes("Recorder="))
+        return json({ RecordSet: url.includes("ДенежныеСредства") ? rec(money) : rec(party) });
+      if (url.includes(`${set}(guid'${DOC}')`))
+        return json({ Ref_Key: DOC, ВидОперации: op, СуммаДокумента: 400 });
+      return inner(input, init);
+    });
+    expect(await verifyUnfMoneyMovements(fake.ctx.db(), set, DOC, true)).toMatchObject({
+      movementsVerified: true,
+    });
+    vi.unstubAllGlobals();
   });
 });

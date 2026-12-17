@@ -66,8 +66,8 @@ describe("Розница: запись без ветки УНФ — отказ �
     ],
     ["write.entity.mark_for_deletion", { entitySet: "Document_ПеремещениеЗапасов", ref: id }],
     [
-      "write.money.create_cash_receipt",
-      { operationKind: "ОплатаПокупателя", amount: 1, counterpartyRef: id },
+      "write.money.create_payment_request",
+      { operationKind: "ОплатаПоставщику", amount: 1, counterpartyRef: id, payForm: "bank" },
     ],
   ] as const)("%s", async (name, args) => {
     const { fake, call } = setup("rtl30", {

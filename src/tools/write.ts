@@ -75,6 +75,7 @@ import {
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
+import { createUnfMoney, type UnfMoneyKind, verifyUnfMoneyMovements } from "./unf-money.js";
 import {
   createUnfGoods,
   type UnfGoodsKind,
@@ -3553,6 +3554,65 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   };
   /** Документ продаж или закупок УТ: сборщик trade-sales; undefined — Бухгалтерия, как раньше. */
   /**
+   * Розница и УНФ: деньги — касса и банк по расчётам с покупателями и поставщиками (unf-money.ts). Параметры
+   * Бухгалтерии и УТ, которых у документа Розницы нет, — отказ; settlementDocRef вне Розницы — отказ.
+   */
+  const UNF_MONEY_KEYS = new Set([
+    "database",
+    "organization",
+    "operationKind",
+    "amount",
+    "counterpartyRef",
+    "contractRef",
+    "settlementDocRef",
+    "cashRef",
+    "cashflowItemRef",
+    "purposeText",
+    "basis",
+    "date",
+    "comment",
+    "confirm",
+    "operationId",
+    "responsibleRef",
+  ]);
+  const unfMoney = async (conn: Connection, kind: UnfMoneyKind, a: Record<string, unknown>) => {
+    if (!(await unfRetail(conn))) {
+      if (a["settlementDocRef"] !== undefined)
+        return fail(
+          "settlementDocRef — только для Розницы и УНФ (здесь расчёты — по договору или settlementLines). Ничего не записано.",
+        );
+      return undefined;
+    }
+    const used = Object.entries(a)
+      .filter(([k, v]) => v !== undefined && !UNF_MONEY_KEYS.has(k))
+      .map(([k]) => k);
+    if (used.length)
+      return fail(
+        `В Рознице и УНФ у денежного документа нет того, что задают параметры ${used.join(", ")}: уберите их. Ничего не записано.`,
+      );
+    const str = (k: string) => (typeof a[k] === "string" ? (a[k] as string) : undefined);
+    return createUnfMoney(
+      conn,
+      kind,
+      {
+        organization: str("organization"),
+        operationKind: str("operationKind"),
+        amount: Number(a["amount"]),
+        counterpartyRef: str("counterpartyRef"),
+        contractRef: str("contractRef"),
+        settlementDocRef: str("settlementDocRef"),
+        cashRef: str("cashRef"),
+        cashflowItemRef: str("cashflowItemRef"),
+        purposeText: str("purposeText"),
+        basis: str("basis"),
+        date: str("date"),
+        comment: str("comment"),
+      },
+      a["confirm"] === true,
+    );
+  };
+
+  /**
    * Розница и УНФ: приходная и расходная накладные (unf-sales.ts). Параметры Бухгалтерии и УТ, которых у накладной
    * Розницы нет, — отказ, а не тихая потеря; comment — в комментарий документа.
    */
@@ -3845,7 +3905,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyStockMovements(conn, entitySet, guid, post)) ??
           (await verifyMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifySalesMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfGoodsMovements(conn, entitySet, guid, post));
+          (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
+          (await verifyUnfMoneyMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
@@ -6244,6 +6305,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Бухгалтерия, эквайринг («ПоступленияОтПродажПоПлатежнымКартамИБанковскимКредитам»): комиссия банка; amount — сумма, поступившая на счёт. При комиссии — corrAccount (счёт расходов, напр. «91.02») и otherItemRef",
           ),
+        settlementDocRef: z
+          .string()
+          .trim()
+          .regex(GUID_RE, "Ref_Key (GUID)")
+          .optional()
+          .describe(
+            "Розница и УНФ: Ref_Key накладной, которую закрывает оплата (расходная — от покупателя, приходная — поставщику); без неё — аванс по договору",
+          ),
         settlementLines: settlementLinesField,
         ...tradeMoneyFields,
         confirm: confirmField,
@@ -6253,6 +6322,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.money.create_payment", async () => {
         const conn = ctx.db(a.database);
+        const unf = await unfMoney(conn, "bankIn", a);
+        if (unf) return unf;
         const trade = await tradeMoney(conn, "bankIn", a);
         if (trade) return trade;
         noTradeMoney(a);
@@ -6703,6 +6774,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Бухгалтерия, «ПереводНаДругойСчет» (ОБЯЗАТЕЛЕН): счёт-получатель — банковский счёт той же организации, Ref_Key, номер или часть названия",
           ),
+        settlementDocRef: z
+          .string()
+          .trim()
+          .regex(GUID_RE, "Ref_Key (GUID)")
+          .optional()
+          .describe(
+            "Розница и УНФ: Ref_Key накладной, которую закрывает оплата (расходная — от покупателя, приходная — поставщику); без неё — аванс по договору",
+          ),
         settlementLines: settlementLinesField,
         personBankAccount: personBankAccountField,
         ...tradeMoneyFields,
@@ -6713,6 +6792,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.money.create_bank_writeoff", async () => {
         const conn = ctx.db(a.database);
+        const unf = await unfMoney(conn, "bankOut", a);
+        if (unf) return unf;
         // Счёт карты — только у перечисления подотчётному лицу в Бухгалтерии; иначе он пропал бы молча.
         if (a.personBankAccount && !ACCOUNTABLE_BY_DOC.bankOut.some((k) => k === a.operationKind))
           return fail(
@@ -6861,6 +6942,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   const cashDocInput = {
     database: databaseField,
     organization: organizationField,
+    settlementDocRef: z
+      .string()
+      .trim()
+      .regex(GUID_RE, "Ref_Key (GUID)")
+      .optional()
+      .describe(
+        "Розница и УНФ: Ref_Key накладной, которую закрывает оплата (расходная — от покупателя, приходная — поставщику); без неё — аванс по договору",
+      ),
     operationKind: z.string().describe("Вид операции (ОБЯЗАТЕЛЬНО, не угадывать)"),
     amount: z.number().positive().describe("Сумма"),
     cashRef: z.string().optional().describe("Ref_Key кассы организации (СчетКасса)"),
@@ -6978,6 +7067,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.money.create_cash_receipt", async () => {
         const conn = ctx.db(a.database);
+        const unf = await unfMoney(conn, "cashIn", a);
+        if (unf) return unf;
         const trade = await tradeMoney(conn, "cashIn", a);
         if (trade) return trade;
         noTradeMoney(a);
@@ -7009,6 +7100,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.money.create_cash_payment", async () => {
         const conn = ctx.db(a.database);
+        const unf = await unfMoney(conn, "cashOut", a);
+        if (unf) return unf;
         const trade = await tradeMoney(conn, "cashOut", a);
         if (trade) return trade;
         noTradeMoney(a);

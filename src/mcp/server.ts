@@ -1,6 +1,7 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { UNF_GOODS_SETS } from "../tools/unf-sales.js";
+import { UNF_MONEY_SETS } from "../tools/unf-money.js";
 import { registerSettlementSettingsTools } from "../tools/settlement-settings.js";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -712,12 +713,19 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: published("Document_ЗаказПоставщику"),
   },
+  "write.money.create_cash_receipt": { applies: () => true, ready: published("Document_ПоступлениеВКассу") },
+  "write.money.create_cash_payment": { applies: () => true, ready: published("Document_РасходИзКассы") },
+  "write.money.create_payment": { applies: () => true, ready: published("Document_ПоступлениеНаСчет") },
+  "write.money.create_bank_writeoff": { applies: () => true, ready: published("Document_РасходСоСчета") },
   "write.document.post_document": {
-    applies: (a) => UNF_GOODS_SETS.has(String(a.entitySet)),
+    applies: (a) => UNF_GOODS_SETS.has(String(a.entitySet)) || UNF_MONEY_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
   "write.entity.mark_for_deletion": {
-    applies: (a) => UNF_CATALOGS.has(String(a.entitySet)) || UNF_GOODS_SETS.has(String(a.entitySet)),
+    applies: (a) =>
+      UNF_CATALOGS.has(String(a.entitySet)) ||
+      UNF_GOODS_SETS.has(String(a.entitySet)) ||
+      UNF_MONEY_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
 };
@@ -730,7 +738,9 @@ const UNF_WRITE_HINT =
   "(write.counterparty.create_group, set_group; write.entity.create_folder, move_to_folder для контрагентов и " +
   "номенклатуры), накладные (write.purchase.create_purchase, write.sales.create_shipment, " +
   "write.warehouse.create_return_from_customer, create_return_to_supplier), заказы и счёт " +
-  "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order; проведение — " +
+  "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order), деньги по расчётам с " +
+  "покупателями и поставщиками (write.money.create_cash_receipt, create_cash_payment, create_payment, " +
+  "create_bank_writeoff; проведение — " +
   "write.document.post_document) и пометка на удаление этих справочников и документов (write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */

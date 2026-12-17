@@ -118,6 +118,24 @@ function entityFields(set: string, schema: FakeSchema = "bp30"): Map<string, str
 const operationKinds = (): Set<string> =>
   new Set([...bp30Enums()].filter(([n]) => n.startsWith("ВидыОпераций")).flatMap(([, v]) => [...v]));
 
+/**
+ * Вид операции документа по перечислению «ВидыОпераций<Документ>» снимка (Розница: у каждого документа своё) —
+ * строже общего множества БП. undefined — у документа своего перечисления в снимке нет.
+ */
+const docKindCache = new Map<string, Set<string> | null>();
+function documentKinds(schema: FakeSchema, base: string): Set<string> | undefined {
+  const key = `${schema}:${base}`;
+  if (!docKindCache.has(key)) {
+    const name = `ВидыОпераций${base.replace(/^Document_/, "")}`;
+    const m = new RegExp(`<EnumType Name="${name}"[\\s\\S]*?<\\/EnumType>`).exec(SCHEMAS[schema].xml);
+    docKindCache.set(
+      key,
+      m ? new Set([...m[0].matchAll(/<Member Name="([^"]+)"/g)].map((x) => x[1]!)) : null,
+    );
+  }
+  return docKindCache.get(key) ?? undefined;
+}
+
 /** Синтетическое значение по типу Edm (ключи — тот же GUID, чтобы проверки «тот ли объект» проходили). */
 const EMPTY_GUID = "00000000-0000-0000-0000-000000000000";
 
@@ -392,7 +410,8 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
           for (const row of value as Record<string, unknown>[])
             for (const k of Object.keys(row ?? {})) if (!section?.has(k)) return bad(`строка ${key}`, k);
         }
-        if (key === "ВидОперации" && typeof value === "string" && !kinds.has(value)) {
+        const own = schema === "bp30" ? undefined : documentKinds(schema, base);
+        if (key === "ВидОперации" && typeof value === "string" && !(own ?? kinds).has(value)) {
           violations.push(`${method} ${base}: вид операции «${value}» не входит ни в одно перечисление`);
           return odataError(500, `Перечисление 'ВидыОпераций' не содержит элемент '${value}'`);
         }
