@@ -20,10 +20,10 @@ const size = (names: (n: string) => boolean) =>
       .filter((t) => names(t.name))
       .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
   ).length;
-/** Инструмент → [клетка Бухгалтерии, клетка УТ] из таблиц SUPPORT.md. */
+/** Инструмент → [клетка Бухгалтерии, клетка УТ, клетка Розницы] из таблиц SUPPORT.md. */
 const support = new Map(
-  [...readFileSync("docs/SUPPORT.md", "utf8").matchAll(/^\| `([\w.]+)` \| ([^|]+) \| ([^|]+) \|$/gm)].map(
-    (m) => [m[1]!, [m[2]!, m[3]!] as const],
+  [...readFileSync("docs/SUPPORT.md", "utf8").matchAll(/^\| `([\w.]+)` \|(.*)\|$/gm)].map(
+    (m) => [m[1]!, m[2]!.split(" | ").map((c) => c.trim())] as const,
   ),
 );
 

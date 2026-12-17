@@ -5,7 +5,7 @@ import { createServer } from "../src/mcp/server.js";
 import { fake1C } from "./helpers/fake-1c.js";
 
 /**
- * docs/SUPPORT.md — мерило «полной поддержки»: у каждого инструмента обе клетки (Бухгалтерия, УТ) заполнены одним из
+ * docs/SUPPORT.md — мерило «полной поддержки»: у каждого инструмента клетки всех конфигураций (Бухгалтерия, УТ, Розница) заполнены одним из
  * пяти видов, а итог по видам совпадает с таблицами. Новый инструмент без строки или пустая клетка — красный тест.
  */
 const KINDS = ["вживую", "отказ по замыслу", "исключение", "только подделка", "не сделано"] as const;
@@ -20,9 +20,11 @@ async function toolNames(): Promise<string[]> {
   return (await client.listTools()).tools.map((t) => t.name);
 }
 
-const rows = [...DOC.matchAll(/^\| `([a-z_.]+)` \| (.*) \| (.*) \|$/gm)].map((m) => ({
+/** Конфигурации — колонки таблиц, по порядку. */
+const CONFIGS = ["Бухгалтерия 3.0", "Управление торговлей 11", "Розница 3.0"] as const;
+const rows = [...DOC.matchAll(/^\| `([a-z_.]+)` \|(.*)\|$/gm)].map((m) => ({
   tool: m[1]!,
-  cells: [m[2]!.trim(), m[3]!.trim()] as const,
+  cells: m[2]!.split(" | ").map((c) => c.trim()),
 }));
 const kindOf = (cell: string) => KINDS.find((k) => cell.startsWith(k));
 
@@ -32,8 +34,9 @@ describe("docs/SUPPORT.md — поддержка по конфигурациям
     expect(rows.map((r) => r.tool).sort()).toEqual(names);
   });
 
-  it("обе клетки заполнены одним из пяти видов; у всех, кроме «не сделано», причина или база с датой", () => {
-    for (const { tool, cells } of rows)
+  it("клетки всех конфигураций заполнены одним из пяти видов; у всех, кроме «не сделано», причина или база с датой", () => {
+    for (const { tool, cells } of rows) {
+      expect(cells.length, tool).toBe(CONFIGS.length);
       for (const cell of cells) {
         const kind = kindOf(cell);
         expect(kind, `${tool}: «${cell}»`).toBeDefined();
@@ -42,15 +45,14 @@ describe("docs/SUPPORT.md — поддержка по конфигурациям
           expect(cell, tool).toMatch(/^исключение \(решение владельца \d{2}\.\d{2}\.\d{4}: .{5,}\)$/);
         else if (kind !== "не сделано") expect(cell, tool).toMatch(/^[^(]+ \(.{5,}\)$/);
       }
+    }
   });
 
   it("итог по видам совпадает с таблицами", () => {
-    for (const [i, label] of ["Бухгалтерия 3.0", "Управление торговлей 11"].entries()) {
+    for (const [i, label] of CONFIGS.entries()) {
       const line = new RegExp(`^- ${label}: (.+)\\.$`, "m").exec(DOC)?.[1];
       expect(line, label).toBeDefined();
-      const expected = KINDS.map(
-        (k) => `${k} ${rows.filter((r) => kindOf(r.cells[i as 0 | 1]) === k).length}`,
-      );
+      const expected = KINDS.map((k) => `${k} ${rows.filter((r) => kindOf(r.cells[i] ?? "") === k).length}`);
       expect(line).toBe(expected.join(", "));
     }
   });

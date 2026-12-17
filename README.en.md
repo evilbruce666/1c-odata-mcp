@@ -31,7 +31,10 @@ you don't read Russian, your assistant can read it for you.
   settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
 - **1C:Integrated Automation 2, ERP 2** — expected to work with both tool groups; not yet verified on a live base and
   not part of the full-support claim.
-- **Other and customised configurations** (UNF, ZUP, Retail and others) — documents, catalogs and the schema; no
+- **1C:Retail 3.0** (UNF family) — read: stock with reserve and incoming, inventory value, sales by store and item with
+  margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
+  orders, prices; every answer checked against the 1C registers on the Retail demo base. Write is refused for now.
+- **Other and customised configurations** (UNF, ZUP and others) — documents, catalogs and the schema; no
   dedicated analytics for them.
 
 98 tools (48 read/analytics + 50 write), each with an `outputSchema`; names are `<read|write>.<category>.<name>`.
