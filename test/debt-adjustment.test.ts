@@ -34,18 +34,20 @@ const USD = "aaaaaaaa-0000-4000-8000-00000000cc01";
 const OBJ_A2 = "aaaaaaaa-0000-4000-8000-00000000d0a3";
 const A2 = "aaaaaaaa-0000-4000-8000-00000000da03";
 const SALE_USD = "aaaaaaaa-0000-4000-8000-00000000dd04";
-/** Приходная накладная — возврат от покупателя A: движение в расчётах с покупателями, а не с поставщиками. */
+/** Приходная накладная — возврат от покупателя A: остатка за ним самим нет (его движение — по отгрузке). */
 const RETURN = "aaaaaaaa-0000-4000-8000-00000000dd05";
+/** Поступление от покупателя A, закрывшее отгрузку: движение «долг» по отгрузке, своего остатка нет. */
+const CASH_CLOSED = "aaaaaaaa-0000-4000-8000-00000000dd06";
 /**
- * Движения документов Розницы в регистрах расчётов: [регистр, документ, контрагент, договор, вид]. По ним инструмент
- * определяет сторону и вид остатка строки (ревью 1.5.0, раунд 2: по типу документа сторону не узнать).
+ * Открытые остатки, которые числятся за документом (измерение «Документ» регистра расчётов): [регистр, документ,
+ * контрагент, договор, вид, остаток]. Долг — положительный, аванс — отрицательный, как в живой rtl. По ним инструмент
+ * проверяет сторону, вид и сумму строки (ревью 1.5.0: ни тип документа, ни движения регистратора этого не дают).
  */
-const SETTLEMENTS: Array<[string, string, string, string, "Долг" | "Аванс"]> = [
-  ["РасчетыСПокупателями", SALE, A, A_BUY, "Долг"],
-  ["РасчетыСПокупателями", SALE_USD, A, A_USD, "Долг"],
-  ["РасчетыСПокупателями", CASH_IN, A, A_BUY, "Аванс"],
-  ["РасчетыСПокупателями", RETURN, A, A_BUY, "Долг"],
-  ["РасчетыСПоставщиками", PURCHASE, B, B_SUP, "Долг"],
+const BALANCES: Array<[string, string, string, string, "Долг" | "Аванс", number]> = [
+  ["РасчетыСПокупателями", SALE, A, A_BUY, "Долг", 100],
+  ["РасчетыСПокупателями", SALE_USD, A, A_USD, "Долг", 100],
+  ["РасчетыСПокупателями", CASH_IN, A, A_BUY, "Аванс", -50],
+  ["РасчетыСПоставщиками", PURCHASE, B, B_SUP, "Долг", 100],
 ];
 const TOOL = "write.money.create_debt_adjustment";
 
@@ -115,6 +117,20 @@ function setup(
       schema,
       ...(o.hidden ? { hidden: o.hidden } : {}),
       data: (q) => {
+        // Остаток регистра расчётов Розницы по документу, контрагенту, договору и виду (Condition виртуальной таблицы).
+        if (q.fn === "Balance" && /РасчетыСП(окупателями|оставщиками)$/.test(q.base)) {
+          const cond = q.args["Condition"] ?? "";
+          const doc = /Документ eq cast\(guid'([0-9a-f-]{36})'/.exec(cond)?.[1];
+          const kind = /ТипРасчетов eq '([^']+)'/.exec(cond)?.[1];
+          return BALANCES.filter(
+            ([reg, d, cp, ct, k]) =>
+              q.base === `AccumulationRegister_${reg}` &&
+              d === doc &&
+              cond.includes(cp) &&
+              cond.includes(ct) &&
+              k === kind,
+          ).map(([, , , , , СуммаBalance]) => ({ СуммаBalance }));
+        }
         if (q.fn) return undefined;
         // Счёт 76.09 с субконто «Контрагенты»: отказ по субконто называет параметр инструмента.
         if (q.base === "ChartOfAccounts_Хозрасчетный" && o.chart76)
@@ -151,7 +167,8 @@ function setup(
           return [unfDoc(SALE, A, A_BUY), unfDoc(SALE_USD, A, A_USD)];
         if (q.base === "Document_ПриходнаяНакладная")
           return [unfDoc(PURCHASE, B, B_SUP), unfDoc(RETURN, A, A_BUY)];
-        if (q.base === "Document_ПоступлениеВКассу") return [unfDoc(CASH_IN, A, A_BUY, true)];
+        if (q.base === "Document_ПоступлениеВКассу")
+          return [unfDoc(CASH_IN, A, A_BUY, true), unfDoc(CASH_CLOSED, A, A_BUY, true)];
         if (
           ["Document_РасходИзКассы", "Document_ПоступлениеНаСчет", "Document_РасходСоСчета"].includes(q.base)
         )
@@ -160,21 +177,6 @@ function setup(
         if (q.base === "Document_ВзаимозачетЗадолженности" && q.params.get("$select") === "СуммаДокумента")
           return [{ Ref_Key: DOC, СуммаДокумента: 15 }];
         // Движения — только в расчётах с клиентами (перенос долга клиента), в других регистрах пусто.
-        // Проверка строки Розницы: есть ли у документа движение этой стороны, контрагента, договора и вида.
-        const filter = q.params.get("$filter") ?? "";
-        if (q.base.endsWith("_RecordType") && filter.includes("ТипРасчетов")) {
-          const doc = /Recorder eq cast\(guid'([0-9a-f-]{36})'/.exec(filter)?.[1];
-          const kind = /ТипРасчетов eq '([^']+)'/.exec(filter)?.[1];
-          const hit = SETTLEMENTS.some(
-            ([reg, d, cp, ct, k]) =>
-              q.base === `AccumulationRegister_${reg}_RecordType` &&
-              d === doc &&
-              filter.includes(cp) &&
-              filter.includes(ct) &&
-              k === kind,
-          );
-          return hit ? [{ Сумма: 1 }] : [];
-        }
         if (q.base.endsWith("_RecordType") && o.movements)
           return q.base === "AccumulationRegister_РасчетыСКлиентами_RecordType"
             ? o.movements.map((Сумма) => ({ Сумма, Active: true }))
@@ -416,7 +418,7 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
       creditor: side(B, [{ documentRef: PURCHASE, amount: 1 }]),
     });
     expect(side1.isError).toBe(true);
-    expect(side1.text).toContain("нет долга в расчётах покупателя");
+    expect(side1.text).toContain("нет открытого долга в расчётах покупателя");
     // Возврат от покупателя — приходная накладная, но расчёты у неё с покупателем: в строке поставщика — отказ
     // (раунд 2: 1С такой взаимозачёт проводила, у покупателя появлялся остаток в расчётах с поставщиками).
     const ret = await s.call(TOOL, {
@@ -425,7 +427,7 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
       creditor: side(A, [{ documentRef: RETURN, amount: 1 }]),
     });
     expect(ret.isError).toBe(true);
-    expect(ret.text).toContain("нет долга в расчётах поставщика");
+    expect(ret.text).toContain("нет открытого долга в расчётах поставщика");
     // Платёж, закрывший долг, — не аванс.
     const adv = await s.call(TOOL, {
       operation: "advance_offset",
@@ -434,7 +436,29 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
       debt: side(A, [{ documentRef: SALE, amount: 1 }]),
     });
     expect(adv.isError).toBe(true);
-    expect(adv.text).toContain("нет аванса");
+    expect(adv.text).toContain("нет открытого аванса");
+    // Раунд 3 (новый способ): возврат и платёж, закрывший отгрузку, двигают долг по отгрузке, но своего остатка у них
+    // нет — в строке долга покупателя тоже отказ (по движениям регистратора они проходили).
+    for (const documentRef of [RETURN, CASH_CLOSED]) {
+      const r = await s.call(TOOL, {
+        operation: "offset",
+        debtor: side(A, [{ documentRef, amount: 1 }]),
+        creditor: side(B, [{ documentRef: PURCHASE, amount: 1 }]),
+      });
+      expect(r.isError, documentRef).toBe(true);
+      expect(r.text).toContain("нет открытого долга в расчётах покупателя");
+    }
+    // Сумма строк по документу больше его остатка — отказ до записи (1С не провела бы без пояснения).
+    const over = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(A, [
+        { documentRef: SALE, amount: 60 },
+        { documentRef: SALE, amount: 50 },
+      ]),
+      creditor: side(B, [{ documentRef: PURCHASE, amount: 110 }]),
+    });
+    expect(over.isError).toBe(true);
+    expect(over.text).toContain("сумма больше остатка");
     // Справочник «Валюты» в Рознице не опубликован (живая rtl и снимок): валюту не с чем сравнить — заметка, не отказ.
     const usd = await s.call(TOOL, {
       operation: "offset",
@@ -630,7 +654,7 @@ describe("Розница: Корректировка долга", () => {
       debt: side(A, [{ documentRef: SALE, amount: 12 }]),
     });
     expect(swapped.isError).toBe(true);
-    expect(swapped.text).toContain("нет аванса");
+    expect(swapped.text).toContain("нет открытого аванса");
   });
 
   it("без документа, чужой документ, списание, перенос аванса — отказ", async () => {

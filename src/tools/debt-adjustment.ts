@@ -114,6 +114,16 @@ const refuse = (message: string): never => {
   throw new InputError(`${message} Ничего не записано.`);
 };
 
+/**
+ * Рубль — один раз за вызов инструмента (читали его до семи раз: стороны, шапка, заметка, договоры — ревью 1.5.0).
+ * Сбрасывается в начале createDebtAdjustment.
+ */
+const rubles = new WeakMap<Connection, Promise<string | undefined>>();
+const rubOf = (conn: Connection): Promise<string | undefined> => {
+  if (!rubles.has(conn)) rubles.set(conn, resolveDefaultCurrency(conn));
+  return rubles.get(conn)!;
+};
+
 type Config = "accounting" | "trade" | "unf";
 async function configOf(conn: Connection): Promise<Config> {
   if (await unfRetail(conn)) return "unf";
@@ -295,7 +305,7 @@ async function bpRows(
   debitBalance: boolean,
   opts: { balance?: Balance | undefined; to?: string | undefined } = {},
 ): Promise<{ rows: Record<string, unknown>[]; balances: Set<Balance> }> {
-  const rub = await resolveDefaultCurrency(conn);
+  const rub = await rubOf(conn);
   const rows: Record<string, unknown>[] = [];
   const balances = new Set<Balance>();
   for (const [i, l] of side.lines.entries()) {
@@ -449,7 +459,7 @@ async function bpPayload(
     Date: await docDate(conn, a.date),
     ВидОперации: operation,
     Организация_Key: org,
-    ВалютаДокумента_Key: await resolveDefaultCurrency(conn),
+    ВалютаДокумента_Key: await rubOf(conn),
     КурсДокумента: 1,
     КратностьДокумента: "1",
     КонтрагентДебитор_Key: guid(debtor),
@@ -463,7 +473,7 @@ async function bpPayload(
     ...(deb.length ? { ДебиторскаяЗадолженность: deb } : {}),
     ...(kr.length ? { КредиторскаяЗадолженность: kr } : {}),
   };
-  if (!(await resolveDefaultCurrency(conn)))
+  if (!(await rubOf(conn)))
     notes.push(
       "Валюта договоров не проверена: рубль в справочнике «Валюты» не найден — коннектор считает расчёты рублёвыми.",
     );
@@ -558,7 +568,7 @@ async function utObject(
     ref: String(obj["Ref_Key"]),
     type: type as UtObject["type"],
     partner: String(obj["Партнер_Key"] ?? ""),
-    currency: String(obj["ВалютаВзаиморасчетов_Key"] ?? (await resolveDefaultCurrency(conn)) ?? ""),
+    currency: String(obj["ВалютаВзаиморасчетов_Key"] ?? (await rubOf(conn)) ?? ""),
   };
 }
 
@@ -744,12 +754,11 @@ async function utPayload(
 
 // ───────────────────────────── Розница и УНФ ─────────────────────────────
 
-/** Документы расчётов Розницы: накладные — долг, платежи — аванс. */
 /**
  * Где искать документ расчётов строки. Сторону и вид остатка тип документа НЕ определяет: у приходной накладной бывает
  * возврат от покупателя, у поступления в кассу — операция «От поставщика», у расхода — «Прочие расчёты» (ревью 1.5.0,
- * раунд 2: такой документ 1С проводила, и у покупателя появлялся остаток в расчётах с поставщиками). Сторону задают
- * движения самого документа в регистре расчётов — см. unfSettlementOf.
+ * раунд 2: такой документ 1С проводила, и у покупателя появлялся остаток в расчётах с поставщиками). Сторону и вид
+ * задаёт открытый остаток, который числится за самим документом, — см. unfOpenBalance.
  */
 type Party = "customer" | "supplier";
 const UNF_DOCS: ReadonlyArray<{ set: string; payment: boolean }> = [
@@ -767,27 +776,31 @@ const PARTY_REGISTER: Record<Party, string> = {
 };
 
 /**
- * Есть ли у документа движение нужной стороны и вида (долг или аванс) по этому контрагенту и договору: именно этот
- * остаток и закрывает корректировка долга. Нет движения — строка не той стороны или не того вида, отказ до записи.
+ * Открытый остаток, который числится за самим документом: нужной стороны (регистр расчётов с покупателями или с
+ * поставщиками), вида (долг — положительный, аванс — отрицательный), по этому контрагенту и договору. Так заполняет
+ * строки кнопка «Заполнить» формы 1С. Движение регистратора не годится: платёж, закрывший накладную, пишет долг по
+ * накладной, возврат — по отгрузке (ревью 1.5.0, третья находка класса; решение владельца — проверка по остатку).
+ * 0 — остатка нет.
  */
-async function unfSettlementOf(
+async function unfOpenBalance(
   conn: Connection,
   d: { set: string; ref: string },
   counterparty: string,
   contract: string,
   party: Party,
   advance: boolean,
-): Promise<boolean> {
+): Promise<number> {
+  const condition =
+    `Документ eq cast(guid'${guid(d.ref)}', '${d.set}') and Контрагент_Key eq guid'${guid(counterparty)}' ` +
+    `and Договор_Key eq guid'${contract}' and ТипРасчетов eq '${advance ? "Аванс" : "Долг"}'`;
   const { value } = await conn.client.getCollection<ODataEntity>(
-    `${PARTY_REGISTER[party]}_RecordType${buildQuery({
-      filter:
-        `Recorder eq cast(guid'${guid(d.ref)}', '${d.set}') and Контрагент_Key eq ${odataGuid(guid(counterparty))} ` +
-        `and Договор_Key eq ${odataGuid(contract)} and ТипРасчетов eq '${advance ? "Аванс" : "Долг"}'`,
-      select: ["Сумма"],
-      top: 1,
+    `${PARTY_REGISTER[party]}/Balance(Condition='${condition.replace(/'/g, "''")}')${buildQuery({
+      select: ["СуммаBalance"],
     })}`,
   );
-  return value.length > 0;
+  const balance = cents(value.reduce((t, r) => t + Number(r["СуммаBalance"] ?? 0), 0));
+  const open = advance ? -balance : balance;
+  return open > 0 ? open / 100 : 0;
 }
 
 interface UnfDoc {
@@ -869,8 +882,10 @@ async function unfRows(
   party: Party,
 ): Promise<Record<string, unknown>[]> {
   const rows: Record<string, unknown>[] = [];
-  const rub = await resolveDefaultCurrency(conn);
+  const rub = await rubOf(conn);
   const checked = new Set<string>();
+  /** Сумма строк по одному документу и договору, в копейках: не больше открытого остатка. */
+  const used = new Map<string, number>();
   for (const [i, l] of side.lines.entries()) {
     const where = lineText(name, i);
     if (!l.documentRef)
@@ -895,11 +910,18 @@ async function unfRows(
           ? `${where}: в платеже несколько договоров — укажите contractRef одного из них.`
           : `${where}: у документа нет договора — по нему нет расчётов.`,
       );
-    if (!(await unfSettlementOf(conn, d, side.counterpartyRef, contract!, party, advance)))
+    const key = `${d.ref}|${contract}`;
+    const open = await unfOpenBalance(conn, d, side.counterpartyRef, contract!, party, advance);
+    if (!open)
       refuse(
-        `${where}: у документа ${d.set.replace("Document_", "")} нет ${advance ? "аванса" : "долга"} в расчётах ` +
-          `${PARTY_TEXT[party]} по этому контрагенту и договору — здесь нужен документ, который его записал ` +
+        `${where}: за документом ${d.set.replace("Document_", "")} нет открытого ${advance ? "аванса" : "долга"} ` +
+          `в расчётах ${PARTY_TEXT[party]} по этому контрагенту и договору — нужен документ с остатком ` +
           `(${party === "customer" ? (advance ? "оплата от покупателя" : "продажа покупателю") : advance ? "оплата поставщику" : "поступление от поставщика"}).`,
+      );
+    used.set(key, cents((used.get(key) ?? 0) / 100 + l.amount));
+    if (used.get(key)! > cents(open))
+      refuse(
+        `${where}: по документу открыто ${open}, а в строках — ${used.get(key)! / 100}: сумма больше остатка.`,
       );
     if (rub && !checked.has(contract!)) {
       checked.add(contract!);
@@ -1006,14 +1028,13 @@ async function unfPayload(
   return {
     payload,
     notes: [
-      ...((await resolveDefaultCurrency(conn))
+      ...((await rubOf(conn))
         ? []
         : [
             "Валюта договоров не проверена: справочник «Валюты» не опубликован в OData — коннектор считает расчёты " +
               "рублёвыми; по валютному договору оформите корректировку в 1С.",
           ]),
-      "Договор строки — из её документа расчётов. Сумма строки не должна быть больше остатка по документу: иначе 1С " +
-        "документ не проведёт (без пояснения через OData).",
+      "Договор строки — из её документа расчётов; сторона, вид и сумма строки сверены с открытым остатком документа.",
       "Документ создаётся непроведённым; провести — write.document.post_document (сверяет движения по расчётам).",
     ],
   };
@@ -1029,7 +1050,7 @@ async function unfContract(
   let c: ODataEntity;
   try {
     c = await conn.client.getEntity<ODataEntity>(
-      `Catalog_ДоговорыКонтрагентов(${odataGuid(guid(ref))})${buildQuery({ select: ["Owner", "Организация_Key", "ВидДоговора", "DeletionMark"] })}`,
+      `Catalog_ДоговорыКонтрагентов(${odataGuid(guid(ref))})${buildQuery({ select: ["Owner", "Организация_Key", "ВидДоговора", "DeletionMark", "ВалютаРасчетов_Key"] })}`,
     );
   } catch {
     return refuse(`toContractRef: договор ${ref} не найден.`);
@@ -1037,8 +1058,10 @@ async function unfContract(
   if (c["DeletionMark"] === true) refuse("toContractRef: договор помечен на удаление.");
   if (!same(c["Owner"], owner)) refuse("toContractRef: договор принадлежит не контрагенту to.");
   if (!same(c["Организация_Key"], org)) refuse("toContractRef: договор другой организации.");
-  const rub = await resolveDefaultCurrency(conn);
-  if (rub) await unfCurrency(conn, guid(ref), rub, "toContractRef");
+  const rub = await rubOf(conn);
+  const cur = String(c["ВалютаРасчетов_Key"] ?? "");
+  if (rub && cur && !/^0{8}-/.test(cur) && !same(cur, rub))
+    refuse("toContractRef: договор в валюте — курс коннектор не подбирает; оформите корректировку в 1С.");
   const want = customer ? "СПокупателем" : "СПоставщиком";
   if (c["ВидДоговора"] !== want)
     refuse(`toContractRef: нужен договор вида ${want}, а этот — ${String(c["ВидДоговора"])}.`);
@@ -1052,6 +1075,7 @@ export async function createDebtAdjustment(
   confirm: boolean,
 ): Promise<CallToolResult> {
   checkShape(a);
+  rubles.delete(conn);
   const config = await configOf(conn);
   const org = await resolveOrgRef(conn, a.organization);
   if (config === "accounting") {
