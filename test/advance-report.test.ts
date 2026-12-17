@@ -183,6 +183,13 @@ describe("create_advance_report — Бухгалтерия", () => {
     });
     expect(nobody.err).toBe(true);
     expect(nobody.text).toContain("Физическое лицо");
+    // Счёт затрат в схеме необязателен (в Рознице счетов нет), в Бухгалтерии без него — отказ.
+    const noAccount = await s.call("write.money.create_advance_report", {
+      ...base,
+      expenses: [{ ...receipt("1", "2026-12-01", 1), expenseAccount: undefined }],
+    });
+    expect(noAccount.err).toBe(true);
+    expect(noAccount.text).toContain("expenseAccount");
     expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 

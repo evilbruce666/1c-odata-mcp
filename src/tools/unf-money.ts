@@ -65,6 +65,8 @@ const KIND_OPS: Record<UnfMoneyKind, Record<string, string>> = {
     ВозвратПокупателю: "Покупателю",
   },
 };
+/** Виды операций денежных документов, которые создаёт коннектор: копия и правка — только их. */
+export const UNF_MONEY_OPS = new Set(Object.values(KIND_OPS).flatMap((m) => Object.values(m)));
 const INFLOW = new Set<UnfMoneyKind>(["cashIn", "bankIn"]);
 
 export interface UnfMoneyInput {

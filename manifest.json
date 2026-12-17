@@ -11502,9 +11502,9 @@
                   "pattern": "^\\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\}?$"
                 },
                 "expenseAccount": {
+                  "description": "Бухгалтерия, обязательно: счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key. В Рознице счетов нет — не задаётся",
                   "type": "string",
-                  "minLength": 1,
-                  "description": "Счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key"
+                  "minLength": 1
                 },
                 "costItem": {
                   "description": "Статья затрат — название, код или Ref_Key",
@@ -11521,8 +11521,7 @@
               },
               "required": [
                 "content",
-                "amount",
-                "expenseAccount"
+                "amount"
               ]
             },
             "description": "Расходы — строки вкладки «Прочее»"

@@ -3,6 +3,7 @@ import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js"
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
 import { UNF_MONEY_SETS } from "../tools/unf-money.js";
+import { UNF_DOC_SETS } from "../tools/unf-docs.js";
 import { registerSettlementSettingsTools } from "../tools/settlement-settings.js";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -740,13 +741,51 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     ready: published("Document_ИнвентаризацияЗапасов"),
   },
   "write.pricing.create_price_setting": { applies: () => true, ready: unfPrices },
+  "write.purchase.create_received_invoice": {
+    applies: () => true,
+    ready: published("Document_СчетФактураПолученный"),
+  },
+  "write.sales.create_issued_invoice": { applies: () => true, ready: published("Document_СчетФактура") },
+  "write.money.create_advance_report": { applies: () => true, ready: published("Document_АвансовыйОтчет") },
+  // Правка строк — накладных, заказов, счетов и складских документов; копия и поля шапки — ещё денег (unf-edit).
+  ...Object.fromEntries(
+    [
+      "write.document.update_document_lines",
+      "write.document.add_document_line",
+      "write.document.remove_document_line",
+    ].map((name) => [
+      name,
+      {
+        applies: (a: Record<string, unknown>) =>
+          UNF_GOODS_SETS.has(String(a.entitySet)) || UNF_STOCK_SETS.has(String(a.entitySet)),
+        ready: (conn: Connection, a: Record<string, unknown>) => published(String(a.entitySet))(conn),
+      },
+    ]),
+  ),
+  "write.document.copy_document": {
+    applies: (a) =>
+      UNF_GOODS_SETS.has(String(a.entitySet)) ||
+      UNF_STOCK_SETS.has(String(a.entitySet)) ||
+      UNF_MONEY_SETS.has(String(a.entitySet)),
+    ready: (conn, a) => published(String(a.entitySet))(conn),
+  },
+  // Поля справочников — общая ветка (как в Бухгалтерии: PATCH и перечитывание); документов — белый список unf-edit.
+  "write.entity.update_entity": {
+    applies: (a) =>
+      UNF_CATALOGS.has(String(a.entitySet)) ||
+      UNF_GOODS_SETS.has(String(a.entitySet)) ||
+      UNF_STOCK_SETS.has(String(a.entitySet)) ||
+      UNF_MONEY_SETS.has(String(a.entitySet)),
+    ready: (conn, a) => published(String(a.entitySet))(conn),
+  },
   "write.document.post_document": {
     applies: (a) =>
       a.entitySet === PRICE_DOC ||
       UNF_GOODS_SETS.has(String(a.entitySet)) ||
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
       UNF_STOCK_SETS.has(String(a.entitySet)) ||
-      a.entitySet === "Document_КомплектацияЗапасов",
+      a.entitySet === "Document_КомплектацияЗапасов" ||
+      UNF_DOC_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
   "write.entity.mark_for_deletion": {
@@ -756,7 +795,8 @@ const UNF_WRITE: Record<string, TradeWrite> = {
       UNF_GOODS_SETS.has(String(a.entitySet)) ||
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
       UNF_STOCK_SETS.has(String(a.entitySet)) ||
-      a.entitySet === "Document_КомплектацияЗапасов",
+      a.entitySet === "Document_КомплектацияЗапасов" ||
+      UNF_DOC_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
 };
@@ -801,8 +841,11 @@ const UNF_WRITE_HINT =
   "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order, create_supplier_invoice), деньги по расчётам с " +
   "покупателями и поставщиками (write.money.create_cash_receipt, create_cash_payment, create_payment, " +
   "create_bank_writeoff), склад (write.warehouse.create_transfer, create_surplus, create_writeoff, " +
-  "create_inventory), цены (write.pricing.create_price_setting; проведение — " +
-  "write.document.post_document) и пометка на удаление этих справочников и документов (write.entity.mark_for_deletion).";
+  "create_inventory), цены (write.pricing.create_price_setting), счета-фактуры на основании накладных " +
+  "(write.purchase.create_received_invoice, write.sales.create_issued_invoice), авансовый отчёт " +
+  "(write.money.create_advance_report), правка строк, копия и поля шапки этих документов (write.document.*_document_line*, " +
+  "copy_document, write.entity.update_entity), проведение (write.document.post_document) и пометка на удаление " +
+  "(write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */
 const TRADE_WRITE_HINT =

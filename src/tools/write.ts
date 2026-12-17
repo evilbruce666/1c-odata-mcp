@@ -1,3 +1,12 @@
+import { createUnfAdvanceReport, createUnfInvoice, verifyUnfDocMovements } from "./unf-docs.js";
+import {
+  addUnfLine,
+  copyUnfDocument,
+  removeUnfLine,
+  replaceUnfLines,
+  unfEditTarget,
+  updateUnfFields,
+} from "./unf-edit.js";
 import {
   ACQUIRING_KIND,
   NO_SETTLEMENT_KINDS,
@@ -3962,7 +3971,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfAssemblyMovements(conn, entitySet, guid, post));
+          (await verifyUnfAssemblyMovements(conn, entitySet, guid, post)) ??
+          (await verifyUnfDocMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
@@ -4037,6 +4047,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (duplicate.refusal) return fail(duplicate.refusal);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);
         if (ka) return fail(ka);
+        const unfEdit = await unfEditTarget(conn, entitySet);
+        if (unfEdit) return updateUnfFields(conn, entitySet, unfEdit, ref, fields, confirm);
         const trade = await tradeEditKind(conn, entitySet);
         if (trade) return updateTradeFields(conn, entitySet, trade, ref, fields, confirm);
         if (await tradeSalesEditKind(conn, entitySet)) {
@@ -4575,7 +4587,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               expenseAccount: z
                 .string()
                 .min(1)
-                .describe("Счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key"),
+                .optional()
+                .describe(
+                  "Бухгалтерия, обязательно: счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key. В Рознице счетов нет — не задаётся",
+                ),
               costItem: z.string().optional().describe("Статья затрат — название, код или Ref_Key"),
               itemGroup: z
                 .string()
@@ -4593,6 +4608,42 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     (a) =>
       guard("write.money.create_advance_report", async () => {
         const conn = ctx.db(a.database);
+        if (await unfRetail(conn)) {
+          // Розница: счетов, статей затрат БП, подразделений организации и склада у отчёта нет — отказ, не тихая потеря.
+          const used = [
+            ...(a.department !== undefined ? ["department"] : []),
+            ...(a.warehouse !== undefined ? ["warehouse"] : []),
+            ...new Set(
+              a.expenses.flatMap((e) =>
+                (["expenseAccount", "costItem", "itemGroup", "department"] as const)
+                  .filter((k) => e[k] !== undefined)
+                  .map((k) => `expenses[].${k}`),
+              ),
+            ),
+          ];
+          if (used.length)
+            return fail(
+              `В Рознице и УНФ у авансового отчёта нет того, что задают ${used.join(", ")} (счетов и статей ` +
+                "Бухгалтерии там нет): уберите их. Ничего не записано.",
+            );
+          return createUnfAdvanceReport(
+            conn,
+            {
+              organization: a.organization,
+              person: a.person,
+              date: a.date,
+              purpose: a.purpose,
+              comment: a.comment,
+              expenses: a.expenses,
+            },
+            a.confirm,
+          );
+        }
+        const noAccount = a.expenses.map((e, i) => (e.expenseAccount ? 0 : i + 1)).filter(Boolean);
+        if (noAccount.length)
+          return fail(
+            `Укажите expenseAccount — счёт затрат (26, 44.01…) в строках ${noAccount.join(", ")}. Ничего не записано.`,
+          );
         if (await tradeMoneySet(conn, "request"))
           return fail("Авансовый отчёт коннектор создаёт только в Бухгалтерии. Ничего не записано.");
         const set = await requireEntity(conn, WRITE_DOCUMENTS.advanceReport, "Документ «Авансовый отчёт»");
@@ -4619,7 +4670,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const analytics = await serviceRowAccounts(
           conn,
           org.key,
-          a.expenses.map((e) => ({ ...e, nomenclatureRef: e.nomenclatureRef ?? "" })),
+          a.expenses.map((e) => ({
+            ...e,
+            nomenclatureRef: e.nomenclatureRef ?? "",
+            expenseAccount: e.expenseAccount ?? "",
+          })),
           rowProps,
           resolver,
           "Списывается",
@@ -5060,6 +5115,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         await requirePublished(conn, entitySet);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);
         if (ka) return fail(ka);
+        const unfEdit = await unfEditTarget(conn, entitySet);
+        if (unfEdit) return replaceUnfLines(conn, entitySet, unfEdit, ref, lines, confirm);
         const trade = await tradeEditKind(conn, entitySet);
         if (trade) return replaceTradeLines(conn, entitySet, trade, ref, lines, confirm);
         const salesKind = await tradeSalesEditKind(conn, entitySet);
@@ -5796,6 +5853,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         await requirePublished(conn, entitySet);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);
         if (ka) return fail(ka);
+        const unfEdit = await unfEditTarget(conn, entitySet);
+        if (unfEdit) return addUnfLine(conn, entitySet, unfEdit, ref, line, confirm);
         const trade = await tradeEditKind(conn, entitySet);
         if (trade) return addTradeLine(conn, entitySet, trade, ref, line, confirm);
         const salesKind = await tradeSalesEditKind(conn, entitySet);
@@ -5896,6 +5955,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         await requirePublished(conn, entitySet);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);
         if (ka) return fail(ka);
+        const unfEdit = await unfEditTarget(conn, entitySet);
+        if (unfEdit) return copyUnfDocument(conn, entitySet, unfEdit, ref, { date, fields, lines }, confirm);
         const trade = await tradeEditKind(conn, entitySet);
         if (trade) return copyTradeDocument(conn, entitySet, trade, ref, { date, fields, lines }, confirm);
         const moneyKind = await tradeMoneyEditKind(conn, entitySet);
@@ -6005,6 +6066,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         await requirePublished(conn, entitySet);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);
         if (ka) return fail(ka);
+        const unfEdit = await unfEditTarget(conn, entitySet);
+        if (unfEdit) return removeUnfLine(conn, entitySet, unfEdit, ref, lineNumber, confirm);
         const trade = await tradeEditKind(conn, entitySet);
         if (trade) return removeTradeLine(conn, entitySet, trade, ref, lineNumber, confirm);
         const salesKind = await tradeSalesEditKind(conn, entitySet);
@@ -7296,6 +7359,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     ({ database, baseDocumentRef, baseDocumentEntity, operationCode, date, confirm, ...ut }) =>
       guard("write.sales.create_issued_invoice", async () => {
         const conn = ctx.db(database);
+        if (await unfRetail(conn))
+          return createUnfInvoice(
+            conn,
+            "issued",
+            { baseDocumentRef, baseDocumentEntity, operationCode, date, comment: ut.comment },
+            confirm,
+          );
         const trade = await tradeSales(conn, "issuedInvoice", {
           ...ut,
           baseDocumentRef,
@@ -7379,6 +7449,20 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     ({ database, baseDocumentRef, baseDocumentEntity, incomingDate, operationCode, date, confirm, ...ut }) =>
       guard("write.purchase.create_received_invoice", async () => {
         const conn = ctx.db(database);
+        if (await unfRetail(conn))
+          return createUnfInvoice(
+            conn,
+            "received",
+            {
+              baseDocumentRef,
+              baseDocumentEntity,
+              incomingDate,
+              operationCode,
+              date,
+              incomingNumber: ut.incomingNumber,
+            },
+            confirm,
+          );
         const trade = await tradeSales(conn, "receivedInvoice", {
           ...ut,
           baseDocumentRef,

@@ -2,7 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { odataGuid, refGuid } from "../odata/query.js";
-import { fail } from "./_shared.js";
+import { fail, withContent } from "./_shared.js";
 import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write.js";
 import {
   STOCK_DOCS,
@@ -44,7 +44,7 @@ function withNote(result: CallToolResult, note: string | undefined): CallToolRes
   if (!note || result.isError || !result.structuredContent) return result;
   const sc = result.structuredContent as Record<string, unknown>;
   const notes = [...((sc["notes"] as string[] | undefined) ?? []), note];
-  return { ...result, structuredContent: { ...sc, notes } };
+  return withContent(result, { ...sc, notes });
 }
 
 /** После правки перемещения с сериями — сохранила ли 1С серии (без статуса указания она их очищает). */
@@ -60,7 +60,14 @@ async function seriesCheck(
   return withNote(result, seriesSavedNote(sent, await readDoc(conn, entitySet, ref)));
 }
 
-const ROW_CHECK = ["Номенклатура_Key", "Количество", "КоличествоУпаковок", "Цена", "Сумма"] as const;
+const ROW_CHECK = [
+  "Номенклатура_Key",
+  "Номенклатура",
+  "Количество",
+  "КоличествоУпаковок",
+  "Цена",
+  "Сумма",
+] as const;
 const same = (a: unknown, b: unknown) =>
   typeof a === "number" || typeof b === "number"
     ? Math.abs(Number(a) - Number(b)) < 1e-6
@@ -76,10 +83,11 @@ export async function rowsCheck(
   ref: string,
   sent: readonly Row[],
   result: CallToolResult,
+  section = "Товары",
 ): Promise<CallToolResult> {
   const sc = result.structuredContent as Record<string, unknown> | undefined;
   if (result.isError || !sc || sc["dryRun"] || sc["replayed"]) return result;
-  const stored = rowsOf(await readDoc(conn, entitySet, ref), "Товары");
+  const stored = rowsOf(await readDoc(conn, entitySet, ref), section);
   const mismatches: string[] = [];
   if (stored.length !== sent.length)
     mismatches.push(`строк в 1С ${stored.length}, отправлено ${sent.length}`);
@@ -88,15 +96,14 @@ export async function rowsCheck(
       if (k in row && !same(row[k], stored[i]?.[k])) mismatches.push(`строка ${i + 1}: ${k}`);
   });
   if (mismatches.length)
-    return {
-      ...result,
-      structuredContent: {
-        ...sc,
-        verified: false,
-        note: `1С сохранила строки не так, как отправлено: ${mismatches.slice(0, 10).join("; ")}. Проверьте документ в 1С.`,
-      },
-    };
-  return { ...result, structuredContent: { ...sc, verified: true } };
+    return withContent(result, {
+      ...sc,
+      verified: false,
+      note: `1С сохранила строки не так, как отправлено: ${mismatches.slice(0, 10).join("; ")}. Проверьте документ в 1С.`,
+    });
+  // Строки сверены здесь: общая заметка «не сверялись (табличные части)» была бы неправдой.
+  const { readbackNote: _skipped, ...rest } = sc;
+  return withContent(result, { ...rest, verified: true });
 }
 
 function priceRefusal(kind: StockKind, lines: readonly StockLine[]): string | undefined {

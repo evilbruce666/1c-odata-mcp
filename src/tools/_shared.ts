@@ -80,6 +80,14 @@ export function ok(data: unknown): CallToolResult {
 }
 
 /**
+ * Успешный ответ с исправленным structuredContent: текст ответа собирается заново. Клиенты, которые читают только
+ * текст, иначе видели бы прежнее значение (verified=false после сверки строк).
+ */
+export function withContent(result: CallToolResult, data: Record<string, unknown>): CallToolResult {
+  return { ...result, ...ok(data) };
+}
+
+/**
  * Ключ _meta с видом ошибки: клиент различает отказы без разбора текста, а текст ошибки может содержать
  * сообщение 1С с данными. Не в structuredContent: там ответ должен соответствовать outputSchema.
  */

@@ -30,7 +30,7 @@ export type UnfGoodsKind =
   | "supplierOrder"
   | "supplierInvoice";
 
-interface Spec {
+export interface Spec {
   set: string;
   /** Вид операции; у счёта на оплату его нет. */
   operation?: string;
@@ -48,7 +48,7 @@ interface Spec {
   dueField?: string;
 }
 
-const SPEC: Record<UnfGoodsKind, Spec> = {
+export const SPEC: Record<UnfGoodsKind, Spec> = {
   purchase: {
     set: "Document_ПриходнаяНакладная",
     operation: "ПоступлениеОтПоставщика",
@@ -124,7 +124,7 @@ const NO_MOVEMENT_SETS = new Set(
 );
 
 /** Ставка инструментов (НДС20…) → вид ставки и процент справочника «Ставки НДС» Розницы. */
-const RATE: Record<string, { kind: string; pct: number }> = {
+export const RATE: Record<string, { kind: string; pct: number }> = {
   БезНДС: { kind: "БезНДС", pct: 0 },
   НДС0: { kind: "Нулевая", pct: 0 },
   НДС5: { kind: "ПониженнаяУСН", pct: 5 },
@@ -178,7 +178,7 @@ async function readByRefs(
 const guid = (s: string): string => s.trim().replace(/[{}']/g, "").toLowerCase();
 
 /** Ставки НДС Розницы по виду и проценту: одна на пару, иначе отказ. */
-async function vatRefs(conn: Connection, rates: readonly string[]): Promise<Map<string, string>> {
+export async function vatRefs(conn: Connection, rates: readonly string[]): Promise<Map<string, string>> {
   const { value } = await conn.client.getCollection<ODataEntity>(
     `Catalog_СтавкиНДС${buildQuery({
       filter: "DeletionMark eq false",
@@ -201,7 +201,7 @@ async function vatRefs(conn: Connection, rates: readonly string[]): Promise<Map<
 }
 
 /** Склад — структурная единица по названию, коду или Ref_Key; подразделение складом не бывает. */
-async function unfWarehouse(conn: Connection, warehouse: string | undefined): Promise<ODataEntity> {
+export async function unfWarehouse(conn: Connection, warehouse: string | undefined): Promise<ODataEntity> {
   if (!warehouse?.trim())
     throw new InputError(
       "Укажите warehouse — склад или магазин (read.catalog.list_warehouses): в Рознице их несколько, и 1С без " +
@@ -349,6 +349,71 @@ async function lineExtras(
   return out;
 }
 
+/**
+ * Строки «Запасы» накладной, заказа или счёта Розницы: номенклатура есть и не группа, единица — в строку (форма её
+ * ставит, OData — нет), ставка НДС — элемент справочника, сумма, НДС и «Всего» — по признаку «сумма включает НДС».
+ * Общая для создания и правки строк. Отказ — текстом.
+ */
+export async function unfGoodsRows(
+  conn: Connection,
+  spec: Pick<Spec, "set" | "compositeItem">,
+  lines: readonly UnfGoodsLine[],
+  sumIncludesVat: boolean,
+): Promise<Array<Record<string, unknown>> | string> {
+  const refs = [...new Set(lines.map((l) => guid(l.nomenclatureRef)))];
+  const items = await readByRefs(conn, "Catalog_Номенклатура", refs, [
+    "Ref_Key",
+    "Description",
+    "IsFolder",
+    "DeletionMark",
+    "ЕдиницаИзмерения_Key",
+    "ТипНоменклатуры",
+    "ИспользоватьХарактеристики",
+    "КатегорияНоменклатуры_Key",
+  ]);
+  const bad = refs.filter((r) => {
+    const i = items.get(r);
+    return !i || i["IsFolder"] === true || i["DeletionMark"] === true;
+  });
+  if (bad.length)
+    return `Номенклатура не найдена, помечена на удаление или это группа: ${bad.join(", ")}. Ничего не записано.`;
+  const vat = await vatRefs(
+    conn,
+    lines.map((l) => l.vatRate),
+  );
+  const extras = await lineExtras(conn, spec.set, lines, items);
+  if (typeof extras === "string") return extras;
+  return lines.map((l, i) => {
+    const item = items.get(guid(l.nomenclatureRef))!;
+    const pct = RATE[l.vatRate]!.pct;
+    const sum = money(l.quantity * l.price);
+    const tax = pct ? money(sumIncludesVat ? (sum * pct) / (100 + pct) : (sum * pct) / 100) : 0;
+    const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
+    return Object.fromEntries(
+      Object.entries({
+        LineNumber: String(i + 1),
+        ...(spec.compositeItem
+          ? { Номенклатура: String(item["Ref_Key"]), Номенклатура_Type: "StandardODATA.Catalog_Номенклатура" }
+          : { Номенклатура_Key: String(item["Ref_Key"]) }),
+        Количество: l.quantity,
+        Цена: l.price,
+        Сумма: sum,
+        СтавкаНДС_Key: vat.get(l.vatRate),
+        СуммаНДС: tax,
+        Всего: sumIncludesVat ? sum : money(sum + tax),
+        ...(unit && unit !== EMPTY_REF
+          ? {
+              ЕдиницаИзмерения: unit,
+              ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
+            }
+          : {}),
+        Содержание: l.content,
+        ...extras[i],
+      }).filter(([, v]) => v !== undefined),
+    );
+  });
+}
+
 export async function createUnfGoods(
   conn: Connection,
   kind: UnfGoodsKind,
@@ -400,61 +465,8 @@ export async function createUnfGoods(
       "Без basisRef (накладной, по которой возврат) 1С запишет возврат авансом, а не уменьшением долга по ней.",
     );
 
-  // Номенклатура: есть, не группа, единица — в строку (форма её ставит, OData — нет).
-  const refs = [...new Set(input.lines.map((l) => guid(l.nomenclatureRef)))];
-  const items = await readByRefs(conn, "Catalog_Номенклатура", refs, [
-    "Ref_Key",
-    "Description",
-    "IsFolder",
-    "DeletionMark",
-    "ЕдиницаИзмерения_Key",
-    "ТипНоменклатуры",
-    "ИспользоватьХарактеристики",
-    "КатегорияНоменклатуры_Key",
-  ]);
-  const bad = refs.filter((r) => {
-    const i = items.get(r);
-    return !i || i["IsFolder"] === true || i["DeletionMark"] === true;
-  });
-  if (bad.length)
-    return fail(
-      `Номенклатура не найдена, помечена на удаление или это группа: ${bad.join(", ")}. Ничего не записано.`,
-    );
-  const vat = await vatRefs(
-    conn,
-    input.lines.map((l) => l.vatRate),
-  );
-  const extras = await lineExtras(conn, spec.set, input.lines, items);
-  if (typeof extras === "string") return fail(extras);
-  const rows = input.lines.map((l, i) => {
-    const item = items.get(guid(l.nomenclatureRef))!;
-    const pct = RATE[l.vatRate]!.pct;
-    const sum = money(l.quantity * l.price);
-    const tax = pct ? money(input.sumIncludesVat ? (sum * pct) / (100 + pct) : (sum * pct) / 100) : 0;
-    const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
-    return Object.fromEntries(
-      Object.entries({
-        LineNumber: String(i + 1),
-        ...(spec.compositeItem
-          ? { Номенклатура: String(item["Ref_Key"]), Номенклатура_Type: "StandardODATA.Catalog_Номенклатура" }
-          : { Номенклатура_Key: String(item["Ref_Key"]) }),
-        Количество: l.quantity,
-        Цена: l.price,
-        Сумма: sum,
-        СтавкаНДС_Key: vat.get(l.vatRate),
-        СуммаНДС: tax,
-        Всего: input.sumIncludesVat ? sum : money(sum + tax),
-        ...(unit && unit !== EMPTY_REF
-          ? {
-              ЕдиницаИзмерения: unit,
-              ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
-            }
-          : {}),
-        Содержание: l.content,
-        ...extras[i],
-      }).filter(([, v]) => v !== undefined),
-    );
-  });
+  const rows = await unfGoodsRows(conn, spec, input.lines, input.sumIncludesVat);
+  if (typeof rows === "string") return fail(rows);
   const date = await docDate(conn, input.date);
   const payload = {
     Date: date,
@@ -600,7 +612,7 @@ export async function verifyUnfGoodsMovements(
  */
 export type UnfStockKind = "surplus" | "writeoff" | "transfer" | "inventory";
 
-const STOCK_SPEC: Record<UnfStockKind, { set: string; label: string; operation?: string }> = {
+export const STOCK_SPEC: Record<UnfStockKind, { set: string; label: string; operation?: string }> = {
   surplus: { set: "Document_ОприходованиеЗапасов", label: "Оприходование запасов" },
   writeoff: { set: "Document_СписаниеЗапасов", label: "Списание запасов" },
   transfer: { set: "Document_ПеремещениеЗапасов", label: "Перемещение запасов", operation: "Перемещение" },
@@ -624,6 +636,48 @@ export interface UnfStockInput {
   inventoryRef?: string | undefined;
   comment?: string | undefined;
   lines: UnfStockLine[];
+}
+
+/** Строки «Запасы» складского документа Розницы: только запасы; общая для создания и правки строк. */
+export async function unfStockRows(
+  conn: Connection,
+  kind: UnfStockKind,
+  lines: readonly UnfStockLine[],
+): Promise<Array<Record<string, unknown>> | string> {
+  const refs = [...new Set(lines.map((l) => guid(l.nomenclatureRef)))];
+  const items = await readByRefs(conn, "Catalog_Номенклатура", refs, [
+    "Ref_Key",
+    "IsFolder",
+    "DeletionMark",
+    "ЕдиницаИзмерения_Key",
+    "ТипНоменклатуры",
+  ]);
+  const bad = refs.filter((r) => {
+    const i = items.get(r);
+    return !i || i["IsFolder"] === true || i["DeletionMark"] === true || i["ТипНоменклатуры"] !== "Запас";
+  });
+  if (bad.length)
+    return `Не запас (услуга, группа), не найдена или помечена на удаление: ${bad.join(", ")} — складской документ двигает только запасы. Ничего не записано.`;
+  return lines.map((l, i) => {
+    const item = items.get(guid(l.nomenclatureRef))!;
+    const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
+    const price = l.price ?? 0;
+    return {
+      LineNumber: String(i + 1),
+      Номенклатура_Key: String(item["Ref_Key"]),
+      Количество: l.quantity,
+      ...(unit && unit !== EMPTY_REF
+        ? {
+            ЕдиницаИзмерения: unit,
+            ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
+          }
+        : {}),
+      ...(kind === "transfer" ? {} : { Цена: price, Сумма: money(l.quantity * price) }),
+      ...(kind === "inventory"
+        ? { КоличествоУчет: l.accountingQuantity ?? 0, СуммаУчет: money((l.accountingQuantity ?? 0) * price) }
+        : {}),
+    };
+  });
 }
 
 export async function createUnfStock(
@@ -657,42 +711,8 @@ export async function createUnfStock(
       ДокументОснование_Type: "StandardODATA.Document_ИнвентаризацияЗапасов",
     };
   }
-  const refs = [...new Set(input.lines.map((l) => guid(l.nomenclatureRef)))];
-  const items = await readByRefs(conn, "Catalog_Номенклатура", refs, [
-    "Ref_Key",
-    "IsFolder",
-    "DeletionMark",
-    "ЕдиницаИзмерения_Key",
-    "ТипНоменклатуры",
-  ]);
-  const bad = refs.filter((r) => {
-    const i = items.get(r);
-    return !i || i["IsFolder"] === true || i["DeletionMark"] === true || i["ТипНоменклатуры"] !== "Запас";
-  });
-  if (bad.length)
-    return fail(
-      `Не запас (услуга, группа), не найдена или помечена на удаление: ${bad.join(", ")} — складской документ двигает только запасы. Ничего не записано.`,
-    );
-  const rows = input.lines.map((l, i) => {
-    const item = items.get(guid(l.nomenclatureRef))!;
-    const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
-    const price = l.price ?? 0;
-    return {
-      LineNumber: String(i + 1),
-      Номенклатура_Key: String(item["Ref_Key"]),
-      Количество: l.quantity,
-      ...(unit && unit !== EMPTY_REF
-        ? {
-            ЕдиницаИзмерения: unit,
-            ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
-          }
-        : {}),
-      ...(kind === "transfer" ? {} : { Цена: price, Сумма: money(l.quantity * price) }),
-      ...(kind === "inventory"
-        ? { КоличествоУчет: l.accountingQuantity ?? 0, СуммаУчет: money((l.accountingQuantity ?? 0) * price) }
-        : {}),
-    };
-  });
+  const rows = await unfStockRows(conn, kind, input.lines);
+  if (typeof rows === "string") return fail(rows);
   const payload = {
     Date: await docDate(conn, input.date),
     ...(spec.operation ? { ВидОперации: spec.operation } : {}),

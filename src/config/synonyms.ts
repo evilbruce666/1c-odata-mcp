@@ -10,6 +10,7 @@ export const SYNONYMS: Readonly<Record<string, { bp?: string; ut?: string; unf?:
   AccumulationRegister_Запасы: { unf: "Запасы и затраты" },
   AccumulationRegister_ЗапасыНаСкладах: { unf: "Запасы на складах" },
   AccumulationRegister_РасчетыСПокупателями: { unf: "Расчеты с покупателями" },
+  AccumulationRegister_РасчетыСПодотчетниками: { unf: "Расчеты с подотчетниками" },
   Catalog_СтруктурныеЕдиницы: { unf: "Структурные единицы" },
   Catalog_КлассификаторЕдиницИзмерения: { unf: "Классификатор единиц измерения" },
   Catalog_КатегорииНоменклатуры: { unf: "Категории номенклатуры" },

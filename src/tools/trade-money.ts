@@ -7,6 +7,7 @@ import { withoutAccounting } from "../odata/configuration.js";
 import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import { partnerOf } from "./trade-counterparty.js";
+import { withContent } from "./_shared.js";
 
 /**
  * Денежные документы Управления торговлей: ПКО, РКО, поступление и списание безналичных, заявка на расходование.
@@ -800,17 +801,14 @@ export async function updateTradeMoney(
   const patched = await patch(full);
   const result =
     extra.length && !patched.isError && patched.structuredContent
-      ? {
-          ...patched,
-          structuredContent: {
-            ...(patched.structuredContent as Record<string, unknown>),
-            notes: [
-              ...(((patched.structuredContent as Record<string, unknown>)["notes"] as string[] | undefined) ??
-                []),
-              ...extra,
-            ],
-          },
-        }
+      ? withContent(patched, {
+          ...(patched.structuredContent as Record<string, unknown>),
+          notes: [
+            ...(((patched.structuredContent as Record<string, unknown>)["notes"] as string[] | undefined) ??
+              []),
+            ...extra,
+          ],
+        })
       : patched;
   const sc = result.structuredContent as Record<string, unknown> | undefined;
   if (!confirm || result.isError || !sc || sc["dryRun"] || !("РасшифровкаПлатежа" in full)) return result;
@@ -826,17 +824,17 @@ export async function updateTradeMoney(
     cents(Number(rows[0]!["Сумма"])) === cents(want) &&
     cents(Number(after["СуммаДокумента"])) === cents(want) &&
     (sentVat === undefined || cents(Number(rows[0]!["СуммаНДС"] ?? 0)) === cents(Number(sentVat)));
-  return {
-    ...result,
-    // Расшифровку сверили здесь: общая заметка «не сверялись (табличные части)» была бы неправдой.
-    structuredContent: ok
+  // Расшифровку сверили здесь: общая заметка «не сверялись (табличные части)» была бы неправдой.
+  return withContent(
+    result,
+    ok
       ? { ...Object.fromEntries(Object.entries(sc).filter(([k]) => k !== "readbackNote")), verified: true }
       : {
           ...sc,
           verified: false,
           note: `1С сохранила сумму иначе: в документе ${String(after["СуммаДокумента"])}, в расшифровке ${rows.map((r) => `${String(r["Сумма"])} (НДС ${String(r["СуммаНДС"] ?? 0)})`).join(", ")}. Проверьте документ в 1С.`,
         },
-  };
+  );
 }
 
 /**

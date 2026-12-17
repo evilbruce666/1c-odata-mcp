@@ -62,7 +62,7 @@ describe("Розница: бухгалтерские инструменты — 
 describe("Розница: запись без ветки УНФ — отказ до предпросмотра", () => {
   it.each([
     ["write.entity.mark_for_deletion", { entitySet: "Document_ЧекККМ", ref: id }],
-    ["write.document.copy_document", { entitySet: "Document_РасходнаяНакладная", ref: id }],
+    ["write.document.copy_document", { entitySet: "Document_ЧекККМ", ref: id }],
   ] as const)("%s", async (name, args) => {
     const { fake, call } = setup("rtl30", {
       READ_ONLY: "false",
