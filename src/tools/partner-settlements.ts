@@ -1,3 +1,4 @@
+import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { USERS } from "../odata/users.js";
 import { buckets } from "../odata/sales-report.js";
@@ -49,6 +50,13 @@ async function resolvePartner(
   ref: string,
 ): Promise<{ ref: string; fromCounterparty: boolean }> {
   const available = await conn.available();
+  // Розница и УНФ: партнёров нет — партнёр расчётов — контрагент.
+  if (await unfRetail(conn)) {
+    const cps = resolveEntity(CATALOGS.counterparties, available);
+    if (cps && (await readByRefs(conn, cps, [ref], ["Ref_Key"])).size)
+      return { ref, fromCounterparty: false };
+    throw new InputError(`Контрагент ${ref} не найден.`);
+  }
   const partners = resolveEntity([PARTNERS_CATALOG], available);
   if (partners && (await readByRefs(conn, partners, [ref], ["Ref_Key"])).size)
     return { ref, fromCounterparty: false };
@@ -72,9 +80,10 @@ export function registerPartnerSettlementTools(server: McpServer, ctx: ServerCon
   server.registerTool(
     "read.analytics.get_partner_settlements",
     {
-      title: "Расчёты с партнёрами (УТ 11, КА 2, ERP 2)",
+      title: "Расчёты с партнёрами (УТ 11, КА 2, ERP 2, Розница 3.0)",
       description:
-        "Кто кому должен по управленческим расчётам с партнёрами: регистры «Расчёты с клиентами / поставщиками по " +
+        "Кто кому должен по управленческим расчётам с партнёрами (в Рознице 3.0 и УНФ — «Расчёты с покупателями / " +
+        "поставщиками» по контрагентам, плановая дата — документ + срок оплаты договора, без менеджеров): регистры «Расчёты с клиентами / поставщиками по " +
         "срокам» (УТ 11, КА 2, ERP 2; проверено на УТ 11.5). Это не счёт 62/60 бухучёта (в Бухгалтерии — get_debtors / " +
         "get_creditors; в КА и ERP суммы могут расходиться). side=clients — долг клиентов нам, side=suppliers — наш долг " +
         "поставщикам. debt — долг, prepayment — предоплата (аванс), net = debt − prepayment, всё в регламентированной " +
@@ -151,6 +160,11 @@ export function registerPartnerSettlementTools(server: McpServer, ctx: ServerCon
         const org = organization ? await resolveOrganization(conn, organization) : undefined;
         // Сначала регистр: в базе без него отказ должен называть регистр, а не «партнёр не найден».
         await requireSettlements(conn, side);
+        const unf = await unfRetail(conn);
+        if (unf && (byManager || managers?.length))
+          throw new InputError(
+            "В Рознице и УНФ у расчётов нет менеджера: отбор managers и byManager недоступны.",
+          );
         const resolved = partner
           ? await resolvePartner(conn, partner.replace(/[{}]/g, "").toLowerCase())
           : undefined;
@@ -215,7 +229,10 @@ export function registerPartnerSettlementTools(server: McpServer, ctx: ServerCon
           );
         const shown = list.slice(0, limit);
         const page = shown.slice(callPageStart());
-        const catalog = resolveEntity([PARTNERS_CATALOG], await conn.available());
+        const catalog = resolveEntity(
+          unf ? CATALOGS.counterparties : [PARTNERS_CATALOG],
+          await conn.available(),
+        );
         const names =
           catalog && page.length
             ? await resolveNames(
@@ -226,7 +243,9 @@ export function registerPartnerSettlementTools(server: McpServer, ctx: ServerCon
             : new Map<string, string>();
 
         const notes = [
-          `Управленческие расчёты по партнёрам на ${on}${asOf ? "" : " (сегодня)"}; суммы — в регламентированной валюте. ` +
+          (unf
+            ? `Розница/УНФ: расчёты с ${side === "clients" ? "покупателями" : "поставщиками"} по контрагентам на ${on}${asOf ? "" : " (сегодня)"}; суммы — в валюте управленческого учёта; плановая дата — дата документа + срок оплаты договора (срок не задан — без даты). `
+            : `Управленческие расчёты по партнёрам на ${on}${asOf ? "" : " (сегодня)"}; суммы — в регламентированной валюте. `) +
             "Предоплата уменьшает net, но не просрочку.",
         ];
         if (total.ages.noDueDate > 0)

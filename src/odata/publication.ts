@@ -1,7 +1,7 @@
 import type { Connection } from "../context.js";
 import { resolveEntity } from "../config/mapping.js";
 import { SYNONYMS } from "../config/synonyms.js";
-import { noAccountingRefusal, unfRetail } from "./configuration.js";
+import { noAccountingRefusal } from "./configuration.js";
 
 /**
  * Требуемый объект отсутствует в доступной OData-схеме. guard() превращает ошибку
@@ -74,19 +74,6 @@ export async function requirePublished(conn: Connection, entitySet: string, labe
 export async function refuseOnTrade(conn: Connection, label: string, what: string): Promise<void> {
   const refusal = await noAccountingRefusal(conn, what);
   if (refusal) throw new NotPublishedError([{ label, candidates: [] }], refusal);
-}
-
-/**
- * Инструмент, у которого ветки для Розницы и УНФ ещё нет, а одноимённые объекты УТ в такой базе устроены иначе (запрос
- * полей УТ дал бы 400): отказ до запроса. Убирается, когда у инструмента появляется ветка УНФ.
- */
-export async function refuseOnUnfPending(conn: Connection, label: string): Promise<void> {
-  if (await unfRetail(conn))
-    throw new NotPublishedError(
-      [{ label, candidates: [] }],
-      `${label}: для 1С:Розница и Управления нашей фирмой этот отчёт ещё не поддержан — объекты там устроены иначе, ` +
-        "чем в Управлении торговлей.",
-    );
 }
 
 /** Отказ, если конкретного EntitySet нет в переданном наборе; с перечитыванием схемы — requirePublished. */

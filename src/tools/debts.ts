@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { unfRetail, withoutAccounting } from "../odata/configuration.js";
+import { readSettlements } from "../odata/partner-settlements.js";
 import { tradeCashBalance, tradeCashPublished } from "../odata/trade-cash.js";
 import { z } from "zod";
 import { callPageStart } from "../odata/call-context.js";
@@ -33,6 +34,7 @@ import {
   type AgeBucket,
   type AgedDocument,
   type DocInfo,
+  entitySetOfType,
   type OverdueBucket,
   type SettlementRow,
   type SettlementSide,
@@ -450,6 +452,20 @@ async function customerBalances(conn: Connection, orgKey?: string): Promise<Map<
   return out;
 }
 
+const UNF_INVOICE = "Document_СчетНаОплату";
+const UNF_INVOICE_PAYMENTS = "AccumulationRegister_ОплатаСчетовИЗаказов_RecordType";
+
+/** Розница и УНФ: долг покупателей по регистру расчётов (копейки; > 0 — покупатель должен), долг минус аванс. */
+async function unfCustomerBalances(conn: Connection, orgKey?: string): Promise<Map<string, number>> {
+  const { rows } = await readSettlements(conn, "clients");
+  const out = new Map<string, number>();
+  for (const r of rows) {
+    if (!r.partnerRef || (orgKey && r.organizationRef?.toLowerCase() !== orgKey.toLowerCase())) continue;
+    out.set(r.partnerRef, (out.get(r.partnerRef) ?? 0) + r.debtCents - r.prepaymentCents);
+  }
+  return out;
+}
+
 async function unpaidInvoices(
   conn: Connection,
   o: {
@@ -461,15 +477,23 @@ async function unpaidInvoices(
   },
 ) {
   const t0 = Date.now();
+  // Розница и УНФ: счёт на оплату и регистр «Оплата счетов и заказов» (оплата — СуммаАванса + СуммаОплаты платежей со
+  // ссылкой на счёт), долг покупателя — по регистру расчётов вместо счёта 62.
+  const unf = await unfRetail(conn);
   // В УТ счёт клиенту есть (СчетНаОплатуКлиенту), а регистра оплаты счетов Бухгалтерии нет: оплату не с чем сверить.
-  await refuseOnTrade(
-    conn,
-    "Регистр накопления «Оплата счетов»",
-    "Неоплаченные счета считаются по счетам на оплату и регистру оплаты счетов Бухгалтерии.",
-  );
+  if (!unf)
+    await refuseOnTrade(
+      conn,
+      "Регистр накопления «Оплата счетов»",
+      "Неоплаченные счета считаются по счетам на оплату и регистру оплаты счетов Бухгалтерии.",
+    );
   const org = await orgKeyOf(conn, o.organization);
-  const invSet = await requireEntity(conn, DOCUMENTS.customerInvoice, "Документ «Счёт на оплату покупателю»");
-  const paySet = await requireEntity(conn, INVOICE_PAYMENTS, "Регистр накопления «Оплата счетов»");
+  const invSet = unf
+    ? await requireEntity(conn, [UNF_INVOICE], "Документ «Счёт на оплату»")
+    : await requireEntity(conn, DOCUMENTS.customerInvoice, "Документ «Счёт на оплату покупателю»");
+  const paySet = unf
+    ? await requireEntity(conn, [UNF_INVOICE_PAYMENTS], "Регистр накопления «Оплата счетов и заказов»")
+    : await requireEntity(conn, INVOICE_PAYMENTS, "Регистр накопления «Оплата счетов»");
   const orgFilter = org.key ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.key)) : undefined;
 
   // Счёт в БП можно не проводить: отбираем все, кроме помеченных на удаление.
@@ -491,7 +515,9 @@ async function unpaidInvoices(
           orgFilter,
           cmp("Period", "ge", `datetime'${addDays(o.from, -PAYMENT_LOOKBACK_DAYS)}T00:00:00'`),
         ) || undefined,
-      select: ["СчетНаОплату", "Сумма", "Active"],
+      select: unf
+        ? ["СчетНаОплату", "СчетНаОплату_Type", "СуммаАванса", "СуммаОплаты", "Active"]
+        : ["СчетНаОплату", "Сумма", "Active"],
     },
     `оплаты счетов с ${addDays(o.from, -PAYMENT_LOOKBACK_DAYS)}`,
   );
@@ -499,7 +525,9 @@ async function unpaidInvoices(
   for (const p of payments.rows) {
     const ref = refOf(p["СчетНаОплату"]);
     if (!ref || p["Active"] === false) continue;
-    paid.set(ref, (paid.get(ref) ?? 0) + toCents(p["Сумма"]));
+    if (unf && entitySetOfType(p["СчетНаОплату_Type"]) !== UNF_INVOICE) continue;
+    const cents = unf ? toCents(p["СуммаАванса"]) + toCents(p["СуммаОплаты"]) : toCents(p["Сумма"]);
+    paid.set(ref, (paid.get(ref) ?? 0) + cents);
   }
 
   // Отгрузка по счёту — реализации со ссылкой на него. Ссылку ставят не всегда.
@@ -560,17 +588,21 @@ async function unpaidInvoices(
     : new Map<string, string>();
 
   // Сверка с 62: платёж без ссылки на счёт его не закрывает, но долг покупателя гасит.
-  const balance = await customerBalances(conn, org.key);
+  const balance = unf ? await unfCustomerBalances(conn, org.key) : await customerBalances(conn, org.key);
   // По всем счетам, а не по показанным: иначе число менялось бы от страницы к странице.
   const noDebt = picked.filter(isOpen).filter((i) => (balance.get(i.counterpartyRef ?? "") ?? 0) <= 0).length;
 
   const notes = [
-    "Оплачено — по регистру «Оплата счетов»: учитываются платежи, в которых указан этот счёт. Платёж " +
-      "без ссылки на счёт его не закрывает — так же считает статус оплаты в 1С.",
+    unf
+      ? "Розница/УНФ: оплачено — по регистру «Оплата счетов и заказов» (аванс и оплата платежей, в которых указан этот " +
+        "счёт); customerBalance — долг покупателя по регистру расчётов в валюте управленческого учёта. Платёж без ссылки " +
+        "на счёт его не закрывает — так же считает статус оплаты в 1С."
+      : "Оплачено — по регистру «Оплата счетов»: учитываются платежи, в которых указан этот счёт. Платёж " +
+        "без ссылки на счёт его не закрывает — так же считает статус оплаты в 1С.",
   ];
   if (noDebt > 0) {
     notes.push(
-      `У ${noDebt} неоплаченных счетов покупатель по счёту 62 сейчас ничего не должен (customerBalance ≤ 0). ` +
+      `У ${noDebt} неоплаченных счетов покупатель ${unf ? "по регистру расчётов" : "по счёту 62"} сейчас ничего не должен (customerBalance ≤ 0). ` +
         "Это либо счёт на предоплату без отгрузки, либо оплата пришла без ссылки на счёт — по данным " +
         "1С не различить, уточните у пользователя.",
     );
@@ -780,7 +812,8 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
     {
       title: "Неоплаченные счета покупателям",
       description:
-        "Счета на оплату покупателям за период и их оплата: сумма счёта, оплачено (по регистру «Оплата " +
+        "Счета на оплату покупателям за период и их оплата (в Рознице 3.0 и УНФ — «Счёт на оплату» и регистр «Оплата счетов " +
+        "и заказов»): сумма счёта, оплачено (по регистру «Оплата " +
         "счетов» — платежи со ссылкой на счёт), остаток, отгружено по счёту (реализации со ссылкой на " +
         "счёт), статус unpaid / partial / paid / overpaid, сколько дней счёту. status=open (по умолчанию) — " +
         "неоплаченные и частично оплаченные, с текущим сальдо покупателя по 62 (customerBalance) для " +

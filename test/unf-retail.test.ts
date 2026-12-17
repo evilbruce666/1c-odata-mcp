@@ -810,3 +810,103 @@ describe("Розница: закупки — последние цены и за
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: расчёты и неоплаченные счета", () => {
+  const CP = "eeeeeeee-0000-4000-8000-00000000000e";
+  const CTR = "dddddddd-0000-4000-8000-00000000000f";
+  const DOC = "ffffffff-0000-4000-8000-000000000010";
+  const INV = "ffffffff-0000-4000-8000-000000000011";
+  const setupDebts = () => {
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.base === "AccumulationRegister_РасчетыСПокупателями" && q.fn === "Balance")
+            return [
+              {
+                ТипРасчетов: "Долг",
+                Контрагент_Key: CP,
+                Договор_Key: CTR,
+                Документ: DOC,
+                Документ_Type: "StandardODATA.Document_РасходнаяНакладная",
+                СуммаBalance: 1000,
+              },
+              { ТипРасчетов: "Аванс", Контрагент_Key: CP, Договор_Key: CTR, СуммаBalance: -300 },
+            ];
+          if (q.base === "AccumulationRegister_ОплатаСчетовИЗаказов_RecordType")
+            return [
+              {
+                СчетНаОплату: INV,
+                СчетНаОплату_Type: "StandardODATA.Document_СчетНаОплату",
+                СуммаАванса: 100,
+                СуммаОплаты: 50,
+              },
+              {
+                СчетНаОплату: INV,
+                СчетНаОплату_Type: "StandardODATA.Document_ЗаказПокупателя",
+                СуммаАванса: 999,
+                СуммаОплаты: 0,
+              },
+            ];
+          if (q.fn) return undefined;
+          if (q.base === "Document_РасходнаяНакладная")
+            return [{ Ref_Key: DOC, Date: "2022-01-10T00:00:00" }];
+          if (q.base === "Catalog_ДоговорыКонтрагентов") return [{ Ref_Key: CTR, СрокОплатыПокупателя: 10 }];
+          if (q.base === "Document_СчетНаОплату")
+            return [
+              {
+                Ref_Key: INV,
+                Number: "С-1",
+                Date: "2022-03-01T00:00:00",
+                Контрагент_Key: CP,
+                СуммаДокумента: 400,
+                DeletionMark: false,
+              },
+            ];
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const t = tools[name]!;
+      const r = await t.handler(t.inputSchema ? t.inputSchema.parse(args) : args, {});
+      return { r, text: r.content?.map((c) => c.text).join("") ?? "" };
+    };
+    return { fake, call };
+  };
+
+  it("get_partner_settlements — долг и аванс по контрагенту, плановая дата = документ + срок договора", async () => {
+    const { fake, call } = setupDebts();
+    const { r, text } = await call("read.analytics.get_partner_settlements", {
+      side: "clients",
+      asOf: "2022-02-01",
+    });
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as Record<string, unknown> & { aging: Record<string, number> };
+    expect(out).toMatchObject({ debt: 1000, prepayment: 300, net: 700, overdue: 1000 });
+    expect(out.aging.days1to30).toBe(1000);
+    const mgr = await call("read.analytics.get_partner_settlements", { side: "clients", byManager: true });
+    expect(mgr.r.isError).toBe(true);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_unpaid_invoices — оплата = аванс + оплата платежей со ссылкой на счёт (заказы не в счёт)", async () => {
+    const { fake, call } = setupDebts();
+    const { r, text } = await call("read.analytics.get_unpaid_invoices", {
+      from: "2022-01-01",
+      to: "2022-06-30",
+    });
+    expect(r.isError, text).toBeFalsy();
+    expect(JSON.parse(text)).toMatchObject({ count: 1, totalAmount: 400, totalPaid: 150, totalUnpaid: 250 });
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_debtors — отказ по замыслу со ссылкой на get_partner_settlements", async () => {
+    const { call } = setupDebts();
+    const { r, text } = await call("read.analytics.get_debtors", {});
+    expect(r.isError).toBe(true);
+    expect(text).toContain("get_partner_settlements");
+  });
+});
