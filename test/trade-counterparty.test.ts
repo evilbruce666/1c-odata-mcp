@@ -350,3 +350,83 @@ describe("create_counterparty в Управлении торговлей", () =>
     expect(JSON.stringify(other.sc["notes"])).not.toContain("уже есть");
   });
 });
+
+/**
+ * Розница 3.0 и УНФ (живая rtl, 17.12.2026): контрагент — сам себе партнёр, роли — флаги карточки, договор по роли
+ * 1С создаёт сама. Запись открыта поимённо: контрагент — да, партнёр и соглашение — отказ с заменой.
+ */
+describe("create_counterparty в Рознице и УНФ", () => {
+  const retail = { name: "ZZ-TEST Ромашка", inn: "7707083893", relations: ["supplier"] };
+
+  it("вид контрагента и роль — флагом; подтверждение пишет предпросмотр; партнёра нет", async () => {
+    const s = setup({ schema: "rtl30" });
+    const preview = await s.call(retail);
+    expect(preview.isError, preview.text.slice(0, 400)).toBeFalsy();
+    expect(preview.sc["payload"]).toMatchObject({
+      Description: retail.name,
+      ИНН: retail.inn,
+      ВидКонтрагента: "ЮридическоеЛицо",
+      Поставщик: true,
+    });
+    expect(preview.sc["payload"]).not.toHaveProperty("Партнер_Key");
+    expect(preview.sc["payload"]).not.toHaveProperty("Покупатель");
+    const done = await s.call({ ...retail, confirm: true, operationId: preview.sc["operationId"] });
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((p) => p.set)).toEqual(["Catalog_Контрагенты"]);
+    expect(s.posts[0]!.body).toMatchObject(preview.sc["payload"] as Record<string, unknown>);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("без relations — отказ: роль решает вид договора, выбирать её за пользователя нельзя", async () => {
+    const s = setup({ schema: "rtl30" });
+    const r = await s.call({ name: "ZZ-TEST", inn: "7707083893" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("relations");
+    expect(s.posts).toEqual([]);
+  });
+
+  it("ИП — своё значение вида, без ИНН из 10 цифр вид обязателен", async () => {
+    const s = setup({ schema: "rtl30" });
+    const ip = await s.call({ name: "ZZ-TEST ИП", inn: "500100732259", relations: ["client"] });
+    expect(ip.isError).toBe(true);
+    expect(ip.text).toContain("legalType");
+    const ok = await s.call({
+      name: "ZZ-TEST ИП",
+      inn: "500100732259",
+      legalType: "ИндивидуальныйПредприниматель",
+      relations: ["client", "other"],
+    });
+    expect(ok.sc["payload"]).toMatchObject({
+      ВидКонтрагента: "ИндивидуальныйПредприниматель",
+      Покупатель: true,
+      ПрочиеОтношения: true,
+    });
+    expect(s.posts).toEqual([]);
+  });
+
+  it.each([
+    ["write.counterparty.create_partner", { name: "ZZ-TEST", relations: ["client"] }, "партнёров нет"],
+    [
+      "write.catalog.create_agreement",
+      { name: "ZZ-TEST", side: "client", counterpartyRef: P },
+      "соглашений нет",
+    ],
+  ])("%s — отказ с заменой, записей нет", async (name, args, says) => {
+    const s = setup({ schema: "rtl30" });
+    const r = await s.call(args, name);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(says);
+    expect(s.posts).toEqual([]);
+  });
+
+  it("БП и УТ: relations не применяется и не меняет тело записи", async () => {
+    const s = setup(withPartner());
+    const plain = await s.call(base);
+    const withRel = await s.call({ ...base, relations: ["client"] });
+    expect(withRel.sc["payload"]).toEqual({
+      ...(plain.sc["payload"] as Record<string, unknown>),
+      Комментарий: (withRel.sc["payload"] as Record<string, unknown>)["Комментарий"],
+    });
+    expect(withRel.text).toContain("relations не применён");
+  });
+});

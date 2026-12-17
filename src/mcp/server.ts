@@ -648,6 +648,28 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.entity.move_to_folder": { applies: (a) => a.entitySet === NOMENCLATURE, ready: nomenclature },
 };
 
+/**
+ * Розница 3.0 и УНФ: запись открыта поимённо — только инструментам, у которых есть ветка УНФ, проверенная на живой
+ * Рознице (rtl). Остальные отказывают до предпросмотра. Партнёр и соглашение пропускаются, чтобы сам инструмент
+ * отказал с заменой (в Рознице их нет).
+ */
+const UNF_CATALOGS = new Set(["Catalog_Контрагенты", "Catalog_ДоговорыКонтрагентов"]);
+const published = (set: string) => async (conn: Connection) => (await conn.available()).has(set);
+const UNF_WRITE: Record<string, TradeWrite> = {
+  "write.counterparty.create_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
+  "write.counterparty.create_partner": { applies: () => true, ready: async () => true },
+  "write.catalog.create_agreement": { applies: () => true, ready: async () => true },
+  "write.entity.mark_for_deletion": {
+    applies: (a) => UNF_CATALOGS.has(String(a.entitySet)),
+    ready: (conn, a) => published(String(a.entitySet))(conn),
+  },
+};
+
+/** Что в Рознице и УНФ можно записать: подсказка в отказе. */
+const UNF_WRITE_HINT =
+  "В Рознице и УНФ поддержаны контрагенты (write.counterparty.create_counterparty с relations) и пометка на " +
+  "удаление контрагентов и договоров (write.entity.mark_for_deletion).";
+
 /** Что в торговой базе можно записать: подсказка в отказе. */
 const TRADE_WRITE_HINT =
   "В Управлении торговлей поддержаны установка цен (write.pricing.create_price_setting, затем " +
@@ -688,10 +710,13 @@ function refuseWriteWithoutAccounting(
       let trade = false;
       let tradeAllowed = false;
       let unf: boolean;
+      let unfAllowed = false;
       try {
         // Розница и УНФ: справочники и документы называются как в УТ или БП, но устроены иначе, запись не проверена —
         // отказ до предпросмотра, пока у инструментов нет ветки УНФ.
         unf = await unfRetail(conn);
+        const unfWrite = UNF_WRITE[name];
+        if (unf && unfWrite?.applies(args)) unfAllowed = await unfWrite.ready(conn, args);
         noAccounting = await withoutAccounting(conn);
         if (noAccounting) trade = await tradeWithoutAccounting(conn);
         const tradeWrite = TRADE_WRITE[name];
@@ -705,10 +730,11 @@ function refuseWriteWithoutAccounting(
           "refused",
         );
       }
+      if (unf && unfAllowed) return cb(args, extra);
       if (unf)
         return fail(
-          "Запись в 1С:Розница и Управление нашей фирмой пока не поддержана: справочники и документы там устроены иначе, " +
-            "чем в Бухгалтерии и Управлении торговлей. Ничего не записано. Чтение работает.",
+          "Этот инструмент записи в 1С:Розница и Управление нашей фирмой пока не поддержан: справочники и документы " +
+            `там устроены иначе, чем в Бухгалтерии и Управлении торговлей. Ничего не записано. ${UNF_WRITE_HINT}`,
           "refused",
         );
       if (noAccounting && tradeAllowed) return cb(args, extra);

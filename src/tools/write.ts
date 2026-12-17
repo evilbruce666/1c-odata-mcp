@@ -66,6 +66,8 @@ import {
   tradeCounterpartySchema,
 } from "./trade-counterparty.js";
 import { createAgreement, createTradeContract } from "./trade-contracts.js";
+import { createUnfCounterparty, UNF_NO_AGREEMENT, UNF_NO_PARTNER } from "./unf-catalogs.js";
+import { unfRetail } from "../odata/configuration.js";
 import { createTradeNomenclature, tradeNomenclatureSchema } from "./trade-nomenclature.js";
 import {
   SALES_OPS,
@@ -3029,11 +3031,32 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Управление торговлей, обязательно: Ref_Key партнёра (Catalog_Партнеры), которому принадлежит контрагент. " +
               "Нового партнёра сначала создайте write.counterparty.create_partner.",
           ),
+        relations: z
+          .array(z.enum(["client", "supplier", "other"]))
+          .optional()
+          .describe(
+            "Розница и УНФ, обязательно: роли контрагента — client (покупатель), supplier (поставщик), other (прочие " +
+              "отношения); не выбирайте сами, уточните у пользователя. По роли 1С создаёт договор.",
+          ),
         confirm: confirmField,
       }),
       outputSchema: createResultSchema,
     },
-    ({ database, name, inn, kpp, fullName, legalType, phone, email, address, ogrn, partnerRef, confirm }) =>
+    ({
+      database,
+      name,
+      inn,
+      kpp,
+      fullName,
+      legalType,
+      phone,
+      email,
+      address,
+      ogrn,
+      partnerRef,
+      relations,
+      confirm,
+    }) =>
       guard("write.counterparty.create_counterparty", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.counterparties, "Контрагенты");
@@ -3046,6 +3069,21 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (duplicate.refusal) return fail(duplicate.refusal);
         const { fields, notes } = await counterpartyExtras(conn, { phone, email, address, ogrn });
         if (duplicate.note) notes.push(duplicate.note);
+        if (await unfRetail(conn)) {
+          if (partnerRef) notes.push("partnerRef не применён: в Рознице и УНФ партнёров нет.");
+          return createUnfCounterparty(
+            conn,
+            set,
+            { name, inn, kpp, fullName, legalType, relations },
+            fields,
+            confirm,
+            notes,
+          );
+        }
+        if (relations?.length)
+          notes.push(
+            "relations не применён: роли контрагента задаются в Рознице и УНФ (в Управлении торговлей — у партнёра).",
+          );
         if (await tradeCounterpartySchema(conn, set))
           return createTradeCounterparty(
             conn,
@@ -3095,9 +3133,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       outputSchema: createResultSchema,
     },
     ({ database, name, fullName, privatePerson, relations, confirm }) =>
-      guard("write.counterparty.create_partner", async () =>
-        createPartner(ctx.db(database), { name, fullName, privatePerson, relations }, confirm),
-      ),
+      guard("write.counterparty.create_partner", async () => {
+        const conn = ctx.db(database);
+        if (await unfRetail(conn)) return fail(UNF_NO_PARTNER);
+        return createPartner(conn, { name, fullName, privatePerson, relations }, confirm);
+      }),
   );
 
   server.registerTool(
@@ -3389,9 +3429,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       outputSchema: createResultSchema,
     },
     (args) =>
-      guard("write.catalog.create_agreement", async () =>
-        createAgreement(ctx.db(args.database), args, args.confirm),
-      ),
+      guard("write.catalog.create_agreement", async () => {
+        const conn = ctx.db(args.database);
+        if (await unfRetail(conn)) return fail(UNF_NO_AGREEMENT);
+        return createAgreement(conn, args, args.confirm);
+      }),
   );
 
   const BP_ORDER_REF =
