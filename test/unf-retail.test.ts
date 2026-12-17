@@ -944,3 +944,49 @@ describe("Розница: история документа", () => {
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: поиск по ответственному", () => {
+  const setupResp = (person: string) => {
+    const USER = "eeeeeeee-0000-4000-8000-000000000020";
+    const EMP = "eeeeeeee-0000-4000-8000-000000000021";
+    const PERSON = "eeeeeeee-0000-4000-8000-000000000022";
+    const filters: string[] = [];
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.fn) return undefined;
+          const f = q.params.get("$filter") ?? "";
+          if (q.base === "Catalog_Сотрудники")
+            return f.includes(USER) ? [] : [{ Ref_Key: EMP, Description: "Кассир", Физлицо_Key: PERSON }];
+          if (q.base === "Catalog_Пользователи") return [{ Ref_Key: USER, ФизическоеЛицо_Key: person }];
+          if (q.base === "Document_ЧекККМ") filters.push(f);
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const t = tools["read.document.search_documents"]!;
+    const run = () =>
+      t.handler(
+        t.inputSchema!.parse({ kind: "sales", responsibleRef: USER, from: "2022-01-01", to: "2022-01-31" }),
+        {},
+      );
+    return { run, filters, EMP, PERSON, fake };
+  };
+  it("пользователь → сотрудник того же физлица: отбор по сотруднику", async () => {
+    const PERSON = "eeeeeeee-0000-4000-8000-000000000022";
+    const s = setupResp(PERSON);
+    const r = await s.run();
+    expect(r.isError, r.content?.[0]?.text).toBeFalsy();
+    expect(s.filters.join(" ")).toContain(`Ответственный_Key eq guid'${s.EMP}'`);
+    expect(s.fake.violations).toEqual([]);
+  });
+  it("у пользователя нет физлица — отказ с подсказкой, а не тихий ноль", async () => {
+    const s = setupResp("00000000-0000-0000-0000-000000000000");
+    const r = await s.run();
+    expect(r.isError).toBe(true);
+    expect(r.content?.[0]?.text).toContain("Ref_Key сотрудника");
+  });
+});

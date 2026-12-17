@@ -1,3 +1,4 @@
+import { unfUserEmployees } from "../odata/item-sales.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { resolveNames } from "../odata/accounting.js";
 import { USERS } from "../odata/users.js";
@@ -103,6 +104,8 @@ interface SearchParams {
   counterpartyRef?: string | undefined;
   /** Ответственный или менеджер документа — пользователь 1С (1.1). */
   responsibleRef?: string | undefined;
+  /** Розница и УНФ: сотрудники пользователя responsibleRef — по ним отбор (в документах ответственный — сотрудник). */
+  responsibleRefs?: readonly string[] | undefined;
   postedOnly: boolean;
   minAmount?: number | undefined;
   maxAmount?: number | undefined;
@@ -208,7 +211,11 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
     p.from ? cmp(DOC_FIELDS.date, "ge", `datetime'${p.from}T00:00:00'`) : undefined,
     p.to ? cmp(DOC_FIELDS.date, "le", `datetime'${p.to}T23:59:59'`) : undefined,
     p.orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(p.orgKey)) : undefined,
-    responsibleField ? cmp(responsibleField, "eq", odataGuid(p.responsibleRef!)) : undefined,
+    responsibleField
+      ? or(
+          ...(p.responsibleRefs ?? [p.responsibleRef!]).map((r) => cmp(responsibleField, "eq", odataGuid(r))),
+        )
+      : undefined,
     cpServer,
     p.postedOnly ? cmp(DOC_FIELDS.posted, "eq", "true") : undefined,
     typeof p.minAmount === "number" ? cmp(DOC_FIELDS.amount, "ge", String(p.minAmount)) : undefined,
@@ -433,6 +440,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           orgKey,
           counterpartyRef,
           responsibleRef: responsibleRef?.replace(/[{}]/g, ""),
+          ...(responsibleRef && (await unfRetail(conn))
+            ? { responsibleRefs: await unfResponsibleEmployees(conn, responsibleRef.replace(/[{}]/g, "")) }
+            : {}),
           postedOnly,
           minAmount,
           maxAmount,
@@ -641,8 +651,10 @@ async function withResponsibleNames(conn: Connection, rows: DocumentSummary[]): 
   const refs = [
     ...new Set(rows.flatMap((r) => (typeof r.responsibleRef === "string" ? [r.responsibleRef] : []))),
   ];
-  if (!refs.length || !(await conn.available()).has(USERS)) return rows;
-  const names = await resolveNames(conn, USERS, refs).catch(() => new Map<string, string>());
+  // Розница и УНФ: ответственный документа — сотрудник.
+  const catalog = (await unfRetail(conn)) ? "Catalog_Сотрудники" : USERS;
+  if (!refs.length || !(await conn.available()).has(catalog)) return rows;
+  const names = await resolveNames(conn, catalog, refs).catch(() => new Map<string, string>());
   return rows.map((r) => {
     const name = typeof r.responsibleRef === "string" ? names.get(r.responsibleRef) : undefined;
     return name ? { ...r, responsible: name } : r;
@@ -699,4 +711,16 @@ function byLineNumber(entity: Record<string, unknown>): Record<string, unknown> 
   for (const name of tableNames(entity))
     out[name] = sortLines(entity[name] as Array<Record<string, unknown>>);
   return out;
+}
+
+/** Сотрудники пользователя для отбора по ответственному в Рознице и УНФ; нет сотрудника — отказ, а не тихий ноль. */
+async function unfResponsibleEmployees(conn: Connection, ref: string): Promise<string[]> {
+  const employees = await unfUserEmployees(conn, ref);
+  if (!employees.length)
+    throw new InputError(
+      `В Рознице и УНФ ответственный документа — сотрудник, а у пользователя ${ref} сотрудника нет: в карточке пользователя ` +
+        "не заполнено физическое лицо. Передайте Ref_Key сотрудника — он есть в responsibleRef найденных документов и в " +
+        "byManager отчётов о продажах.",
+    );
+  return employees;
 }

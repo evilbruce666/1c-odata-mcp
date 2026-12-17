@@ -525,3 +525,26 @@ export async function unfEmployeeUsers(
   }
   return { users, names };
 }
+
+/**
+ * Розница и УНФ: пользователь 1С (list_users) → сотрудники того же физлица — для отборов по ответственному документа,
+ * где стоит сотрудник. Ссылка, которая сама сотрудник, остаётся. Пусто — у пользователя нет сотрудника.
+ */
+export async function unfUserEmployees(conn: Connection, ref: string): Promise<string[]> {
+  const available = await conn.available();
+  if (!available.has("Catalog_Сотрудники")) return [];
+  if ((await readByRefs(conn, "Catalog_Сотрудники", [ref], ["Ref_Key"])).size) return [ref];
+  if (!available.has("Catalog_Пользователи")) return [];
+  const user = [
+    ...(await readByRefs(conn, "Catalog_Пользователи", [ref], ["Ref_Key", "ФизическоеЛицо_Key"])).values(),
+  ][0];
+  const person = user ? refOf(user["ФизическоеЛицо_Key"]) : undefined;
+  if (!person) return [];
+  const { rows } = await fetchAllForAggregation(
+    conn,
+    "Catalog_Сотрудники",
+    { select: ["Ref_Key"], filter: cmp("Физлицо_Key", "eq", odataGuid(person)) },
+    "сотрудники пользователя",
+  );
+  return rows.map((r) => String(r["Ref_Key"]));
+}
