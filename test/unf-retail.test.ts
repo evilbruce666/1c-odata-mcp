@@ -362,3 +362,97 @@ describe("Розница: остатки денег", () => {
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: движение денег, платежи, сделка, налоги", () => {
+  const filters: Array<[string, string]> = [];
+  const moneySetup = () => {
+    filters.length = 0;
+    const CTR = "dddddddd-0000-4000-8000-000000000001";
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.fn) return undefined;
+          const f = q.params.get("$filter") ?? "";
+          if (/^Document_(ПоступлениеНаСчет|ПоступлениеВКассу|РасходСоСчета|РасходИзКассы)$/.test(q.base)) {
+            filters.push([q.base, f]);
+            return [
+              {
+                Ref_Key: id,
+                Date: "2022-03-01T00:00:00",
+                Number: "1",
+                Posted: true,
+                Организация_Key: id,
+                СуммаДокумента: 100,
+                Статья_Key: id,
+                ВидОперации: q.base.startsWith("Document_Расход") ? "Налоги" : "ОтПокупателя",
+                РасшифровкаПлатежа: [
+                  { Договор_Key: CTR, СуммаПлатежа: 60 },
+                  { Договор_Key: id, СуммаПлатежа: 40 },
+                ],
+              },
+            ];
+          }
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const t = tools[name]!;
+      const r = await t.handler(t.inputSchema ? t.inputSchema.parse(args) : args, {});
+      return { r, text: r.content?.map((c) => c.text).join("") ?? "" };
+    };
+    return { fake, call, CTR };
+  };
+  const period = { from: "2022-01-01", to: "2022-06-30" };
+
+  it("get_cashflow — поступления и расходы на счёт и в кассу", async () => {
+    const { fake, call } = moneySetup();
+    const { r, text } = await call("read.analytics.get_cashflow", period);
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as {
+      inflow: number;
+      outflow: number;
+      byDocument: Record<string, number>;
+      note: string;
+    };
+    expect(out.inflow).toBe(200);
+    expect(out.outflow).toBe(200);
+    expect(Object.keys(out.byDocument)).toHaveLength(4);
+    expect(out.note).toContain("кассе ККМ");
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_payments_breakdown — статья ДДС из Статья_Key, отбор по статье на сервере", async () => {
+    const { fake, call } = moneySetup();
+    const { r, text } = await call("read.analytics.get_payments_breakdown", {
+      ...period,
+      groupBy: "cashflowItem",
+    });
+    expect(r.isError, text).toBeFalsy();
+    expect((JSON.parse(text) as { inflow: number }).inflow).toBe(200);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_deal_history по договору — отбор по строкам any() один, сумма — строки этого договора", async () => {
+    const { fake, call, CTR } = moneySetup();
+    const { r, text } = await call("read.analytics.get_deal_history", { contractRef: CTR, ...period });
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as { inflow: number; outflow: number };
+    expect(out).toMatchObject({ inflow: 120, outflow: 120 });
+    for (const [, f] of filters) expect(f).toBe(`РасшифровкаПлатежа/any(d: d/Договор_Key eq guid'${CTR}')`);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_taxes_paid — расход со счёта и из кассы с операцией «Налоги»", async () => {
+    const { fake, call } = moneySetup();
+    const { r, text } = await call("read.analytics.get_taxes_paid", period);
+    expect(r.isError, text).toBeFalsy();
+    expect((JSON.parse(text) as { total: number }).total).toBe(200);
+    expect(filters.map(([b]) => b).sort()).toEqual(["Document_РасходИзКассы", "Document_РасходСоСчета"]);
+    expect(filters.every(([, f]) => f.includes("ВидОперации eq 'Налоги'"))).toBe(true);
+    expect(fake.violations).toEqual([]);
+  });
+});

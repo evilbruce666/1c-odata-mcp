@@ -1,3 +1,5 @@
+import { unfRetail } from "../odata/configuration.js";
+import type { ODataEntity } from "../types/odata.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
   POLY_NOT_COUNTERPARTY_NOTE,
@@ -20,7 +22,7 @@ import {
   snapshotField,
 } from "./_shared.js";
 import { and, cmp, contains, odataGuid } from "../odata/query.js";
-import { CATALOGS, DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
+import { CATALOGS, DOC_FIELDS, DOCUMENTS, UNF_MONEY, resolveEntity } from "../config/mapping.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { resolveNames, num } from "../odata/accounting.js";
 import { counterpartyRefsByKind, resolveCashflowItems } from "../odata/refilters.js";
@@ -37,6 +39,12 @@ import {
   dealHistoryResultSchema,
   taxesPaidResultSchema,
 } from "../schemas/output.js";
+
+/** Вид операции «уплата налога» в расходе со счёта и из кассы Розницы и УНФ. */
+const UNF_TAX_OPERATION = "Налоги";
+
+/** Табличная часть денежного документа с договором и суммой по каждой строке (Розница, УНФ). */
+const PAYMENT_ROWS = "РасшифровкаПлатежа";
 
 /** Нормализует GUID-строку для сравнения: без скобок, нижний регистр. */
 function normGuid(v: unknown): string {
@@ -64,11 +72,18 @@ function counterpartyField(props: Set<string>): { field: string; serverFilterabl
   return undefined;
 }
 
+/**
+ * Поле статьи ДДС в шапке денежного документа: БП и УТ — СтатьяДвиженияДенежныхСредств_Key, Розница и УНФ — Статья_Key
+ * (тот же справочник «Статьи движения денежных средств»).
+ */
+const CFI_FIELDS = ["СтатьяДвиженияДенежныхСредств_Key", "Статья_Key"] as const;
+const cfiField = (props: Set<string>): string | undefined => CFI_FIELDS.find((f) => props.has(f));
+
 /** OR-цепочка серверного фильтра по статьям ДДС (поле Edm.Guid — фильтруется). */
-function cashflowItemFilter(refs: string[]): string | undefined {
+function cashflowItemFilter(refs: string[], field = "СтатьяДвиженияДенежныхСредств_Key"): string | undefined {
   if (refs.length === 0) return undefined;
-  if (refs.length === 1) return cmp("СтатьяДвиженияДенежныхСредств_Key", "eq", odataGuid(refs[0]!));
-  return `(${refs.map((r) => `СтатьяДвиженияДенежныхСредств_Key eq ${odataGuid(r)}`).join(" or ")})`;
+  if (refs.length === 1) return cmp(field, "eq", odataGuid(refs[0]!));
+  return `(${refs.map((r) => `${field} eq ${odataGuid(r)}`).join(" or ")})`;
 }
 
 const GROUP_BY = ["operation", "month", "counterparty", "cashflowItem", "total"] as const;
@@ -169,8 +184,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
         }
         const itemRefs = itemMatches.map((m) => m.ref);
 
-        const inKeys: string[] = [...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn];
-        const outKeys: string[] = [...DOCUMENTS.bankOut, ...DOCUMENTS.cashOut];
+        const inKeys: string[] = [...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn, ...UNF_MONEY.in];
+        const outKeys: string[] = [...DOCUMENTS.bankOut, ...DOCUMENTS.cashOut, ...UNF_MONEY.out];
         const wantKeys: string[] =
           direction === "in" ? inKeys : direction === "out" ? outKeys : [...inKeys, ...outKeys];
         const inSets = new Set(inKeys);
@@ -184,6 +199,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           isIn: boolean;
           cp: ReturnType<typeof counterpartyField>;
           hasCfi: boolean;
+          cfi: string | undefined;
           op: string | undefined;
           baseFilter: string | undefined;
           /** Отбор по полиморфному «Контрагент» на сервере (cast); false — на стороне коннектора, как раньше. */
@@ -199,7 +215,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           const props = await propsOf(conn, set);
           const hasPurpose = props.has("НазначениеПлатежа");
           if (purposeContains && !hasPurpose) continue;
-          const hasCfi = props.has("СтатьяДвиженияДенежныхСредств_Key");
+          const cfi = cfiField(props);
+          const hasCfi = !!cfi;
           if (cashflowItem && !hasCfi) continue;
           const cp = counterpartyField(props);
           const op = operationField(props);
@@ -211,7 +228,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
               cmp(DOC_FIELDS.posted, "eq", "true"),
               purposeContains && hasPurpose ? contains("НазначениеПлатежа", purposeContains) : undefined,
               cpClause,
-              hasCfi ? cashflowItemFilter(itemRefs) : undefined,
+              cfi ? cashflowItemFilter(itemRefs, cfi) : undefined,
             ) || undefined;
           const baseFilter = filterWith(
             cpRef && cp
@@ -225,13 +242,14 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           const select: string[] = [DOC_FIELDS.date, DOC_FIELDS.amount];
           if (cp) select.push(cp.field);
           if (op) select.push(op);
-          if (hasCfi) select.push("СтатьяДвиженияДенежныхСредств_Key");
+          if (cfi) select.push(cfi);
 
           plans.push({
             set,
             isIn: inSets.has(candidate),
             cp,
             hasCfi,
+            cfi,
             op,
             baseFilter,
             polyServer,
@@ -319,7 +337,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
               key = cpNorm;
               if (key) cpKeys.add(key);
             } else if (groupBy === "cashflowItem") {
-              key = String(r["СтатьяДвиженияДенежныхСредств_Key"] ?? "").toLowerCase();
+              key = String((plan.cfi && r[plan.cfi]) ?? "").toLowerCase();
               if (key) cfiKeys.add(key);
             } else key = "ИТОГО";
             bump(key, cents, plan.isIn);
@@ -433,8 +451,10 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           ...DOCUMENTS.cashIn,
           ...DOCUMENTS.bankOut,
           ...DOCUMENTS.cashOut,
+          ...UNF_MONEY.in,
+          ...UNF_MONEY.out,
         ];
-        const inSets = new Set<string>([...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn]);
+        const inSets = new Set<string>([...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn, ...UNF_MONEY.in]);
         const contractSet = resolveEntity(CATALOGS.contracts, available);
 
         interface Plan {
@@ -444,6 +464,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           op: string | undefined;
           filter: string | undefined;
           select: string[];
+          /** Договор в строках «Расшифровки платежа» (Розница, УНФ): сумма события — сумма строк этого договора. */
+          byRows: boolean;
         }
         const plans: Plan[] = [];
         for (const candidate of allKeys) {
@@ -452,24 +474,32 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           const props = await propsOf(conn, set);
           const hasPurpose = props.has("НазначениеПлатежа");
           const contract = contractField(props, contractSet);
+          // Розница и УНФ: в шапке денежного документа договора нет — он в строках «Расшифровки платежа»; отбор
+          // по строкам 1С выполняет сама (any, проверено на живой базе rtl).
+          const byRows = !!contractRef && !contract && available.has(`${set}_${PAYMENT_ROWS}`);
           if (dealKey && !hasPurpose) continue;
-          if (contractRef && !contract) continue;
+          if (contractRef && !contract && !byRows) continue;
           const op = operationField(props);
           const cp = counterpartyField(props);
-          const filter =
-            and(
-              cmp(DOC_FIELDS.posted, "eq", "true"),
-              from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
-              to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
-              org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
-              dealKey ? contains("НазначениеПлатежа", dealKey) : undefined,
-              contractRef && contract ? contract.filter(contractRef) : undefined,
-            ) || undefined;
+          // Отбор по строкам (any) 1С выполняет только один: вместе с любым другим условием — 500 «Ожидается выражение»
+          // (живая rtl, 17.12.2026). Тогда проведённость, период и организация — в коде: документов договора немного.
+          const filter = byRows
+            ? `${PAYMENT_ROWS}/any(d: d/Договор_Key eq ${odataGuid(contractRef!)})`
+            : and(
+                cmp(DOC_FIELDS.posted, "eq", "true"),
+                from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
+                to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
+                org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
+                dealKey ? contains("НазначениеПлатежа", dealKey) : undefined,
+                contractRef && contract ? contract.filter(contractRef) : undefined,
+              ) || undefined;
           const select: string[] = [DOC_FIELDS.date, DOC_FIELDS.number, DOC_FIELDS.amount];
+          if (byRows) select.push(DOC_FIELDS.posted, DOC_FIELDS.organization);
           if (op) select.push(op);
           if (hasPurpose) select.push("НазначениеПлатежа");
           if (cp) select.push(cp.field);
-          plans.push({ set, isIn: inSets.has(candidate), cp, op, filter, select });
+          if (byRows) select.push(PAYMENT_ROWS);
+          plans.push({ set, isIn: inSets.has(candidate), cp, op, filter, select, byRows });
         }
 
         // Сделка/договор узкие по своей природе — одиночная выборка с громким переполнением.
@@ -500,13 +530,23 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
         for (const { plan, rows, meta: m } of results) {
           meta = addMeta(meta, m);
           for (const r of rows) {
+            if (plan.byRows) {
+              const day = String(r[DOC_FIELDS.date] ?? "").slice(0, 10);
+              if (r[DOC_FIELDS.posted] !== true) continue;
+              if ((from && day < from) || (to && day > to)) continue;
+              if (org && normGuid(r[DOC_FIELDS.organization]) !== normGuid(org.ref)) continue;
+            }
             const cpVal = plan.cp ? normGuid(r[plan.cp.field]) : "";
             if (cpVal) cpKeys.add(cpVal);
             events.push({
               date: String(r[DOC_FIELDS.date] ?? ""),
               entitySet: plan.set,
               number: String(r[DOC_FIELDS.number] ?? ""),
-              cents: toCents(r[DOC_FIELDS.amount]),
+              cents: plan.byRows
+                ? ((r[PAYMENT_ROWS] as ODataEntity[] | undefined) ?? [])
+                    .filter((row) => normGuid(row["Договор_Key"]) === normGuid(contractRef))
+                    .reduce((t, row) => t + toCents(row["СуммаПлатежа"]), 0)
+                : toCents(r[DOC_FIELDS.amount]),
               direction: plan.isIn ? "in" : "out",
               operation: plan.op && r[plan.op] ? String(r[plan.op]) : undefined,
               counterpartyRef: cpVal || undefined,
@@ -612,17 +652,24 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           set: string;
           cp: ReturnType<typeof counterpartyField>;
           hasCfi: boolean;
+          cfi: string | undefined;
           baseFilter: string | undefined;
           select: string[];
         }
         const plans: Plan[] = [];
-        for (const candidate of [...DOCUMENTS.bankOut, "Document_ПлатежноеПоручение"]) {
+        // Розница и УНФ: уплата налога — расход со счёта или из кассы с видом операции «Налоги»; платёжное поручение
+        // УНФ — распоряжение банку, а не факт оплаты, не считается.
+        const unf = await unfRetail(conn);
+        const candidates = unf ? [...UNF_MONEY.out] : [...DOCUMENTS.bankOut, "Document_ПлатежноеПоручение"];
+        for (const candidate of candidates) {
           const set = resolveEntity([candidate], available);
           if (!set) continue;
           const props = await propsOf(conn, set);
           const op = operationField(props);
           if (!op) continue;
-          const hasCfi = props.has("СтатьяДвиженияДенежныхСредств_Key");
+          const taxValue = unf ? UNF_TAX_OPERATION : TAX_PAYMENT_OPERATION[op];
+          const cfi = cfiField(props);
+          const hasCfi = !!cfi;
           if (cashflowItem && !hasCfi) continue;
           const cp = counterpartyField(props);
           const baseFilter =
@@ -630,13 +677,13 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
               cmp(DOC_FIELDS.posted, "eq", "true"),
               org ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.ref)) : undefined,
               // КЛЮЧЕВОЙ маркер уплаты налога: в БП и УТ значение своё.
-              cmp(op, "eq", `'${TAX_PAYMENT_OPERATION[op]}'`),
-              hasCfi ? cashflowItemFilter(itemRefs) : undefined,
+              cmp(op, "eq", `'${taxValue}'`),
+              cfi ? cashflowItemFilter(itemRefs, cfi) : undefined,
             ) || undefined;
           const select: string[] = [DOC_FIELDS.date, DOC_FIELDS.amount];
-          if (hasCfi) select.push("СтатьяДвиженияДенежныхСредств_Key");
+          if (cfi) select.push(cfi);
           if (cp) select.push(cp.field);
-          plans.push({ set, cp, hasCfi, baseFilter, select });
+          plans.push({ set, cp, hasCfi, cfi, baseFilter, select });
         }
 
         const results = await Promise.all(
@@ -669,7 +716,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
             const cents = toCents(r[DOC_FIELDS.amount]);
             totalC += cents;
             docCount += 1;
-            const cfi = plan.hasCfi ? String(r["СтатьяДвиженияДенежныхСредств_Key"] ?? "").toLowerCase() : "";
+            const cfi = plan.cfi ? String(r[plan.cfi] ?? "").toLowerCase() : "";
             const cpVal = plan.cp ? normGuid(r[plan.cp.field]) : "";
             if (cfi) cfiKeys.add(cfi);
             if (cpVal) cpKeys.add(cpVal);

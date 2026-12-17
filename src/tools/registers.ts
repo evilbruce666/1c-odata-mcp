@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, fail, guard, databaseField, organizationField, dateField } from "./_shared.js";
 import { and, cmp, odataGuid } from "../odata/query.js";
-import { CATALOGS, DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
+import { CATALOGS, DOC_FIELDS, DOCUMENTS, UNF_MONEY, resolveEntity } from "../config/mapping.js";
 import {
   balanceByAccounts,
   resolveAccounts,
@@ -585,8 +585,14 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         const conn = ctx.db(database);
         const org = await orgKeyOf(conn, organization);
         const [inflow, outflow] = await Promise.all([
-          sumDocuments(conn, [...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn], from, to, org.key),
-          sumDocuments(conn, [...DOCUMENTS.bankOut, ...DOCUMENTS.cashOut], from, to, org.key),
+          sumDocuments(conn, [...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn, ...UNF_MONEY.in], from, to, org.key),
+          sumDocuments(
+            conn,
+            [...DOCUMENTS.bankOut, ...DOCUMENTS.cashOut, ...UNF_MONEY.out],
+            from,
+            to,
+            org.key,
+          ),
         ]);
         if (inflow.usedSets.length === 0 && outflow.usedSets.length === 0) {
           return fail("Банковские/кассовые документы не опубликованы в OData. Добавьте их в «Состав OData».");
@@ -601,6 +607,13 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           outflow: fromCents(outflow.totalCents),
           net: fromCents(inflow.totalCents - outflow.totalCents),
           byDocument: { ...inflow.perSet, ...outflow.perSet },
+          ...(inflow.usedSets.some((s) => (UNF_MONEY.in as readonly string[]).includes(s))
+            ? {
+                note:
+                  "Розница/УНФ: по документам поступления и расхода на счёт и в кассу. Выручка, которая ещё в кассе ККМ, " +
+                  "сюда не входит, пока её не перенесли в кассу; перемещения между кассами и счетами входят в обе стороны.",
+              }
+            : {}),
           scan: { documentsScanned: scanned, windows, elapsedMs: Date.now() - t0 },
         });
       }),

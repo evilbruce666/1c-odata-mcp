@@ -370,6 +370,7 @@ export const getCashflowResultSchema = z
     outflow: z.number(),
     net: z.number(),
     byDocument: z.record(z.string(), z.number()),
+    note: z.string().optional(),
     scan: scanSchema,
   })
   .passthrough();

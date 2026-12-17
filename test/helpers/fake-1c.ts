@@ -335,8 +335,26 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
 
     for (const name of (params.get("$select") ?? "").split(",").filter(Boolean))
       if (!known(name.trim())) return bad("$select", name.trim());
-    for (const key of ["$filter", "$orderby"] as const)
-      for (const name of identifiers(params.get(key) ?? "")) if (!known(name)) return bad(key, name);
+    // Отбор по строкам табличной части: «Расшифровка/any(d: d/Поле eq …)». Как настоящая 1С (живая rtl, 17.12.2026):
+    // поле — из табличной части, а вместе с любым другим условием 1С отвечает 500 «Ожидается выражение ")"».
+    let filterText = params.get("$filter") ?? "";
+    const lambda = /([\wА-Яа-яЁё]+)\/any\(([\wА-Яа-яЁё]+):\s*((?:[^()']|'(?:[^']|'')*')*)\)/.exec(filterText);
+    if (lambda) {
+      const rowFields = entityFields(`${base}_${lambda[1]}`, schema);
+      if (!rowFields) return bad("$filter any()", lambda[1]!);
+      for (const m of lambda[3]!.matchAll(new RegExp(`${lambda[2]}/([\\wА-Яа-яЁё]+)`, "g")))
+        if (!rowFields.has(m[1]!)) return bad("$filter any()", m[1]!);
+      if (filterText.trim() !== lambda[0]) {
+        violations.push(`${method} ${base}: $filter — any() вместе с другими условиями (1С отвечает 500)`);
+        return odataError(500, 'Ожидается выражение ")"');
+      }
+      filterText = "";
+    }
+    for (const [key, text] of [
+      ["$filter", filterText],
+      ["$orderby", params.get("$orderby") ?? ""],
+    ] as const)
+      for (const name of identifiers(text)) if (!known(name)) return bad(key, name);
     // Как настоящая 1С: составное поле (рядом есть «Поле_Type») с голым guid'…' не сравнивается — 500 «Нельзя
     // сравнивать поля неограниченной длины и поля несовместимых типов»; нужно cast(guid'…', '<тип>'). Наблюдение
     // из форка 1c-odata-mcp-kz (прод 09.11.2026), проверка написана заново.

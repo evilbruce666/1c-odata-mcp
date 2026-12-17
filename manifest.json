@@ -1586,6 +1586,9 @@
               "type": "number"
             }
           },
+          "note": {
+            "type": "string"
+          },
           "scan": {
             "type": "object",
             "properties": {
