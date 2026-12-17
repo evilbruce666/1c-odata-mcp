@@ -374,6 +374,27 @@ describe("все инструменты чтения на снимке схем�
   });
 });
 
+/**
+ * Инструменты чтения на снимке схемы 1С:Розница 3.0 (семейство УНФ): каждый отвечает или отказывает понятно, и ни один
+ * не шлёт запрос к полю, которого в Рознице нет. Живой прогон 16.12.2026: get_cash_balance и get_open_supplier_orders
+ * падали 400 на полях УТ.
+ */
+describe("все инструменты чтения на снимке схемы Розницы 3.0", () => {
+  const reads = manifest.tools.filter((t) => t.name.startsWith("read."));
+  it.each(reads.map((t) => [t.name, t] as const))("%s", async (name, tool) => {
+    for (const optional of [false, true]) {
+      const raw: Record<string, unknown> = { ...argsFor(tool, optional), ...OVERRIDES[name] };
+      for (const arg of [...(OPTIONAL_OMIT[name] ?? []), ...(FLAGS_OMIT[name] ?? [])]) delete raw[arg];
+      const { fake, r, text } = await call(name, raw, "rtl30");
+      expect(fake.violations, `${name}: запросы к полям, которых нет в схеме Розницы`).toEqual([]);
+      if (r.isError) {
+        const kind = (r as { _meta?: Record<string, string> })._meta?.["odata-1c/errorKind"];
+        expect(UT_ALLOWED_ERRORS.has(kind ?? ""), `${name}: ${kind} — ${text.slice(0, 200)}`).toBe(true);
+      }
+    }
+  });
+});
+
 describe("LineNumber в строках от пользователя — не отказ и не перебивает нумерацию (форк 1c-odata-mcp-kz)", () => {
   const withLines = manifest.tools.filter((t) => {
     const props = t.inputSchema.properties ?? {};

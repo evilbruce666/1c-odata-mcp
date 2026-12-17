@@ -17,7 +17,7 @@ import {
   type Account,
 } from "../odata/accounting.js";
 import { collectDocuments, fetchAllForAggregation } from "../odata/aggregate.js";
-import { requireEntity, refuseOnTrade } from "../odata/publication.js";
+import { refuseOnTrade, refuseOnUnfPending, requireEntity } from "../odata/publication.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import {
   addDays,
@@ -832,6 +832,7 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
         // Тот же факт в Управлении торговлей хранится в регистрах денежных средств, а не на счетах 50–57. Регистров
         // склада и продаж для этого не нужно: без них база с одними денежными регистрами получала совет опубликовать
         // Хозрасчётный (ревью).
+        await refuseOnUnfPending(conn, "Остатки денег");
         if ((await withoutAccounting(conn)) && (await tradeCashPublished(conn))) {
           const org = await orgKeyOf(conn, organization);
           return ok(

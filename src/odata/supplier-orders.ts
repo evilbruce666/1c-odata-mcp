@@ -4,7 +4,7 @@ import { fetchAllForAggregation } from "./aggregate.js";
 import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
 import { num, readByRefs } from "./accounting.js";
-import { requireEntity } from "./publication.js";
+import { refuseOnUnfPending, requireEntity } from "./publication.js";
 import { refOf } from "./settlements-aging.js";
 import { balancePath, qty } from "./stock.js";
 
@@ -82,6 +82,7 @@ export function readSupplierOrderLines(
 ): Promise<SupplierOrderLine[]> {
   const warehouses = [...new Set((args.warehouses ?? []).map(normRef))].sort();
   return pageCached(conn, `supplier-orders:${warehouses.join(",")}`, callPageStart() === 0, async () => {
+    await refuseOnUnfPending(conn, SUPPLIER_ORDERS_LABEL);
     const register = await requireEntity(conn, [SUPPLIER_ORDERS_REGISTER], SUPPLIER_ORDERS_LABEL);
     const documents = await requireEntity(conn, [SUPPLIER_ORDER_DOCUMENT], DOCUMENT_LABEL);
     const { rows } = await fetchAllForAggregation(

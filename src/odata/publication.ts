@@ -1,7 +1,7 @@
 import type { Connection } from "../context.js";
 import { resolveEntity } from "../config/mapping.js";
 import { SYNONYMS } from "../config/synonyms.js";
-import { tradeRefusal, tradeWithoutAccounting } from "./configuration.js";
+import { noAccountingRefusal, unfRetail } from "./configuration.js";
 
 /**
  * Требуемый объект отсутствует в доступной OData-схеме. guard() превращает ошибку
@@ -43,12 +43,9 @@ export async function requireEntity(
   // Регистр бухгалтерии и план счетов в Управлении торговлей отсутствуют в самой конфигурации: совет опубликовать их
   // неверен, отказ ведёт к инструментам, которые в такой базе работают.
   const accounting = candidates.some((c) => /^(AccountingRegister|ChartOfAccounts)_/.test(c));
-  if (accounting && (await tradeWithoutAccounting(conn))) {
-    throw new NotPublishedError(
-      [{ label, candidates }],
-      tradeRefusal("Этот инструмент работает по бухгалтерскому учёту."),
-    );
-  }
+  const refusal =
+    accounting && (await noAccountingRefusal(conn, "Этот инструмент работает по бухгалтерскому учёту."));
+  if (refusal) throw new NotPublishedError([{ label, candidates }], refusal);
   const added = await afterRecheck(conn, candidates);
   if (added) return added;
   throw new NotPublishedError([{ label, candidates }]);
@@ -71,13 +68,25 @@ export async function requirePublished(conn: Connection, entitySet: string, labe
 }
 
 /**
- * Отказ инструмента, который построен на объектах Бухгалтерии, в торговой базе: вместо совета опубликовать их — что
- * в такой базе работает. what — одна фраза: на чём построен инструмент.
+ * Отказ инструмента, который построен на объектах Бухгалтерии, в базе без бухучёта (УТ, Розница, УНФ): вместо совета
+ * опубликовать их — что в такой базе работает. what — одна фраза: на чём построен инструмент.
  */
 export async function refuseOnTrade(conn: Connection, label: string, what: string): Promise<void> {
-  if (await tradeWithoutAccounting(conn)) {
-    throw new NotPublishedError([{ label, candidates: [] }], tradeRefusal(what));
-  }
+  const refusal = await noAccountingRefusal(conn, what);
+  if (refusal) throw new NotPublishedError([{ label, candidates: [] }], refusal);
+}
+
+/**
+ * Инструмент, у которого ветки для Розницы и УНФ ещё нет, а одноимённые объекты УТ в такой базе устроены иначе (запрос
+ * полей УТ дал бы 400): отказ до запроса. Убирается, когда у инструмента появляется ветка УНФ.
+ */
+export async function refuseOnUnfPending(conn: Connection, label: string): Promise<void> {
+  if (await unfRetail(conn))
+    throw new NotPublishedError(
+      [{ label, candidates: [] }],
+      `${label}: для 1С:Розница и Управления нашей фирмой этот отчёт ещё не поддержан — объекты там устроены иначе, ` +
+        "чем в Управлении торговлей.",
+    );
 }
 
 /** Отказ, если конкретного EntitySet нет в переданном наборе; с перечитыванием схемы — requirePublished. */
@@ -162,7 +171,7 @@ export function describeObject(entitySet: string): string {
   const title =
     synonym.bp && synonym.ut
       ? `«${synonym.bp}» (в Управлении торговлей — «${synonym.ut}»)`
-      : `«${synonym.bp ?? synonym.ut}»`;
+      : `«${synonym.bp ?? synonym.ut ?? synonym.unf}»`;
   return `${kind} ${title} [${name}]`;
 }
 

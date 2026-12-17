@@ -4,7 +4,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { nextDay, num } from "./accounting.js";
 import { fetchAllForAggregation } from "./aggregate.js";
 import { tradeWithoutAccounting } from "./configuration.js";
-import { NotPublishedError, requireEntity } from "./publication.js";
+import { NotPublishedError, refuseOnUnfPending, requireEntity } from "./publication.js";
 import { and, cmp, odataGuid, or } from "./query.js";
 import { KEY_ITEM, PURCHASES_REGISTER, PURCHASES_SPEC } from "./sales-report.js";
 import { refOf } from "./settlements-aging.js";
@@ -91,6 +91,7 @@ export function resolvePeriod(
 
 /** Регистр «Закупки» — только Управление торговлей: в Бухгалтерии отказ с адресом замены, иначе — «не опубликован». */
 async function requirePurchaseRecords(conn: Connection): Promise<string> {
+  await refuseOnUnfPending(conn, PURCHASES_SPEC.label);
   try {
     return await requireEntity(conn, [PURCHASE_RECORDS], PURCHASES_SPEC.label);
   } catch (e) {

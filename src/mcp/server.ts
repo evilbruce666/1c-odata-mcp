@@ -28,7 +28,7 @@ import { registerUserTools } from "../tools/users.js";
 import { registerSalesReportTools } from "../tools/sales-report.js";
 import { registerPricingTools } from "../tools/pricing.js";
 import { registerWarehouseTools } from "../tools/warehouses.js";
-import { tradeWithoutAccounting, withoutAccounting } from "../odata/configuration.js";
+import { tradeWithoutAccounting, unfRetail, withoutAccounting } from "../odata/configuration.js";
 import { PRICE_DOC, priceMechanisms } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
@@ -687,7 +687,11 @@ function refuseWriteWithoutAccounting(
       let noAccounting: boolean;
       let trade = false;
       let tradeAllowed = false;
+      let unf: boolean;
       try {
+        // Розница и УНФ: справочники и документы называются как в УТ или БП, но устроены иначе, запись не проверена —
+        // отказ до предпросмотра, пока у инструментов нет ветки УНФ.
+        unf = await unfRetail(conn);
         noAccounting = await withoutAccounting(conn);
         if (noAccounting) trade = await tradeWithoutAccounting(conn);
         const tradeWrite = TRADE_WRITE[name];
@@ -701,6 +705,12 @@ function refuseWriteWithoutAccounting(
           "refused",
         );
       }
+      if (unf)
+        return fail(
+          "Запись в 1С:Розница и Управление нашей фирмой пока не поддержана: справочники и документы там устроены иначе, " +
+            "чем в Бухгалтерии и Управлении торговлей. Ничего не записано. Чтение работает.",
+          "refused",
+        );
       if (noAccounting && tradeAllowed) return cb(args, extra);
       if (noAccounting) {
         // Регистр из настройки учёта называется как есть: совет «опубликуйте Хозрасчётный» базе со своим регистром

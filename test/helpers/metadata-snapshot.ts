@@ -26,6 +26,21 @@ export const UT11_METADATA_XML = readFileSync(
 );
 
 /**
+ * Снимок $metadata 1С:Розница 3.0 (семейство УНФ, демо-база, декабрь 2026): объекты, которые упоминает коннектор, и
+ * объекты Розницы — склады («Структурные единицы»), документы продаж, закупок, денег, регистры запасов, продаж, денег,
+ * расчётов, цены и курсы. Данных базы нет — только схема.
+ */
+export const RTL30_METADATA_XML = readFileSync(
+  new URL("../fixtures/metadata/rtl30.xml", import.meta.url),
+  "utf8",
+);
+
+let parsedRtl: MetadataMap | undefined;
+export function rtl30Metadata(): MetadataMap {
+  return (parsedRtl ??= parseMetadata(RTL30_METADATA_XML));
+}
+
+/**
  * Проверка совместимости с другим релизом (npm run compat): ODATA_COMPAT_BP30 / ODATA_COMPAT_UT11 — путь к $metadata
  * этого релиза вместо снимка из репозитория. Тесты на нём проверяют схему, а не число запросов: норма запросов снята
  * на снимке репозитория.
