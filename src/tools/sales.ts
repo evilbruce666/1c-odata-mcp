@@ -1,11 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { contractField } from "../odata/doc-fields.js";
-import { tradeWithoutAccounting } from "../odata/configuration.js";
+import { tradeWithoutAccounting, unfRetail } from "../odata/configuration.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, fail, guard, databaseField, organizationField, dateField } from "./_shared.js";
-import { and, cmp, odataGuid } from "../odata/query.js";
-import { CATALOGS, DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
+import { and, cmp, odataGuid, odataString } from "../odata/query.js";
+import { CATALOGS, DOC_FIELDS, DOCUMENTS, UNF_INVOICES, resolveEntity } from "../config/mapping.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { resolveNames, num } from "../odata/accounting.js";
 import { counterpartyRefsByKind, type CounterpartyKind } from "../odata/refilters.js";
@@ -42,6 +42,8 @@ interface Args {
   limit: number;
   /** Добавить примечание, что розница не входит (только для продаж). */
   retailNote?: boolean;
+  /** Розница и УНФ: вид операции накладной, по которой считается сумма. */
+  operation?: { set: string; value: string };
 }
 
 async function aggregate(
@@ -78,6 +80,9 @@ async function aggregate(
       cmp(DOC_FIELDS.posted, "eq", "true"),
       args.counterpartyRef ? cmp(DOC_FIELDS.counterparty, "eq", odataGuid(args.counterpartyRef)) : undefined,
       args.contractRef && contract ? contract.filter(args.contractRef) : undefined,
+      args.operation && args.operation.set === set
+        ? cmp("ВидОперации", "eq", odataString(args.operation.value))
+        : undefined,
     ) || undefined;
 
   const select = [
@@ -161,14 +166,17 @@ async function aggregate(
     documents: docCount,
     total: fromCents(totalC),
     groups,
-    ...(args.retailNote && (await tradeWithoutAccounting(conn)) ? { note: RETAIL_NOT_INCLUDED } : {}),
+    ...(args.retailNote && ((await tradeWithoutAccounting(conn)) || (await unfRetail(conn)))
+      ? { note: RETAIL_NOT_INCLUDED }
+      : {}),
     scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
   });
 }
 
 /** Продажи по документам в торговой базе: розница идёт отчётами о розничных продажах и сюда не входит. */
 export const RETAIL_NOT_INCLUDED =
-  "Только документы реализации клиентам: розница (отчёты о розничных продажах) сюда не входит. Продажи вместе с " +
+  "Только документы реализации клиентам (в Рознице и УНФ — расходные накладные «Продажа покупателю»): розница (отчёты о " +
+  "розничных продажах) сюда не входит. Продажи вместе с " +
   "розницей, в штуках и с выручкой — read.analytics.get_sales_register.";
 
 export function registerSalesTools(server: McpServer, ctx: ServerContext): void {
@@ -209,10 +217,16 @@ export function registerSalesTools(server: McpServer, ctx: ServerContext): void 
     },
     (a) =>
       guard("read.analytics.get_sales_breakdown", async () =>
-        aggregate(ctx.db(a.database), DOCUMENTS.sales, "Реализация товаров и услуг", {
-          ...a,
-          retailNote: true,
-        }),
+        aggregate(
+          ctx.db(a.database),
+          [...DOCUMENTS.sales, UNF_INVOICES.sales.set],
+          "Реализация товаров и услуг",
+          {
+            ...a,
+            retailNote: true,
+            operation: { set: UNF_INVOICES.sales.set, value: UNF_INVOICES.sales.operation },
+          },
+        ),
       ),
   );
 
@@ -232,7 +246,12 @@ export function registerSalesTools(server: McpServer, ctx: ServerContext): void 
     },
     (a) =>
       guard("read.analytics.get_purchases_breakdown", async () =>
-        aggregate(ctx.db(a.database), DOCUMENTS.purchases, "Поступление товаров и услуг", a),
+        aggregate(
+          ctx.db(a.database),
+          [...DOCUMENTS.purchases, UNF_INVOICES.purchases.set],
+          "Поступление товаров и услуг",
+          { ...a, operation: { set: UNF_INVOICES.purchases.set, value: UNF_INVOICES.purchases.operation } },
+        ),
       ),
   );
 }

@@ -526,3 +526,129 @@ describe("Розница: регистр продаж", () => {
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: продажи и закупки — итог, разрезы, документы", () => {
+  const DOC = "ffffffff-0000-4000-8000-000000000009";
+  const SUP = "eeeeeeee-0000-4000-8000-00000000000a";
+  const turnovers: string[] = [];
+  const filters: Array<[string, string]> = [];
+  const setupReports = () => {
+    turnovers.length = 0;
+    filters.length = 0;
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.fn === "Turnovers") {
+            turnovers.push(`${q.base}: ${q.args["Dimensions"] ?? ""}`);
+            if (q.base === "AccumulationRegister_Продажи")
+              return [
+                {
+                  Номенклатура_Key: id,
+                  Склад_Key: id,
+                  Контрагент_Key: id,
+                  Организация_Key: id,
+                  КоличествоTurnover: 1,
+                  СуммаTurnover: 120,
+                  СуммаНДСTurnover: 20,
+                  СебестоимостьTurnover: 50,
+                  СебестоимостьБезНДСTurnover: 40,
+                  СуммаБезСкидкиTurnover: 130,
+                },
+              ];
+            if (q.base === "AccumulationRegister_Закупки")
+              return [
+                {
+                  Номенклатура_Key: id,
+                  Документ: DOC,
+                  Документ_Type: "StandardODATA.Document_ПриходнаяНакладная",
+                  КоличествоTurnover: 3,
+                  СуммаTurnover: 300,
+                  СуммаНДСTurnover: 50,
+                },
+              ];
+            return [];
+          }
+          if (q.fn) return undefined;
+          if (q.base === "Document_ПриходнаяНакладная" && (q.params.get("$filter") ?? "").includes(DOC))
+            return [{ Ref_Key: DOC, Контрагент_Key: SUP }];
+          if (/^Document_(РасходнаяНакладная|ПриходнаяНакладная)$/.test(q.base)) {
+            filters.push([q.base, q.params.get("$filter") ?? ""]);
+            return [
+              {
+                Ref_Key: id,
+                Date: "2022-03-01T00:00:00",
+                Posted: true,
+                СуммаДокумента: 70,
+                Контрагент_Key: id,
+              },
+            ];
+          }
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const t = tools[name]!;
+      const r = await t.handler(t.inputSchema ? t.inputSchema.parse(args) : args, {});
+      return { r, text: r.content?.map((c) => c.text).join("") ?? "" };
+    };
+    return { fake, call };
+  };
+  const period = { from: "2022-01-01", to: "2022-06-30" };
+
+  it("get_sales — итог регистра «Продажи» одной строкой (Dimensions)", async () => {
+    const { fake, call } = setupReports();
+    const { r, text } = await call("read.analytics.get_sales", period);
+    expect(r.isError, text).toBeFalsy();
+    expect((JSON.parse(text) as { total: number }).total).toBe(120);
+    expect(turnovers).toEqual(["AccumulationRegister_Продажи: Организация"]);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_sales_report — склад, выручка без НДС, себестоимость, скидка", async () => {
+    const { fake, call } = setupReports();
+    const { r, text } = await call("read.analytics.get_sales_report", { ...period, groupBy: ["warehouse"] });
+    expect(r.isError, text).toBeFalsy();
+    expect(JSON.parse(text)).toMatchObject({ revenue: 120, revenueExVat: 100, cost: 50, discount: 10 });
+    expect(turnovers).toEqual(["AccumulationRegister_Продажи: Склад"]);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_purchases_report — поставщик из документа; склад — отказ", async () => {
+    const { fake, call } = setupReports();
+    const { r, text } = await call("read.analytics.get_purchases_report", {
+      ...period,
+      groupBy: ["partner"],
+    });
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as {
+      amount: number;
+      amountExVat: number;
+      items: Array<{ partnerRef: string }>;
+    };
+    expect(out).toMatchObject({ amount: 300, amountExVat: 250 });
+    expect(out.items[0]!.partnerRef).toBe(SUP);
+    const bad = await call("read.analytics.get_purchases_report", { ...period, groupBy: ["warehouse"] });
+    expect(bad.r.isError).toBe(true);
+    expect(bad.text).toContain("нет склада");
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_sales_breakdown / get_purchases_breakdown — накладные только своей операции", async () => {
+    const { fake, call } = setupReports();
+    const s = await call("read.analytics.get_sales_breakdown", { ...period, groupBy: "total" });
+    expect(s.r.isError, s.text).toBeFalsy();
+    const p = await call("read.analytics.get_purchases_breakdown", { ...period, groupBy: "total" });
+    expect(p.r.isError, p.text).toBeFalsy();
+    expect(filters.find(([b]) => b === "Document_РасходнаяНакладная")?.[1]).toContain(
+      "ВидОперации eq 'ПродажаПокупателю'",
+    );
+    expect(filters.find(([b]) => b === "Document_ПриходнаяНакладная")?.[1]).toContain(
+      "ВидОперации eq 'ПоступлениеОтПоставщика'",
+    );
+    expect(fake.violations).toEqual([]);
+  });
+});

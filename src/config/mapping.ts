@@ -110,6 +110,15 @@ export const UNF_MONEY = {
   out: ["Document_РасходСоСчета", "Document_РасходИзКассы"],
 } as const;
 
+/**
+ * Накладные Розницы 3.0 и УНФ для сумм по документам (get_sales_breakdown, get_purchases_breakdown): вид документа
+ * многооперационный, сумма — только своей операции (продажа покупателю, поступление от поставщика).
+ */
+export const UNF_INVOICES = {
+  sales: { set: "Document_РасходнаяНакладная", operation: "ПродажаПокупателю" },
+  purchases: { set: "Document_ПриходнаяНакладная", operation: "ПоступлениеОтПоставщика" },
+} as const;
+
 /** Чеки — только по явному виду: в сети их сотни тысяч, поиск «по всем видам» без них держит прежнее число запросов. */
 export const UNF_ONLY_EXPLICIT: ReadonlySet<string> = new Set(["Document_ЧекККМ", "Document_ЧекККМВозврат"]);
 

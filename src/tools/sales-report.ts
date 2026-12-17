@@ -1,3 +1,5 @@
+import { unfRetail } from "../odata/configuration.js";
+import { unfEmployeeUsers } from "../odata/item-sales.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -20,6 +22,9 @@ import {
   bucketDays,
   readAccountingReport,
   readTradeReport,
+  readUnfReport,
+  UNF_PURCHASE_DIMS,
+  UNF_SALES_DIMS,
   type Aggregated,
   type Dim,
   type Granularity,
@@ -29,7 +34,7 @@ import {
   isPurchasesReport,
 } from "../odata/sales-report.js";
 import { describeWarehouses } from "../odata/stock.js";
-import { lastCostCalculation } from "../odata/trade-cost.js";
+import { lastCostCalculation, lastMonthClose } from "../odata/trade-cost.js";
 import { USERS } from "../odata/users.js";
 import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -42,6 +47,8 @@ const refs = (label: string) =>
     .max(50)
     .optional();
 const DEPARTMENT_SETS = ["Catalog_СтруктураПредприятия", "Catalog_ПодразделенияОрганизаций"] as const;
+/** Розница и УНФ: склады и подразделения — «Структурные единицы». */
+const UNF_UNITS = "Catalog_СтруктурныеЕдиницы";
 const ITEM_GROUP_SETS_BP = ["Catalog_НоменклатурныеГруппы"] as const;
 
 type Kind = "sales" | "purchases";
@@ -133,6 +140,7 @@ function total(rows: readonly Aggregated[]): Aggregated {
 async function dimNames(
   conn: Connection,
   trade: boolean,
+  unf: boolean,
   dims: readonly Dim[],
   page: readonly Aggregated[],
   groups: Map<string, string>,
@@ -161,16 +169,26 @@ async function dimNames(
     } else if (d === "warehouse")
       out.set(d, new Map([...(await describeWarehouses(conn, v))].map(([k, w]) => [k, w.name ?? k])));
     else if (d === "department") {
-      const set = resolveEntity(DEPARTMENT_SETS, available);
+      const set = unf ? resolveEntity([UNF_UNITS], available) : resolveEntity(DEPARTMENT_SETS, available);
       out.set(d, set ? await safe(resolveNames(conn, set, v)) : new Map());
-    } else if (d === "manager")
-      out.set(d, available.has(USERS) ? await safe(resolveNames(conn, USERS, v)) : new Map());
-    else if (d === "partner")
-      out.set(
-        d,
-        available.has(PARTNERS_CATALOG) ? await safe(resolveNames(conn, PARTNERS_CATALOG, v)) : new Map(),
-      );
-    else if (d === "organization") {
+    } else if (d === "manager") {
+      const users = available.has(USERS)
+        ? await safe(resolveNames(conn, USERS, v))
+        : new Map<string, string>();
+      // Розница и УНФ: сотрудник без пользователя — название из справочника сотрудников.
+      if (unf)
+        for (const [k, n] of (
+          await unfEmployeeUsers(
+            conn,
+            v.filter((x) => !users.has(x)),
+          )
+        ).names)
+          users.set(k, n);
+      out.set(d, users);
+    } else if (d === "partner") {
+      const set = unf ? CATALOGS.counterparties[0] : PARTNERS_CATALOG;
+      out.set(d, available.has(set) ? await safe(resolveNames(conn, set, v)) : new Map());
+    } else if (d === "organization") {
       const set = resolveEntity(CATALOGS.organizations, available);
       out.set(d, set ? await safe(resolveNames(conn, set, v)) : new Map());
     }
@@ -184,7 +202,9 @@ export function registerSalesReportTools(server: McpServer, ctx: ServerContext):
 }
 
 const PURCHASES_DESCRIPTION =
-  "Закупки за период в разрезах на выбор (Управление торговлей, регистр «Закупки»; в Бухгалтерии закупки по " +
+  "Закупки за период в разрезах на выбор (Управление торговлей, регистр «Закупки»; в Рознице 3.0 и УНФ — свой регистр " +
+  "«Закупки» без склада, подразделения и менеджера: разрезы item, itemGroup, partner (из документа), organization, period; " +
+  "в Бухгалтерии закупки по " +
   "документам — get_purchases_breakdown). groupBy — до трёх разрезов: item (товар), itemGroup (группа товара), warehouse " +
   "(склад), department, manager, partner (поставщик), organization, operation, period. period — day, week, month (по " +
   "умолчанию), quarter. У строки: quantity, amount и amountExVat (сумма закупки с НДС и без), discount (скидка поставщика). " +
@@ -209,6 +229,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           : "Продажи за период в разрезах на выбор — один инструмент для Управления торговлей и Бухгалтерии. groupBy — до " +
             "трёх разрезов: в УТ item (товар), itemGroup (группа товара), warehouse (склад или магазин), department " +
             "(подразделение), manager (менеджер), partner (клиент), organization, operation (хозяйственная операция), period; " +
+            "в Рознице 3.0 и УНФ — те же разрезы по регистру «Продажи» (partner — контрагент, operation одной строкой); " +
             "в Бухгалтерии item, itemGroup (номенклатурная группа), department, organization, period — по счёту 90 (покупателя у " +
             "счёта нет: разрез по контрагенту и договору — get_sales_breakdown). period — day, week, month (по умолчанию), quarter. " +
             "У строки: quantity, revenue и revenueExVat (выручка с НДС и без), cost, costExVat, margin, marginExVat " +
@@ -277,18 +298,32 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         const t0 = Date.now();
         const conn = ctx.db(a.database);
         const dims = [...new Set(a.groupBy)] as Dim[];
-        const trade = kind === "sales" ? await isTradeReport(conn) : await isPurchasesReport(conn);
+        // Розница и УНФ: свои регистры «Продажи» и «Закупки» (readUnfReport), разрезы — как у УТ, у закупок без склада.
+        const unf = await unfRetail(conn);
+        const trade = unf || (kind === "sales" ? await isTradeReport(conn) : await isPurchasesReport(conn));
         if (kind === "purchases" && !trade)
           throw new InputError(
             "Закупки в разрезах — по регистру «Закупки» Управления торговлей; в этой базе его нет. В Бухгалтерии закупки по документам — read.analytics.get_purchases_breakdown.",
           );
-        const allowed = trade ? TRADE_DIMS : ACCOUNTING_DIMS;
+        const allowed = unf
+          ? kind === "sales"
+            ? UNF_SALES_DIMS
+            : UNF_PURCHASE_DIMS
+          : trade
+            ? TRADE_DIMS
+            : ACCOUNTING_DIMS;
         const bad = dims.filter((d) => !allowed.includes(d));
+        if (unf && kind === "purchases" && (a.warehouses || a.departments || a.managers))
+          throw new InputError(
+            "Закупки в Рознице и УНФ: в регистре «Закупки» нет склада, подразделения и менеджера — отборы warehouses, departments, managers недоступны.",
+          );
         if (bad.length)
           throw new InputError(
-            trade
-              ? `Разрезы ${bad.join(", ")} в Управлении торговлей не поддержаны.`
-              : `Разрезы ${bad.join(", ")} в Бухгалтерии недоступны: у счёта 90 есть только номенклатурная группа, номенклатура, подразделение и организация. По контрагенту и договору — read.analytics.get_sales_breakdown.`,
+            unf
+              ? `Разрезы ${bad.join(", ")} для закупок в Рознице и УНФ недоступны: в регистре «Закупки» нет склада, подразделения и менеджера.`
+              : trade
+                ? `Разрезы ${bad.join(", ")} в Управлении торговлей не поддержаны.`
+                : `Разрезы ${bad.join(", ")} в Бухгалтерии недоступны: у счёта 90 есть только номенклатурная группа, номенклатура, подразделение и организация. По контрагенту и договору — read.analytics.get_sales_breakdown.`,
           );
         if (!trade && (a.warehouses || a.managers || a.partners))
           throw new InputError("Отборы warehouses, managers и partners — для Управления торговлей.");
@@ -300,6 +335,25 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
 
         const read = async (from: string, to: string) => {
           const parts = buckets(from, to, granularity);
+          if (unf)
+            return {
+              parts,
+              ...(await readUnfReport(
+                conn,
+                dims,
+                parts,
+                {
+                  warehouses: a.warehouses,
+                  departments: a.departments,
+                  managers: a.managers,
+                  partners: a.partners,
+                  orgKey: org?.ref,
+                },
+                kind,
+              )),
+              missing: [] as string[],
+              uncosted: [] as { from: string; to: string }[],
+            };
           if (trade)
             return {
               parts,
@@ -434,7 +488,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         }
         const shown = sorted.slice(0, a.limit);
         const page = shown.slice(callPageStart());
-        const names = await dimNames(conn, trade, dims, page, groupNames);
+        const names = await dimNames(conn, trade, unf, dims, page, groupNames);
         const growth = (now: number, was: number) =>
           was === 0 ? null : Math.round(((now - was) / Math.abs(was)) * 1000) / 10;
 
@@ -471,13 +525,21 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             `В Бухгалтерии ${cur.missing.map((m) => (m === "vat" ? "НДС (90.03)" : "себестоимость (90.02)")).join(" и ")} ведётся без нужного субконто — в этом разрезе не делится и не выводится; итог по ней — при разрезе без номенклатуры.`,
           );
         const calc =
-          kind === "sales" ? await lastCostCalculation(conn, a.to).catch(() => undefined) : undefined;
+          kind === "sales"
+            ? await (unf ? lastMonthClose(conn, a.to) : lastCostCalculation(conn, a.to)).catch(
+                () => undefined,
+              )
+            : undefined;
         notes.push(
-          kind === "purchases"
-            ? "Регистр «Закупки» Управления торговлей; суммы — в валюте управленческого учёта."
-            : trade
-              ? `Регистр продаж Управления торговлей; суммы — в валюте управленческого учёта.${calc ? ` Себестоимость — по расчёту на ${calc}, продажи после него — предварительно.` : " Расчёт себестоимости не найден: себестоимость предварительная."}`
-              : "Бухгалтерия: выручка — Кт 90.01, НДС — Дт 90.03, себестоимость — Дт 90.02 (себестоимость появляется после закрытия месяца).",
+          unf
+            ? kind === "purchases"
+              ? "Розница/УНФ: регистр «Закупки» (поставщик — из документа поступления); суммы — в валюте управленческого учёта."
+              : `Розница/УНФ: регистр «Продажи» — отчёты о розничных продажах (чеки — после закрытия смены), накладные, возвраты; суммы — в валюте управленческого учёта; разрез operation — одной строкой.${calc ? ` Себестоимость — по закрытию месяца ${calc}, продажи после него — предварительно.` : " Закрытие месяца не найдено: себестоимость предварительная."}`
+            : kind === "purchases"
+              ? "Регистр «Закупки» Управления торговлей; суммы — в валюте управленческого учёта."
+              : trade
+                ? `Регистр продаж Управления торговлей; суммы — в валюте управленческого учёта.${calc ? ` Себестоимость — по расчёту на ${calc}, продажи после него — предварительно.` : " Расчёт себестоимости не найден: себестоимость предварительная."}`
+                : "Бухгалтерия: выручка — Кт 90.01, НДС — Дт 90.03, себестоимость — Дт 90.02 (себестоимость появляется после закрытия месяца).",
         );
         if (a.compareWith)
           notes.push(

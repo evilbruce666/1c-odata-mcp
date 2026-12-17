@@ -2,11 +2,11 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { AggregateOverflowError, fetchAllForAggregation } from "./aggregate.js";
-import { nextDay, num, resolveAccounts, turnoversByAccounts } from "./accounting.js";
+import { nextDay, num, readByRefs, resolveAccounts, turnoversByAccounts } from "./accounting.js";
 import { tradeWithoutAccounting } from "./configuration.js";
 import { requireEntity } from "./publication.js";
-import { refOf } from "./settlements-aging.js";
-import { SALES_REGISTER } from "./item-sales.js";
+import { entitySetOfType, refOf } from "./settlements-aging.js";
+import { SALES_REGISTER, unfEmployeeUsers } from "./item-sales.js";
 
 /**
  * Разрезы продаж (1.1) — одна модель для Управления торговлей и Бухгалтерии.
@@ -554,4 +554,149 @@ export function aggregate(
   return [...out.values()].filter(
     (a) => Math.abs(a.quantity) > 0.0001 || a.revenueCents !== 0 || (a.costCents ?? 0) !== 0,
   );
+}
+
+// ─── Розница 3.0 и УНФ ───
+
+/**
+ * Разрезы продаж и закупок в Рознице и УНФ: регистры «Продажи» и «Закупки», свёртка на стороне 1С (Dimensions).
+ * Продажи: склад, подразделение — структурные единицы; менеджер — ответственный сотрудник (переводится в пользователя
+ * 1С по физлицу, как в get_sales_register); покупатель — контрагент; выручка без НДС — Сумма − СуммаНДС; скидка —
+ * СуммаБезСкидки − Сумма. Вида операции в оборотах нет — разрез operation одной строкой. Закупки: поставщика и склада в
+ * регистре нет — поставщик берётся из шапки документа (измерение «Документ»), склада нет.
+ */
+export const UNF_SALES_DIMS: readonly Dim[] = TRADE_DIMS;
+export const UNF_PURCHASE_DIMS: readonly Dim[] = ["item", "itemGroup", "partner", "organization", "period"];
+
+export async function readUnfReport(
+  conn: Connection,
+  dims: readonly Dim[],
+  parts: readonly Bucket[],
+  filter: TradeFilter,
+  kind: "sales" | "purchases",
+): Promise<{ rows: ReportRow[]; scanned: number }> {
+  const sales = kind === "sales";
+  const register = await requireEntity(
+    conn,
+    [sales ? "AccumulationRegister_Продажи" : PURCHASES_REGISTER],
+    sales ? "Регистр накопления «Продажи»" : "Регистр накопления «Закупки»",
+  );
+  const need = new Set(dims);
+  if (filter.warehouses?.length) need.add("warehouse");
+  if (filter.departments?.length) need.add("department");
+  if (filter.managers?.length) need.add("manager");
+  if (filter.partners?.length) need.add("partner");
+  if (filter.orgKey) need.add("organization");
+  const map: Array<[Dim, string, string]> = [
+    ["item", "Номенклатура", "Номенклатура_Key"],
+    ["itemGroup", "Номенклатура", "Номенклатура_Key"],
+    ["organization", "Организация", "Организация_Key"],
+    ...(sales
+      ? ([
+          ["warehouse", "Склад", "Склад_Key"],
+          ["department", "Подразделение", "Подразделение_Key"],
+          ["manager", "Ответственный", "Ответственный_Key"],
+          ["partner", "Контрагент", "Контрагент_Key"],
+        ] as Array<[Dim, string, string]>)
+      : ([["partner", "Документ", "Документ"]] as Array<[Dim, string, string]>)),
+  ];
+  const registerDims = new Set<string>();
+  const select = new Set<string>();
+  for (const [d, dim, field] of map)
+    if (need.has(d)) {
+      registerDims.add(dim);
+      select.add(field);
+      if (field === "Документ") select.add("Документ_Type");
+    }
+  const resources = sales
+    ? [
+        "КоличествоTurnover",
+        "СуммаTurnover",
+        "СуммаНДСTurnover",
+        "СебестоимостьTurnover",
+        "СебестоимостьБезНДСTurnover",
+        "СуммаБезСкидкиTurnover",
+      ]
+    : ["КоличествоTurnover", "СуммаTurnover", "СуммаНДСTurnover"];
+  const raw: Array<{ r: ODataEntity; b: Bucket }> = [];
+  for (const b of parts) {
+    const params = [
+      `StartPeriod=datetime'${b.from}T00:00:00'`,
+      `EndPeriod=datetime'${b.to}T23:59:59'`,
+      // Без разрезов — свёртка до организации: без Dimensions обороты приходят по всем измерениям.
+      `Dimensions='${[...(registerDims.size ? registerDims : ["Организация"])].join(",")}'`,
+    ];
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      `${register}/Turnovers(${params.join(",")})`,
+      { select: [...select, ...resources] },
+      `${b.from}…${b.to}`,
+    );
+    for (const r of rows) raw.push({ r, b });
+  }
+  // Менеджер: сотрудник → пользователь 1С; поставщик закупки — контрагент из шапки документа.
+  const staff =
+    sales && need.has("manager")
+      ? await unfEmployeeUsers(
+          conn,
+          raw.flatMap(({ r }) => refOf(r["Ответственный_Key"]) ?? []),
+        )
+      : undefined;
+  const supplierOf = new Map<string, string>();
+  if (!sales && need.has("partner")) {
+    const byType = new Map<string, Set<string>>();
+    for (const { r } of raw) {
+      const ref = refOf(r["Документ"]);
+      const set = entitySetOfType(r["Документ_Type"]);
+      if (ref && set) byType.set(set, (byType.get(set) ?? new Set()).add(ref));
+    }
+    const available = await conn.available();
+    for (const [set, refs] of byType) {
+      if (!available.has(set)) continue;
+      for (const [ref, doc] of await readByRefs(conn, set, refs, ["Ref_Key", "Контрагент_Key"]))
+        if (refOf(doc["Контрагент_Key"])) supplierOf.set(ref.toLowerCase(), refOf(doc["Контрагент_Key"])!);
+    }
+  }
+  const lower = (xs?: readonly string[]) =>
+    xs?.length ? new Set(xs.map((x) => x.replace(/[{}]/g, "").toLowerCase())) : undefined;
+  const fw = lower(filter.warehouses);
+  const fd = lower(filter.departments);
+  const fm = lower(filter.managers);
+  const fp = lower(filter.partners);
+  const ok = (v: string | undefined, f: Set<string> | undefined) => !f || (!!v && f.has(v.toLowerCase()));
+  const rows: ReportRow[] = [];
+  for (const { r, b } of raw) {
+    const employee = refOf(r["Ответственный_Key"]);
+    const manager = employee ? (staff?.users.get(employee.toLowerCase()) ?? employee) : undefined;
+    const partner = sales
+      ? refOf(r["Контрагент_Key"])
+      : supplierOf.get(String(refOf(r["Документ"]) ?? "").toLowerCase());
+    const v: Partial<Record<Dim, string>> = {
+      ...(need.has("item") || need.has("itemGroup") ? { item: refOf(r["Номенклатура_Key"]) } : {}),
+      ...(need.has("warehouse") ? { warehouse: refOf(r["Склад_Key"]) } : {}),
+      ...(need.has("department") ? { department: refOf(r["Подразделение_Key"]) } : {}),
+      ...(need.has("manager") ? { manager } : {}),
+      ...(need.has("partner") ? { partner } : {}),
+      ...(need.has("organization") ? { organization: refOf(r["Организация_Key"]) } : {}),
+      ...(need.has("operation") ? { operation: sales ? "Продажи" : "Закупки" } : {}),
+      ...(need.has("period") ? { period: b.label } : {}),
+    };
+    if (!ok(v.warehouse, fw) || !ok(v.department, fd) || !ok(v.manager, fm) || !ok(v.partner, fp)) continue;
+    if (filter.orgKey && v.organization?.toLowerCase() !== filter.orgKey.toLowerCase()) continue;
+    const amount = num(r["СуммаTurnover"]);
+    rows.push({
+      dims: v,
+      quantity: num(r["КоличествоTurnover"]),
+      revenueCents: Math.round(amount * 100),
+      revenueExVatCents: Math.round((amount - num(r["СуммаНДСTurnover"])) * 100),
+      ...(sales
+        ? {
+            costCents: Math.round(num(r["СебестоимостьTurnover"]) * 100),
+            costExVatCents: Math.round(num(r["СебестоимостьБезНДСTurnover"]) * 100),
+            discountCents: Math.round((num(r["СуммаБезСкидкиTurnover"]) - amount) * 100),
+          }
+        : {}),
+    });
+  }
+  return { rows, scanned: raw.length };
 }

@@ -1,3 +1,4 @@
+import { requireEntity } from "../odata/publication.js";
 import { accountPrefixes } from "../config/accounting.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -42,7 +43,14 @@ import { readTradeCost, readUnfCost, tradeCostAvailable } from "../odata/trade-c
 import { tradeWithoutAccounting, unfRetail } from "../odata/configuration.js";
 import { RETAIL_NOT_INCLUDED } from "./sales.js";
 import { callPageStart } from "../odata/call-context.js";
-import { collectDocuments, emptyMeta, addMeta, type ScanMeta } from "../odata/aggregate.js";
+import {
+  collectDocuments,
+  emptyMeta,
+  addMeta,
+  fetchAllForAggregation,
+  type ScanMeta,
+} from "../odata/aggregate.js";
+import { UNF_SALES_REGISTER, turnoversPath } from "../odata/item-sales.js";
 import {
   getSalesResultSchema,
   getCashflowResultSchema,
@@ -520,7 +528,8 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     {
       title: "Продажи за период",
       description:
-        "Сумма выручки по проведённым документам реализации за период (по полю СуммаДокумента). " +
+        "Сумма выручки по проведённым документам реализации за период (по полю СуммаДокумента); в Рознице 3.0 и УНФ — " +
+        "итог регистра «Продажи» (розница после закрытия смены, накладные, возвраты). " +
         "Можно ограничить организацией. Период задаётся датами YYYY-MM-DD. " +
         "Это сумма документов, а не выручка в учёте: при агентской схеме сюда входят деньги комитентов. Выручка компании — " +
         "кредитовый оборот счёта 90.01 (read.accounting.get_account_turnover). " +
@@ -543,6 +552,36 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         if (from > to) return fail(`Период задан наоборот: from (${from}) позже to (${to}).`);
         const conn = ctx.db(database);
         const org = await orgKeyOf(conn, organization);
+        // Розница и УНФ (решение владельца 17.12.2026): итог регистра «Продажи» — розница (отчёты о розничных
+        // продажах), накладные и возвраты одной суммой; документы УНФ многооперационные и разной природы.
+        if (await unfRetail(conn)) {
+          const register = await requireEntity(conn, [UNF_SALES_REGISTER], "Регистр накопления «Продажи»");
+          const { rows, meta } = await fetchAllForAggregation(
+            conn,
+            // Свёртка на стороне 1С до организации: без Dimensions обороты приходят по всем измерениям (на rtl за
+            // полгода — 2 124 строки вместо одной).
+            turnoversPath(
+              register,
+              from,
+              to,
+              org.key ? cmp("Организация_Key", "eq", odataGuid(org.key)) : undefined,
+            ).replace(/\)$/, ",Dimensions='Организация')"),
+            { select: ["СуммаTurnover"] },
+            `${from}…${to}`,
+          );
+          const cents = rows.reduce((t, x) => t + Math.round(num(x["СуммаTurnover"]) * 100), 0);
+          return ok({
+            database: conn.cfg.name,
+            organization: org.name,
+            period: { from, to },
+            total: fromCents(cents),
+            byDocument: { [register]: fromCents(cents) },
+            note:
+              "Розница/УНФ: итог регистра «Продажи» с НДС — отчёты о розничных продажах (чеки — после закрытия смены), " +
+              "накладные и возвраты. Разрезы — get_sales_report, по товарам — get_sales_register.",
+            scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
+          });
+        }
         const r = await sumDocuments(conn, [...DOCUMENTS.sales], from, to, org.key);
         if (r.usedSets.length === 0) {
           return fail("Документы реализации не опубликованы в OData. Добавьте их в «Состав OData».");
