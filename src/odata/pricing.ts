@@ -1,7 +1,7 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
-import { GUID_RE } from "./accounting.js";
+import { GUID_RE, num } from "./accounting.js";
 import { ODataError } from "./errors.js";
 import { fetchAllForAggregation } from "./aggregate.js";
 import { cached } from "./cache.js";
@@ -542,4 +542,96 @@ export async function verifyPriceMovements(
         "Проверьте документ в 1С, прежде чем повторять.",
     };
   }
+}
+
+/**
+ * Цены в Рознице 3.0 и УНФ — только чтение: независимый регистр сведений «Цены номенклатуры» (без регистратора,
+ * срез последних по самому регистру), вид цен — ВидЦен_Key, справочник «Виды цен». Запись с Актуальность = false —
+ * цена снята: в действующие не входит. Документа «Установка цен номенклатуры» как в УТ нет — запись цен (write.pricing)
+ * здесь не открывается: priceMechanisms Розницу не находит.
+ */
+const UNF_PRICES = "InformationRegister_ЦеныНоменклатуры";
+const UNF_KINDS = "Catalog_ВидыЦен";
+
+/** Схема цен Розницы и УНФ: регистр без регистратора с полями вида цен и актуальности. */
+export async function unfPriceSchema(conn: Connection): Promise<boolean> {
+  const meta = await conn.getMetadata();
+  const rec = new Set(meta.entities.get(UNF_PRICES)?.properties.map((p) => p.name) ?? []);
+  return (
+    !meta.entities.has(`${UNF_PRICES}_RecordType`) &&
+    ["ВидЦен_Key", "Номенклатура_Key", "Цена", "Актуальность"].every((f) => rec.has(f)) &&
+    meta.entities.has(UNF_KINDS)
+  );
+}
+
+export function readUnfPriceKinds(conn: Connection): Promise<PriceKind[]> {
+  return cached(conn, "price-kinds:unf", async () => {
+    const props = new Set((await conn.getMetadata()).entities.get(UNF_KINDS)?.properties.map((p) => p.name));
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      UNF_KINDS,
+      {
+        select: [
+          "Ref_Key",
+          "Description",
+          ...["ВалютаЦены_Key", "ЦенаВключаетНДС", "DeletionMark", "БазовыйВидЦен_Key", "ТипВидаЦен"].filter(
+            (f) => props.has(f),
+          ),
+        ],
+      },
+      "виды цен",
+      5000,
+    );
+    return rows.map((r) => {
+      const currencyRef = refOf(r["ВалютаЦены_Key"]);
+      const baseRef = refOf(r["БазовыйВидЦен_Key"]);
+      return {
+        ref: String(r["Ref_Key"]),
+        name: String(r["Description"] ?? ""),
+        ...(currencyRef ? { currencyRef } : {}),
+        ...(typeof r["ТипВидаЦен"] === "string" && r["ТипВидаЦен"] ? { method: r["ТипВидаЦен"] } : {}),
+        ...(typeof r["ЦенаВключаетНДС"] === "boolean" ? { includesVat: r["ЦенаВключаетНДС"] } : {}),
+        deleted: r["DeletionMark"] === true,
+        folder: false,
+        ...(baseRef ? { baseRef } : {}),
+        influencing: [],
+      };
+    });
+  });
+}
+
+export async function sliceUnfPrices(
+  conn: Connection,
+  { kindRefs, itemRefs, at }: { kindRefs: readonly string[]; itemRefs?: readonly string[]; at?: string },
+): Promise<PriceRecord[]> {
+  const kinds = or(...kindRefs.map((k) => cmp("ВидЦен_Key", "eq", odataGuid(k))));
+  const groups: Array<string[] | undefined> = itemRefs ? chunk([...new Set(itemRefs)], BATCH) : [undefined];
+  const out: PriceRecord[] = [];
+  for (const items of groups) {
+    const condition = items
+      ? `(${kinds}) and (${or(...items.map((i) => cmp("Номенклатура_Key", "eq", odataGuid(i))))})`
+      : kinds;
+    const params = [...(at ? [`Period=datetime'${at}'`] : []), `Condition=${quoted(condition)}`];
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      `${UNF_PRICES}/SliceLast(${params.join(",")})`,
+      { select: ["Period", "ВидЦен_Key", "Номенклатура_Key", "Характеристика_Key", "Цена", "Актуальность"] },
+      `цены на ${at ?? "сейчас"}`,
+    );
+    for (const r of rows) {
+      if (r["Актуальность"] === false) continue;
+      const itemRef = refOf(r["Номенклатура_Key"]);
+      const kindRef = refOf(r["ВидЦен_Key"]);
+      if (!itemRef || !kindRef) continue;
+      const characteristicRef = refOf(r["Характеристика_Key"]);
+      out.push({
+        itemRef,
+        ...(characteristicRef ? { characteristicRef } : {}),
+        kindRef,
+        price: num(r["Цена"]),
+        period: String(r["Period"] ?? ""),
+      });
+    }
+  }
+  return out;
 }

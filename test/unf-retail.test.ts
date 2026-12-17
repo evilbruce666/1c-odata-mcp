@@ -652,3 +652,62 @@ describe("Розница: продажи и закупки — итог, раз�
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: цены", () => {
+  it("get_prices — срез последних независимого регистра, снятые цены не показываются, mechanism=unf", async () => {
+    const KIND = "99999999-0000-4000-8000-000000000001";
+    const OLD = "cccccccc-0000-4000-8000-000000000002";
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.base === "InformationRegister_ЦеныНоменклатуры" && q.fn === "SliceLast")
+            return [
+              {
+                Period: "2022-06-20T00:00:00",
+                ВидЦен_Key: KIND,
+                Номенклатура_Key: id,
+                Цена: 120,
+                Актуальность: true,
+              },
+              {
+                Period: "2022-06-21T00:00:00",
+                ВидЦен_Key: KIND,
+                Номенклатура_Key: OLD,
+                Цена: 99,
+                Актуальность: false,
+              },
+            ];
+          if (q.base === "Catalog_ВидыЦен" && !q.fn) return [{ Ref_Key: KIND, Description: "Розничная" }];
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const t = tools["read.analytics.get_prices"]!;
+    const r = await t.handler(t.inputSchema!.parse({}), {});
+    const text = r.content?.map((c) => c.text).join("") ?? "";
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as { mechanism: string; items: Array<{ ref: string; price: number }> };
+    expect(out.mechanism).toBe("unf");
+    expect(out.items.map((i) => [i.ref, i.price])).toEqual([[id, 120]]);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("запись цен в Рознице закрыта", async () => {
+    const fake = fake1C(
+      {
+        READ_ONLY: "false",
+        ODATA_WRITABLE: "true",
+        ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-unf-")),
+      },
+      { schema: "rtl30" },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const t = tools["write.pricing.create_price_setting"]!;
+    const r = await t.handler({ priceKind: id, lines: [{ itemRef: id, price: 1 }], confirm: false }, {});
+    expect(r.isError).toBe(true);
+    expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+});

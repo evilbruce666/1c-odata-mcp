@@ -1,3 +1,4 @@
+import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { checkResponsible } from "../odata/users.js";
 import { z } from "zod";
@@ -21,6 +22,10 @@ import {
   laterPrices,
   priceKey,
   readPriceKinds,
+  readUnfPriceKinds,
+  sliceUnfPrices,
+  unfPriceSchema,
+  type PriceMechanism,
   resolvePriceKind,
   slicePrices,
   type PriceKind,
@@ -460,7 +465,8 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
     {
       title: "Цены номенклатуры",
       description:
-        "Действующие цены по видам цен на момент (срез последних по регистру цен; в Бухгалтерии — по типам цен). priceKinds — " +
+        "Действующие цены по видам цен на момент (срез последних по регистру цен; в Бухгалтерии — по типам цен; в Рознице 3.0 " +
+        "и УНФ — регистр «Цены номенклатуры», mechanism=unf, только чтение). priceKinds — " +
         "виды цен (Ref_Key или точное название; без параметра — все действующие). Отбор позиций как в " +
         "get_warehouse_stock: group или groups (с подгруппами), query (название или артикул), items (Ref_Key). " +
         "asOf — момент (YYYY-MM-DD — на начало дня, YYYY-MM-DDTHH:mm:ss — точно; без параметра — сейчас). Позиции " +
@@ -498,8 +504,12 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
       guard("read.analytics.get_prices", async () => {
         const t0 = Date.now();
         const conn = ctx.db(database);
-        const mech = await detectMechanism(conn, mechanism);
-        const allKinds = await readPriceKinds(conn, mech);
+        // Розница и УНФ: независимый регистр цен, только чтение (mechanism: "unf").
+        const unf = !mechanism && (await unfRetail(conn)) && (await unfPriceSchema(conn));
+        const mech = unf ? "unf" : await detectMechanism(conn, mechanism);
+        const allKinds = unf
+          ? await readUnfPriceKinds(conn)
+          : await readPriceKinds(conn, mech as PriceMechanism);
         const kinds: PriceKind[] = priceKinds
           ? [...new Map(priceKinds.map((q) => resolvePriceKind(q, allKinds)).map((k) => [k.ref, k])).values()]
           : allKinds.filter((k) => !k.folder && !k.deleted && k.status !== "НеДействует");
@@ -510,12 +520,13 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
           .map((k) => k.ref)
           .sort()
           .join(",")}:${(itemRefs ?? []).sort().join(",")}`;
+        const slice = {
+          kindRefs: kinds.map((k) => k.ref),
+          ...(itemRefs ? { itemRefs } : {}),
+          ...(at ? { at } : {}),
+        };
         const rows = await pageCached(conn, key, callPageStart() === 0, () =>
-          slicePrices(conn, mech, {
-            kindRefs: kinds.map((k) => k.ref),
-            ...(itemRefs ? { itemRefs } : {}),
-            ...(at ? { at } : {}),
-          }),
+          mech === "unf" ? sliceUnfPrices(conn, slice) : slicePrices(conn, mech, slice),
         );
         const nomSet = await nomenclatureSet(conn);
         const lines = rows.map((r) => ({ ...r }));
@@ -538,6 +549,11 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
         }
         const notes = await selectionNotes(conn, nomSet, sel, { group, groups: groupList, query }, "цены");
         if (mech === "2.5") notes.push("Ценообразование 2.5: чтение цен на живой базе не проверено.");
+        if (mech === "unf")
+          notes.push(
+            "Розница/УНФ: регистр «Цены номенклатуры» (срез последних); снятые цены (неактуальные) не показываются. " +
+              "Запись цен в Рознице не поддержана.",
+          );
         return ok({
           database: conn.cfg.name,
           mechanism: mech,
