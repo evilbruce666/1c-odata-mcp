@@ -70,18 +70,16 @@ export async function counterpartyRoles(
   const set = resolveEntity(CATALOGS.contracts, await conn.available());
   if (!set || refs.length === 0) return out;
   // В БП договор подчинён контрагенту (Owner_Key, ВидДоговора), в УТ — ссылка Контрагент_Key и ТипДоговора
-  // с теми же значениями. Поля берутся из схемы: запрос несуществующего поля 1С отвергает целиком.
+  // с теми же значениями, в Рознице и УНФ — составное Owner и ВидДоговора. Поля берутся из схемы: запрос
+  // несуществующего поля 1С отвергает целиком.
   const fields = await fieldsOf(conn, set);
-  const owner = ["Owner_Key", "Контрагент_Key"].find((f) => fields.has(f));
+  const owner = CONTRACT_OWNER_FIELDS.find((f) => fields.has(f));
   const kindField = ["ВидДоговора", "ТипДоговора"].find((f) => fields.has(f));
   if (!owner) return out;
   const BATCH = 20;
   for (let i = 0; i < refs.length; i += BATCH) {
     const batch = refs.slice(i, i + BATCH);
-    const filter = and(
-      or(...batch.map((k) => cmp(owner, "eq", odataGuid(k)))),
-      cmp("DeletionMark", "eq", "false"),
-    );
+    const filter = and(or(...batch.map((k) => ownerCondition(owner, k))), cmp("DeletionMark", "eq", "false"));
     const { rows } = await fetchAll(
       conn.client,
       set,
@@ -100,6 +98,17 @@ export async function counterpartyRoles(
     }
   }
   return out;
+}
+
+/**
+ * Поле владельца договора и условие «договор этого контрагента»: в БП — Owner_Key, в УТ — Контрагент_Key, в Рознице и
+ * УНФ — составное Owner (+ Owner_Type), отбор через cast.
+ */
+const CONTRACT_OWNER_FIELDS = ["Owner_Key", "Контрагент_Key", "Owner"] as const;
+function ownerCondition(owner: string, ref: string): string {
+  return owner === "Owner"
+    ? `Owner eq cast(${odataGuid(ref)}, '${CATALOGS.counterparties[0]}')`
+    : cmp(owner, "eq", odataGuid(ref));
 }
 
 /** Поля объекта по схеме базы. */
@@ -223,9 +232,10 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const set = await requireEntity(conn, CATALOGS.contracts, "Справочник «Договоры контрагентов»");
         const fields = await fieldsOf(conn, set);
         // БП: договор подчинён контрагенту (Owner_Key), вид — ВидДоговора, «закрыт» — флаг. УТ: ссылка
-        // Контрагент_Key, ТипДоговора, Статус, партнёр. Поля берутся из схемы: несуществующее 1С отвергает целиком.
+        // Контрагент_Key, ТипДоговора, Статус, партнёр. Розница и УНФ: составное Owner, НомерДоговора, ДатаДоговора,
+        // ВалютаРасчетов_Key, «закрыт» — Недействителен. Поля берутся из схемы: несуществующее 1С отвергает целиком.
         const has = (f: string) => fields.has(f);
-        const owner = ["Owner_Key", "Контрагент_Key"].find(has);
+        const owner = CONTRACT_OWNER_FIELDS.find(has);
         if (!owner) return fail("В справочнике договоров нет ссылки на контрагента.", "refused");
         const ref = counterpartyRef.trim().replace(/^\{|\}$/g, "");
         if (!GUID_RE.test(ref))
@@ -233,8 +243,12 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const orgKey = organization ? (await resolveOrganization(conn, organization)).ref : undefined;
         const kindField = ["ВидДоговора", "ТипДоговора"].find(has);
         const validTo = ["СрокДействия", "ДатаОкончанияДействия"].find(has);
+        const numberField = ["Номер", "НомерДоговора"].find(has);
+        const dateField = ["Дата", "ДатаДоговора"].find(has);
+        const currencyField = ["ВалютаВзаиморасчетов_Key", "ВалютаРасчетов_Key"].find(has);
+        const closedField = ["ДоговорЗакрыт", "Недействителен"].find(has);
         const filter = and(
-          cmp(owner, "eq", odataGuid(ref)),
+          ownerCondition(owner, ref),
           orgKey && has("Организация_Key") ? cmp("Организация_Key", "eq", odataGuid(orgKey)) : undefined,
           includeDeleted ? undefined : cmp("DeletionMark", "eq", "false"),
           has("IsFolder") ? cmp("IsFolder", "eq", "false") : undefined,
@@ -248,18 +262,15 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
             select: [
               "Ref_Key",
               "Description",
-              "Номер",
-              "Дата",
               "Организация_Key",
-              "ВалютаВзаиморасчетов_Key",
               "Партнер_Key",
-              "ДоговорЗакрыт",
               "Статус",
               "DeletionMark",
-              ...(kindField ? [kindField] : []),
-              ...(validTo ? [validTo] : []),
+              ...[kindField, validTo, numberField, dateField, currencyField, closedField].filter(
+                (f): f is string => !!f,
+              ),
             ].filter(has),
-            ...(has("Дата") ? { orderby: "Дата desc" } : {}),
+            ...(dateField ? { orderby: `${dateField} desc` } : {}),
           },
           conn.behavior.pageSize,
           cap + 1,
@@ -278,7 +289,9 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
             [ORGS, new Set(rows.map((r) => refOf(r["Организация_Key"])).filter((x): x is string => !!x))],
             [
               CUR,
-              new Set(rows.map((r) => refOf(r["ВалютаВзаиморасчетов_Key"])).filter((x): x is string => !!x)),
+              new Set(
+                rows.map((r) => refOf(currencyField && r[currencyField])).filter((x): x is string => !!x),
+              ),
             ],
           ]),
         );
@@ -289,23 +302,23 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const items = rows.map((r) => {
           const kind = kindField ? String(r[kindField] ?? "") : "";
           const status = typeof r["Статус"] === "string" && r["Статус"] ? r["Статус"] : undefined;
+          const closedFlag = closedField ? r[closedField] : undefined;
           const closed =
-            typeof r["ДоговорЗакрыт"] === "boolean"
-              ? r["ДоговорЗакрыт"]
-              : status
-                ? status === "Закрыт"
-                : undefined;
+            typeof closedFlag === "boolean" ? closedFlag : status ? status === "Закрыт" : undefined;
           return {
             ref: String(r["Ref_Key"] ?? ""),
             name: String(r["Description"] ?? ""),
-            number: typeof r["Номер"] === "string" && r["Номер"] ? r["Номер"] : undefined,
-            date: dateOf(r["Дата"]),
+            number:
+              numberField && typeof r[numberField] === "string" && r[numberField]
+                ? r[numberField]
+                : undefined,
+            date: dateField ? dateOf(r[dateField]) : undefined,
             kind: kind || undefined,
             role: kind ? (CONTRACT_ROLES[kind] ?? undefined) : undefined,
             organization: nameOf(ORGS, r["Организация_Key"]),
             organizationRef: refOf(r["Организация_Key"]),
-            currency: nameOf(CUR, r["ВалютаВзаиморасчетов_Key"]),
-            currencyRef: refOf(r["ВалютаВзаиморасчетов_Key"]),
+            currency: currencyField ? nameOf(CUR, r[currencyField]) : undefined,
+            currencyRef: currencyField ? refOf(r[currencyField]) : undefined,
             partnerRef: refOf(r["Партнер_Key"]),
             validTo: validTo ? dateOf(r[validTo]) : undefined,
             status,
@@ -340,6 +353,19 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
       }),
   );
 
+  /**
+   * Розница и УНФ: накладные многооперационные — в историю клиента идёт только продажа покупателю, поставщика — только
+   * поступление от поставщика (возвраты и комиссия, как и в Бухгалтерии, сюда не входят). В БП и УТ этих документов нет.
+   */
+  const UNF_HISTORY = {
+    customer: ["Document_РасходнаяНакладная", "Document_СчетНаОплату"],
+    supplier: ["Document_ПриходнаяНакладная"],
+    operations: {
+      Document_РасходнаяНакладная: "ПродажаПокупателю",
+      Document_ПриходнаяНакладная: "ПоступлениеОтПоставщика",
+    } as Readonly<Record<string, string>>,
+  } as const;
+
   const historyInput = {
     database: databaseField,
     organization: organizationField,
@@ -357,6 +383,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
     from: string | undefined,
     to: string | undefined,
     limit: number,
+    operations: Readonly<Record<string, string>> = {},
   ): Promise<{ docs: DocumentSummary[]; truncated: boolean; usedSets: string[] }> {
     const available = await conn.available();
     const guid = odataGuid(ref);
@@ -373,6 +400,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
         from ? cmp(DOC_FIELDS.date, "ge", `datetime'${from}T00:00:00'`) : undefined,
         to ? cmp(DOC_FIELDS.date, "le", `datetime'${to}T23:59:59'`) : undefined,
+        operations[set] ? cmp("ВидОперации", "eq", odataString(operations[set])) : undefined,
       );
       const { rows, truncated: t } = await fetchAll(
         conn.client,
@@ -424,12 +452,13 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         const orgKey = await orgKeyOf(conn, organization);
         const r = await history(
           conn,
-          [...DOCUMENTS.sales, ...DOCUMENTS.customerInvoice],
+          [...DOCUMENTS.sales, ...DOCUMENTS.customerInvoice, ...UNF_HISTORY.customer],
           ref,
           orgKey,
           from,
           to,
           limit,
+          UNF_HISTORY.operations,
         );
         if (r.usedSets.length === 0) {
           return fail("Документы продаж не опубликованы в OData. Добавьте их в «Состав OData».");
@@ -458,7 +487,16 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
       guard("read.counterparty.get_supplier_history", async () => {
         const conn = ctx.db(database);
         const orgKey = await orgKeyOf(conn, organization);
-        const r = await history(conn, [...DOCUMENTS.purchases], ref, orgKey, from, to, limit);
+        const r = await history(
+          conn,
+          [...DOCUMENTS.purchases, ...UNF_HISTORY.supplier],
+          ref,
+          orgKey,
+          from,
+          to,
+          limit,
+          UNF_HISTORY.operations,
+        );
         if (r.usedSets.length === 0) {
           return fail("Документы поступлений не опубликованы в OData. Добавьте их в «Состав OData».");
         }

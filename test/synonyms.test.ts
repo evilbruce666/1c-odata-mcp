@@ -14,7 +14,6 @@ const UNVERIFIED = new Set([
   "Catalog_Договоры",
   "Catalog_СкладыМеста",
   "Catalog_ТипыЦен",
-  "Document_ЗаказПокупателя",
   "Document_ПоступлениеТоваровИУслуг",
   "Document_РеализацияТоваровИУслуг",
   "Document_СчетПокупателю",

@@ -8,7 +8,8 @@ import { ok, guard, offsetField, pageOf, databaseField, organizationField } from
 import { ANALYTICS_PAGE } from "../odata/aggregate.js";
 import { fetchAll } from "../odata/pagination.js";
 import { and, cmp, contains, odataGuid, odataString, or, buildQuery } from "../odata/query.js";
-import { DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
+import { DOC_FIELDS, DOCUMENTS, UNF_DOCUMENTS, UNF_ONLY_EXPLICIT, resolveEntity } from "../config/mapping.js";
+import { unfRetail } from "../odata/configuration.js";
 import { InputError } from "../errors.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { requirePublished } from "../odata/publication.js";
@@ -474,6 +475,15 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           });
         }
 
+        // Розница и УНФ: свои документы, в виде — все опубликованные (чеки и отчёты о розничных продажах вместе).
+        const unfSets = (await unfRetail(conn))
+          ? (kind
+              ? [...UNF_DOCUMENTS[kind]]
+              : (Object.entries(UNF_DOCUMENTS) as Array<[Kind, readonly string[]]>)
+                  .filter(([k]) => !ONLY_EXPLICIT.has(k))
+                  .flatMap(([, v]) => v.filter((n) => !UNF_ONLY_EXPLICIT.has(n)))
+            ).filter((n) => available.has(n))
+          : undefined;
         const keys = kind
           ? KINDS[kind]
           : ((Object.entries(KINDS) as Array<[Kind, readonly (keyof typeof DOCUMENTS)[]]>)
@@ -481,9 +491,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
               .flatMap(([, v]) => v) as Array<keyof typeof DOCUMENTS>);
         const names = (k: keyof typeof DOCUMENTS) =>
           kind ? DOCUMENTS[k] : DOCUMENTS[k].filter((n) => !ONLY_EXPLICIT_NAMES.has(n));
-        const sets = [...new Set(keys.map((k) => resolveEntity(names(k), available)))].filter(
-          (s): s is string => !!s,
-        );
+        const sets =
+          unfSets ??
+          [...new Set(keys.map((k) => resolveEntity(names(k), available)))].filter((s): s is string => !!s);
         if (sets.length === 0)
           throw new InputError(
             kind
@@ -519,9 +529,11 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
               }
             : {}),
           ...(failed.length ? { failed: failed.map((r) => ({ entitySet: r.set, error: r.error })) } : {}),
-          scope:
-            "Просмотрены основные виды документов (searched). Прочие типы — кассовые чеки, начисления, " +
-            "операции, уведомления — ищутся через entitySet.",
+          scope: unfSets
+            ? "Просмотрены основные виды документов (searched). Чеки ККМ — kind=sales; прочие типы — начисления, " +
+              "операции, уведомления — ищутся через entitySet."
+            : "Просмотрены основные виды документов (searched). Прочие типы — кассовые чеки, начисления, " +
+              "операции, уведомления — ищутся через entitySet.",
         };
         await addPageNames(conn, merged, { offset, limit, head }, searchRefs);
         const { items, page, note } = pageOf(merged, {

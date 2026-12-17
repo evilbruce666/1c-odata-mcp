@@ -1,7 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
-import { DOC_FIELDS, DOCUMENTS, resolveEntity } from "../config/mapping.js";
+import { DOC_FIELDS, DOCUMENTS, UNF_FRESHNESS, resolveEntity } from "../config/mapping.js";
+import { unfRetail } from "../odata/configuration.js";
 import { collectDocuments } from "../odata/aggregate.js";
 import { documentTitle } from "../odata/names.js";
 import { listOrganizations, resolveOrganization } from "../odata/orgs.js";
@@ -155,7 +156,8 @@ export function registerFreshnessTools(server: McpServer, ctx: ServerContext): v
         const notPublished: string[] = [];
         const failed: Array<{ entitySet: string; error: string }> = [];
         // По одному: облачная 1С одновременные запросы только замедляет.
-        for (const names of KINDS) {
+        const kinds = (await unfRetail(conn)) ? UNF_FRESHNESS.map((n) => [n]) : KINDS;
+        for (const names of kinds) {
           const set = resolveEntity(names, available);
           if (!set) {
             notPublished.push(names[0]!);
