@@ -60,15 +60,8 @@ describe("Розница: бухгалтерские инструменты — 
 
 describe("Розница: запись без ветки УНФ — отказ до предпросмотра", () => {
   it.each([
-    [
-      "write.money.create_payout_order",
-      { counterpartyRef: id, amount: 1, number: "ZZ-1", purposeText: "ZZ" },
-    ],
     ["write.entity.mark_for_deletion", { entitySet: "Document_ЧекККМ", ref: id }],
-    [
-      "write.money.create_payment_request",
-      { operationKind: "ОплатаПоставщику", amount: 1, counterpartyRef: id, payForm: "bank" },
-    ],
+    ["write.document.copy_document", { entitySet: "Document_РасходнаяНакладная", ref: id }],
   ] as const)("%s", async (name, args) => {
     const { fake, call } = setup("rtl30", {
       READ_ONLY: "false",
@@ -78,6 +71,37 @@ describe("Розница: запись без ветки УНФ — отказ �
     const { r, text } = await call(name, { ...args, confirm: false });
     expect(r.isError).toBe(true);
     expect(text).toContain("Розница");
+    expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+});
+
+describe("Розница: объекта нет по устройству — отказ по замыслу с заменой", () => {
+  it.each([
+    [
+      "write.money.create_payout_order",
+      { counterpartyRef: id, amount: 1, number: "ZZ-1", purposeText: "ZZ" },
+      "create_bank_writeoff",
+    ],
+    [
+      "write.money.create_payment_request",
+      { operationKind: "ОплатаПоставщику", amount: 1, counterpartyRef: id, payForm: "bank" },
+      "create_bank_writeoff",
+    ],
+    [
+      "write.sales.create_act",
+      { counterpartyRef: id, lines: [{ nomenclatureRef: id, quantity: 1, price: 1 }] },
+      "create_shipment",
+    ],
+  ] as const)("%s", async (name, args, replacement) => {
+    const { fake, call } = setup("rtl30", {
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-unf-")),
+    });
+    const { r, text } = await call(name, { ...args, confirm: false });
+    expect(r.isError).toBe(true);
+    expect(text).toContain("Рознице");
+    expect(text).toContain(replacement);
     expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });

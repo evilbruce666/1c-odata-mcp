@@ -750,6 +750,35 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   },
 };
 
+/**
+ * Объекты Бухгалтерии и УТ, которых в Рознице и УНФ нет по устройству: отказ по замыслу с поддержанной заменой, а не
+ * «пока не поддержано» (продажа услуги расходной накладной проверена на живой rtl 17.12.2026).
+ */
+const NO_ACCOUNTING_SETTINGS =
+  "В Рознице и УНФ бухгалтерского учёта нет: счета расчётов 1С ставит сама в карточке контрагента и договора, " +
+  "настраивать нечего. Ничего не записано.";
+const UNF_BY_DESIGN: Record<string, string> = {
+  "write.accounting.set_settlement_settings": NO_ACCOUNTING_SETTINGS,
+  "write.accounting.set_contract_settlement_settings": NO_ACCOUNTING_SETTINGS,
+  "write.document.apply_bank_settlement_settings": NO_ACCOUNTING_SETTINGS,
+  "write.document.align_bank_payment_amounts":
+    "В Рознице и УНФ платёж по расчётам — одна строка (write.money.create_bank_writeoff, create_payment): " +
+    "выравнивать нечего. Ничего не записано.",
+  "write.sales.create_act":
+    "В Рознице и УНФ акта нет: услугу продают расходной накладной — write.sales.create_shipment со строкой " +
+    "номенклатуры-услуги. Ничего не записано.",
+  "write.sales.create_services_act":
+    "В Рознице и УНФ акта нет: услугу продают расходной накладной — write.sales.create_shipment со строкой " +
+    "номенклатуры-услуги. Ничего не записано.",
+  "write.warehouse.create_requisition":
+    "В Рознице и УНФ требования-накладной нет: списание запасов — write.warehouse.create_writeoff. Ничего не записано.",
+  "write.money.create_payment_request":
+    "В Рознице и УНФ заявки на расходование нет: оплата — write.money.create_bank_writeoff или create_cash_payment. " +
+    "Ничего не записано.",
+  "write.money.create_payout_order":
+    "В Рознице и УНФ исходящий платёж по расчётам — «Расход со счёта»: write.money.create_bank_writeoff. Ничего не записано.",
+};
+
 /** Что в Рознице и УНФ можно записать: подсказка в отказе. */
 const UNF_WRITE_HINT =
   "В Рознице и УНФ поддержаны контрагенты (write.counterparty.create_counterparty с relations, " +
@@ -825,6 +854,7 @@ function refuseWriteWithoutAccounting(
         );
       }
       if (unf && unfAllowed) return cb(args, extra);
+      if (unf && UNF_BY_DESIGN[name]) return fail(UNF_BY_DESIGN[name]!, "refused");
       if (unf)
         return fail(
           "Этот инструмент записи в 1С:Розница и Управление нашей фирмой пока не поддержан: справочники и документы " +
