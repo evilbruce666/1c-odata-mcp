@@ -917,6 +917,8 @@ async function unfRows(
   const checked = new Set<string>();
   /** Строки остатка по документу и договору; их суммы уменьшаются по мере раскладки строк. */
   const slices = new Map<string, OpenSlice[]>();
+  const opened = new Map<string, number>();
+  const requested = new Map<string, number>();
   const pieces: Record<string, unknown>[] = [];
   for (const [i, l] of side.lines.entries()) {
     const where = lineText(name, i);
@@ -943,11 +945,15 @@ async function unfRows(
           : `${where}: у документа нет договора — по нему нет расчётов.`,
       );
     const key = `${d.ref}|${contract}`;
-    if (!slices.has(key))
-      slices.set(key, await unfOpenBalance(conn, d, side.counterpartyRef, contract!, party, advance));
+    if (!slices.has(key)) {
+      const found = await unfOpenBalance(conn, d, side.counterpartyRef, contract!, party, advance);
+      slices.set(key, found);
+      opened.set(key, cents(found.reduce((t, x) => t + x.open, 0)));
+    }
     const open = slices.get(key)!;
-    const total = cents(open.reduce((t, x) => t + x.open, 0)) / 100;
-    if (!total)
+    // Открыто по документу — до раскладки строк (несколько строк по одному документу: отказ по сумме, а не «нет остатка»).
+    requested.set(key, (requested.get(key) ?? 0) + cents(l.amount));
+    if (!opened.get(key))
       refuse(
         `${where}: за документом ${d.set.replace("Document_", "")} нет открытого ${advance ? "аванса" : "долга"} ` +
           `в расчётах ${PARTY_TEXT[party]} по этому контрагенту и договору — нужен документ с остатком ` +
@@ -978,7 +984,7 @@ async function unfRows(
     }
     if (rest)
       refuse(
-        `${where}: по документу открыто ${total}, а в строках по нему больше — на ${rest / 100}: сумма больше остатка.`,
+        `${where}: по документу открыто ${opened.get(key)! / 100}, а в строках по нему — ${requested.get(key)! / 100}: сумма больше остатка.`,
       );
     if (rub && !checked.has(contract!)) {
       checked.add(contract!);

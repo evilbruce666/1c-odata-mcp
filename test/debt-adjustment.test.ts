@@ -519,6 +519,19 @@ describe("Розница: строки — по строкам остатка д
     });
     expect(over.isError).toBe(true);
     expect(over.text).toContain("сумма больше остатка");
+    // Несколько строк по одному документу: отказ называет остаток документа и сумму строк, а не «нет остатка»
+    // (ревью 806e7ac: третья строка получала «нет открытого долга», а «открыто» — остаток после первой строки).
+    const lines = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(A, [
+        { documentRef: SALE_ORDER, amount: 60 },
+        { documentRef: SALE_ORDER, amount: 40 },
+        { documentRef: SALE_ORDER, amount: 1 },
+      ]),
+      creditor: side(B, [{ documentRef: PURCHASE_ORDER, amount: 101 }]),
+    });
+    expect(lines.isError).toBe(true);
+    expect(lines.text).toContain("открыто 100, а в строках по нему — 101");
   });
 });
 
