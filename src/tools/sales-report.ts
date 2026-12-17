@@ -229,7 +229,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           : "Продажи за период в разрезах на выбор — один инструмент для Управления торговлей и Бухгалтерии. groupBy — до " +
             "трёх разрезов: в УТ item (товар), itemGroup (группа товара), warehouse (склад или магазин), department " +
             "(подразделение), manager (менеджер), partner (клиент), organization, operation (хозяйственная операция), period; " +
-            "в Рознице 3.0 и УНФ — те же разрезы по регистру «Продажи» (partner — контрагент, operation одной строкой); " +
+            "в Рознице 3.0 и УНФ — те же разрезы по регистру «Продажи» (partner — контрагент, operation одной строкой, без costExVat и marginExVat); " +
             "в Бухгалтерии item, itemGroup (номенклатурная группа), department, organization, period — по счёту 90 (покупателя у " +
             "счёта нет: разрез по контрагенту и договору — get_sales_breakdown). period — day, week, month (по умолчанию), quarter. " +
             "У строки: quantity, revenue и revenueExVat (выручка с НДС и без), cost, costExVat, margin, marginExVat " +
@@ -332,6 +332,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           : undefined;
         const org = a.organization ? await resolveOrganization(conn, a.organization) : undefined;
         const notes: string[] = [];
+        if (unf && kind === "sales")
+          notes.push(
+            "Себестоимость без НДС в регистре «Продажи» Розницы заполнена не во всех строках, поэтому costExVat и marginExVat не показываются.",
+          );
 
         const read = async (from: string, to: string) => {
           const parts = buckets(from, to, granularity);

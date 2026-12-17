@@ -606,7 +606,7 @@ TOOLS_ALLOW=read.system.health_check,read.system.list_databases,read.system.list
 
 **Набор для Управления торговлей 11:** деньги и их движение, расчёты с партнёрами (долги по срокам), продажи и
 закупки, цены, остатки, склады, номенклатура, поиск контрагента и документов. Из сценариев остаётся «Разбор продаж за
-месяц»: остальным нужна Бухгалтерия. Описания и схемы — около 43 тыс. символов.
+месяц»: остальным нужна Бухгалтерия. Описания и схемы — около 48 тыс. символов.
 
 ```text
 TOOLS_ALLOW=read.system.health_check,read.system.list_databases,read.system.list_organizations,read.counterparty.find_counterparty,read.analytics.get_cash_balance,read.analytics.get_partner_settlements,read.analytics.get_cashflow,read.analytics.get_payments_breakdown,read.analytics.get_sales_report,read.analytics.get_sales_register,read.analytics.get_purchases_report,read.analytics.get_prices,read.analytics.get_warehouse_stock,read.analytics.get_inventory,read.catalog.list_warehouses,read.catalog.list_items,read.document.search_documents,read.document.get_document

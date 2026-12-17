@@ -82,7 +82,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         "один вызов (итоги каждой в byGroup, у позиции matchedGroupRef), query — часть названия или " +
         "артикул. managers — только продажи этих менеджеров (Ref_Key пользователей 1С, read.catalog.list_users); byManager=true — итоги по менеджерам в byManager; departments и byDepartment — то же по подразделениям. groupBy=warehouse — по складам. excludeOwnOrganizations=true — без продаж своим организациям: в УТ это " +
         "обычная продажа клиенту, и покупатель узнаётся по ИНН, совпавшему с ИНН организации базы; исключённые штуки и " +
-        "выручка и все контрагенты, признанные своими по ИНН, — в excludedOwnOrganizations (организация без ИНН так не узнаётся, их число там же). cost и margin — себестоимость и валовая прибыль (выручка минус себестоимость), marginExVat — без НДС; у позиции и во всех итогах; до расчёта себестоимости за месяц — предварительная, дату расчёта называет note. revenue и revenueExVat — выручка с НДС и без НДС, нетто (возвраты и сторно " +
+        "выручка и все контрагенты, признанные своими по ИНН, — в excludedOwnOrganizations (организация без ИНН так не узнаётся, их число там же). cost и margin — себестоимость и валовая прибыль (выручка минус себестоимость), marginExVat — без НДС (в Рознице нет: поле регистра заполнено не везде); у позиции и во всех итогах; до расчёта себестоимости за месяц — предварительная, дату расчёта называет note. revenue и revenueExVat — выручка с НДС и без НДС, нетто (возвраты и сторно " +
         "вычитаются), в валюте управленческого учёта базы (обычно рубли): розница с комиссионным товаром сверена с отчётами " +
         "о розничных продажах до рубля. count — всего позиций; длинный список " +
         "читайте с offset=nextOffset, пока он есть: следующие страницы в течение минуты берут строки первой, регистр " +
@@ -191,6 +191,15 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
           ? await readWarehouses(conn, warehouses)
           : undefined;
         const unf = await unfRetail(conn);
+        // Ревью Розницы 1.1: в регистре «Продажи» поле СебестоимостьБезНДС заполнено не во всех строках (живая rtl:
+        // нули в половине строк при ненулевой себестоимости), и маржа без НДС выходила больше маржи с НДС. Делить на
+        // ставку нельзя — ставки разные; в Рознице costExVat и marginExVat не показываются, причину называет note.
+        const margin = (c: Parameters<typeof marginOf>[0]) => {
+          const m = marginOf(c);
+          if (!unf) return m;
+          const { costExVat: _c, marginExVat: _m, ...rest } = m;
+          return rest;
+        };
         const warehouseSet = resolveEntity(SALES_WAREHOUSE_SETS, await conn.available());
         const raw = await readItemSales(conn, {
           from,
@@ -323,7 +332,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
             returns: l.returns,
             revenue: l.revenue,
             revenueExVat: l.revenueExVat,
-            ...marginOf({
+            ...margin({
               revenueCents: Math.round(l.revenue * 100),
               revenueExVatCents: Math.round(l.revenueExVat * 100),
               costCents: Math.round(l.cost * 100),
@@ -349,7 +358,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
                   // В копейках: строки уже округлены до копейки, сумма float накопила бы хвост.
                   revenue: add((l) => Math.round(l.revenue * 100)) / 100,
                   revenueExVat: add((l) => Math.round(l.revenueExVat * 100)) / 100,
-                  ...marginOf({
+                  ...margin({
                     revenueCents: add((l) => Math.round(l.revenue * 100)),
                     revenueExVatCents: add((l) => Math.round(l.revenueExVat * 100)),
                     costCents: add((l) => Math.round(l.cost * 100)),
@@ -373,7 +382,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
           notes.push(
             (unf
               ? "Розница/УНФ: продажи — регистр «Продажи»: отчёты о розничных продажах (чеки попадают после закрытия смены), " +
-                "накладные и возвраты; cost и margin — себестоимость и валовая прибыль по нему (marginExVat — без НДС). "
+                "накладные и возвраты; cost и margin — себестоимость и валовая прибыль по нему. Себестоимость без НДС в этом регистре заполнена не во всех строках, поэтому costExVat и marginExVat не показываются. "
               : "cost и margin — себестоимость и валовая прибыль по регистру продаж (стоимость и доп. расходы, в той же валюте, что выручка; marginExVat — без НДС). ") +
               (calc
                 ? `${unf ? "Последнее закрытие месяца" : "Последний расчёт себестоимости"} — ${calc}; продажи после него оценены предварительно.`
@@ -566,7 +575,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
                     quantity: qty(t.quantity),
                     revenue: t.revenueCents / 100,
                     revenueExVat: t.revenueExVatCents / 100,
-                    ...marginOf(t),
+                    ...margin(t),
                   }))
                   .sort(
                     (a, b) =>
@@ -583,7 +592,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
                     quantity: qty(t.quantity),
                     revenue: t.revenueCents / 100,
                     revenueExVat: t.revenueExVatCents / 100,
-                    ...marginOf(t),
+                    ...margin(t),
                   }))
                   .sort(
                     (a, b) =>
@@ -636,7 +645,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
           returns: total(kept, (q) => Math.max(-q, 0)),
           revenue: kept.reduce((t, r) => t + r.revenueCents, 0) / 100,
           revenueExVat: kept.reduce((t, r) => t + r.revenueExVatCents, 0) / 100,
-          ...marginOf({
+          ...margin({
             revenueCents: kept.reduce((t, r) => t + r.revenueCents, 0),
             revenueExVatCents: kept.reduce((t, r) => t + r.revenueExVatCents, 0),
             costCents: kept.reduce((t, r) => t + r.costCents, 0),
@@ -655,7 +664,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
                     returns: qty(t.returns),
                     revenue: t.revenueCents / 100,
                     revenueExVat: t.revenueExVatCents / 100,
-                    ...marginOf(t),
+                    ...margin(t),
                   }))
                   .sort((a, b) => b.quantity - a.quantity || a.operation.localeCompare(b.operation)),
               }

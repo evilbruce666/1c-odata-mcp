@@ -31,11 +31,18 @@ export const RETAIL_REPORTS = ["Document_ОтчетОРозничныхПрод�
  * период, который этим моментом кончается), поэтому конец — to 23:59:59, а не начало следующего дня: иначе документ
  * в полночь попал бы в оба соседних периода. Секунда — шаг времени 1С, конец дня не теряется.
  */
-export function turnoversPath(register: string, from: string, to: string, condition?: string): string {
+export function turnoversPath(
+  register: string,
+  from: string,
+  to: string,
+  condition?: string,
+  dimensions?: readonly string[],
+): string {
   const params = [
     `StartPeriod=datetime'${from}T00:00:00'`,
     `EndPeriod=datetime'${to}T23:59:59'`,
     ...(condition ? [`Condition='${condition.replace(/'/g, "''")}'`] : []),
+    ...(dimensions?.length ? [`Dimensions='${dimensions.join(",")}'`] : []),
   ];
   return `${register}/Turnovers(${params.join(",")})`;
 }
@@ -117,7 +124,16 @@ async function readUnfSales(
     (
       await fetchAllForAggregation(
         conn,
-        turnoversPath(register, from, to, condition),
+        // Свёртка в 1С (ревью Розницы 1.2): без Dimensions обороты идут по всем измерениям, на rtl за полгода 3960
+        // строк против 484 при том же итоге, и на сети магазинов упёрлись бы в предел строк.
+        turnoversPath(register, from, to, condition, [
+          "Номенклатура",
+          "Характеристика",
+          "Склад",
+          ...(withBuyer ? ["Контрагент"] : []),
+          ...(withManager ? ["Ответственный"] : []),
+          ...(withDepartment ? ["Подразделение"] : []),
+        ]),
         {
           select: [
             "Номенклатура_Key",
@@ -127,7 +143,6 @@ async function readUnfSales(
             "СуммаTurnover",
             "СуммаНДСTurnover",
             "СебестоимостьTurnover",
-            "СебестоимостьБезНДСTurnover",
             ...(withBuyer ? ["Контрагент_Key"] : []),
             ...(withManager ? ["Ответственный_Key"] : []),
             ...(withDepartment ? ["Подразделение_Key"] : []),
@@ -152,7 +167,6 @@ async function readUnfSales(
     СуммаВыручкиTurnover: r["СуммаTurnover"],
     СуммаВыручкиБезНДСTurnover: num(r["СуммаTurnover"]) - num(r["СуммаНДСTurnover"]),
     СтоимостьTurnover: r["СебестоимостьTurnover"],
-    СтоимостьБезНДСTurnover: r["СебестоимостьБезНДСTurnover"],
     ...(withManager ? { Менеджер_Key: r["Ответственный_Key"] } : {}),
     ...(withDepartment ? { Подразделение_Key: r["Подразделение_Key"] } : {}),
     ...(withBuyer

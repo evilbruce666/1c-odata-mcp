@@ -614,7 +614,6 @@ export async function readUnfReport(
         "СуммаTurnover",
         "СуммаНДСTurnover",
         "СебестоимостьTurnover",
-        "СебестоимостьБезНДСTurnover",
         "СуммаБезСкидкиTurnover",
       ]
     : ["КоличествоTurnover", "СуммаTurnover", "СуммаНДСTurnover"];
@@ -692,7 +691,8 @@ export async function readUnfReport(
       ...(sales
         ? {
             costCents: Math.round(num(r["СебестоимостьTurnover"]) * 100),
-            costExVatCents: Math.round(num(r["СебестоимостьБезНДСTurnover"]) * 100),
+            // Ревью Розницы 1.1: СебестоимостьБезНДС заполнена не во всех строках — метрики без НДС нет.
+            costExVatCents: undefined,
             discountCents: Math.round((num(r["СуммаБезСкидкиTurnover"]) - amount) * 100),
           }
         : {}),

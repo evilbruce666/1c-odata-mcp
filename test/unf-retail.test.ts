@@ -465,12 +465,14 @@ describe("Розница: регистр продаж", () => {
     const EMP = "eeeeeeee-0000-4000-8000-000000000001";
     const USER = "eeeeeeee-0000-4000-8000-000000000002";
     const PERSON = "eeeeeeee-0000-4000-8000-000000000003";
+    const dims: string[] = [];
     const fake = fake1C(
       {},
       {
         schema: "rtl30",
         data: (q) => {
-          if (q.base === "AccumulationRegister_Продажи" && q.fn === "Turnovers")
+          if (q.base === "AccumulationRegister_Продажи" && q.fn === "Turnovers") {
+            dims.push(String(q.args["Dimensions"] ?? ""));
             return [
               {
                 Номенклатура_Key: ITEM,
@@ -482,9 +484,9 @@ describe("Розница: регистр продаж", () => {
                 СуммаTurnover: 120,
                 СуммаНДСTurnover: 20,
                 СебестоимостьTurnover: 60,
-                СебестоимостьБезНДСTurnover: 50,
               },
             ];
+          }
           if (q.fn) return undefined;
           if (q.base === "Catalog_Сотрудники")
             return [{ Ref_Key: EMP, Description: "Сотрудник", Физлицо_Key: PERSON }];
@@ -519,7 +521,12 @@ describe("Розница: регистр продаж", () => {
       byDepartment: Array<{ department: string }>;
       retailReports?: { warehouses: number };
     };
-    expect(out).toMatchObject({ revenue: 120, revenueExVat: 100, cost: 60, costExVat: 50, sold: 2 });
+    expect(out).toMatchObject({ revenue: 120, revenueExVat: 100, cost: 60, margin: 60, sold: 2 });
+    // Ревью Розницы 1.1: СебестоимостьБезНДС в регистре заполнена не везде (живая rtl) — без НДС маржи нет нигде.
+    expect(text).not.toMatch(/"costExVat"|"marginExVat"/);
+    expect(String(out["note"])).toMatch(/без НДС в этом регистре заполнена не во всех строках/);
+    // Ревью Розницы 1.2: свёртка в 1С, а не обороты по всем измерениям (на rtl 3960 строк против 484).
+    expect(dims).toEqual(["Номенклатура,Характеристика,Склад,Ответственный,Подразделение"]);
     expect(out.byManager).toEqual([expect.objectContaining({ manager: "Пользователь", managerRef: USER })]);
     expect(out.byDepartment).toEqual([expect.objectContaining({ department: "Отдел" })]);
     expect(out.retailReports?.warehouses).toBe(1);
@@ -613,6 +620,7 @@ describe("Розница: продажи и закупки — итог, раз�
     const { r, text } = await call("read.analytics.get_sales_report", { ...period, groupBy: ["warehouse"] });
     expect(r.isError, text).toBeFalsy();
     expect(JSON.parse(text)).toMatchObject({ revenue: 120, revenueExVat: 100, cost: 50, discount: 10 });
+    expect(text).not.toMatch(/"costExVat"|"marginExVat"/);
     expect(turnovers).toEqual(["AccumulationRegister_Продажи: Склад"]);
     expect(fake.violations).toEqual([]);
   });
