@@ -1355,7 +1355,7 @@
 | `paymentDueDate` | string |  | Управление торговлей: дата оплаты YYYY-MM-DD (по умолчанию — дата документа) |
 | `basisRef` | string |  | Управление торговлей: документ-основание — реализация (возврат клиента, счёт) или приобретение (возврат поставщику) |
 | `comment` | string |  | Управление торговлей: комментарий |
-| `lines` | список (объект: nomenclatureRef, quantity, price, vatRate, content, seriesRef) |  | Товары — позиции документа (или services) |
+| `lines` | список (объект: nomenclatureRef, quantity, price, vatRate, content, seriesRef, characteristicRef, customsDeclaration, country) |  | Товары — позиции документа (или services) |
 | `confirm` | boolean |  | false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.. по умолчанию `false` |
 | `services` | список (объект: nomenclatureRef, quantity, price, vatRate, content, expenseAccount, costItem, itemGroup, department) |  | Бухгалтерия: услуги (аренда, связь, юристы…) — табличная часть «Услуги», вид операции «Услуги», проводки Дт счёт затрат Кт 60. Вместо lines: товары и услуги — отдельными документами, как в 1С. |
 | `operationId` | string |  | UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат. |

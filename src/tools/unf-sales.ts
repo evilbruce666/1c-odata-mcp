@@ -3,9 +3,10 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { unfRetail } from "../odata/configuration.js";
+import { requireEntity } from "../odata/publication.js";
 import { ODataError } from "../odata/errors.js";
 import { EMPTY_REF } from "../odata/pricing.js";
-import { and, buildQuery, odataGuid } from "../odata/query.js";
+import { and, buildQuery, odataGuid, odataString } from "../odata/query.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
 import { fail } from "./_shared.js";
 import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.js";
@@ -132,6 +133,12 @@ export interface UnfGoodsLine {
   vatRate: string;
   content?: string | undefined;
   seriesRef?: string | undefined;
+  /** Характеристика номенклатуры строки (Catalog_ХарактеристикиНоменклатуры этой позиции или её категории). */
+  characteristicRef?: string | undefined;
+  /** Номер ГТД — существующий элемент «Номера ГТД» по коду («рег. номер/№ товара») или регистрационному номеру. */
+  customsDeclaration?: string | undefined;
+  /** Страна происхождения — код или название «Стран мира». */
+  country?: string | undefined;
 }
 
 export interface UnfGoodsInput {
@@ -252,6 +259,108 @@ async function unfContract(
   );
 }
 
+/** Характеристика строки или записи регистра: пустая ссылка — без характеристики (остатки по позиции). */
+const charOf = (r: ODataEntity): string => {
+  const c = String(r["Характеристика_Key"] ?? "").toLowerCase();
+  return c && c !== EMPTY_REF ? c : "";
+};
+
+/**
+ * Характеристика, ГТД и страна строки (живая rtl, 17.12.2026: у характеристики владелец составной — номенклатура,
+ * у «Номеров ГТД» нет наименования — код «рег. номер/№ товара»). Поля, которых у строки этого документа нет, — отказ.
+ * ГТД — только существующий: создание номера — отдельной записью, не внутри документа.
+ */
+async function lineExtras(
+  conn: Connection,
+  set: string,
+  lines: readonly UnfGoodsLine[],
+  items: Map<string, ODataEntity>,
+): Promise<Array<Record<string, string>> | string> {
+  if (!lines.some((l) => l.characteristicRef || l.customsDeclaration || l.country))
+    return lines.map(() => ({}));
+  const rowFields = new Set(
+    (await conn.getMetadata()).entities.get(`${set}_Запасы`)?.properties.map((p) => p.name) ?? [],
+  );
+  const need = (field: string, param: string) =>
+    rowFields.has(field)
+      ? undefined
+      : `${param}: у строки этого документа Розницы нет поля ${field}. Ничего не записано.`;
+  const out: Array<Record<string, string>> = [];
+  for (const [i, l] of lines.entries()) {
+    const row: Record<string, string> = {};
+    const item = items.get(guid(l.nomenclatureRef))!;
+    if (l.characteristicRef) {
+      const why = need("Характеристика_Key", "characteristicRef");
+      if (why) return why;
+      if (item["ИспользоватьХарактеристики"] !== true)
+        return `Строка ${i + 1}: у «${String(item["Description"])}» характеристики не используются (флаг в карточке номенклатуры выключен). Ничего не записано.`;
+      const ref = guid(l.characteristicRef);
+      await requireEntity(
+        conn,
+        ["Catalog_ХарактеристикиНоменклатуры"],
+        "Справочник «Характеристики номенклатуры»",
+      );
+      const c = (
+        await readByRefs(
+          conn,
+          "Catalog_ХарактеристикиНоменклатуры",
+          [ref],
+          ["Ref_Key", "Description", "Owner", "Owner_Type", "DeletionMark"],
+        )
+      ).get(ref);
+      if (!c || c["DeletionMark"] === true)
+        return `Строка ${i + 1}: характеристика ${l.characteristicRef} не найдена или помечена на удаление. Ничего не записано.`;
+      const owner = String(c["Owner"]).toLowerCase();
+      const ownItem =
+        owner === guid(l.nomenclatureRef) && c["Owner_Type"] === "StandardODATA.Catalog_Номенклатура";
+      const ownCategory =
+        c["Owner_Type"] === "StandardODATA.Catalog_КатегорииНоменклатуры" &&
+        owner === String(item["КатегорияНоменклатуры_Key"] ?? "").toLowerCase();
+      if (!ownItem && !ownCategory)
+        return `Строка ${i + 1}: характеристика «${String(c["Description"])}» принадлежит другой номенклатуре. Ничего не записано.`;
+      row["Характеристика_Key"] = String(c["Ref_Key"]);
+    }
+    if (l.customsDeclaration) {
+      const why = need("НомерГТД_Key", "customsDeclaration");
+      if (why) return why;
+      const n = l.customsDeclaration.trim();
+      await requireEntity(conn, ["Catalog_НомераГТД"], "Справочник «Номера ГТД»");
+      const { value } = await conn.client.getCollection<ODataEntity>(
+        `Catalog_НомераГТД${buildQuery({
+          filter: and(
+            "DeletionMark eq false",
+            `(Code eq ${odataString(n)} or РегистрационныйНомер eq ${odataString(n)})`,
+          ),
+          select: ["Ref_Key", "Code"],
+          top: 6,
+        })}`,
+      );
+      if (value.length !== 1)
+        return value.length
+          ? `Строка ${i + 1}: под номер ГТД «${n}» подходит несколько: ${value.map((v) => String(v["Code"])).join(", ")} — укажите полный номер с номером товара. Ничего не записано.`
+          : `Строка ${i + 1}: номера ГТД «${n}» нет в справочнике «Номера ГТД» — заведите его в 1С. Ничего не записано.`;
+      row["НомерГТД_Key"] = String(value[0]!["Ref_Key"]);
+    }
+    if (l.country) {
+      const why = need("СтранаПроисхождения_Key", "country");
+      if (why) return why;
+      await requireEntity(conn, ["Catalog_СтраныМира"], "Справочник «Страны мира»");
+      const c = await findCatalogObject(
+        conn,
+        "Catalog_СтраныМира",
+        l.country.trim(),
+        "Страна происхождения",
+        true,
+      );
+      if (!c)
+        return `Строка ${i + 1}: страна «${l.country}» не найдена в «Странах мира» (код или название). Ничего не записано.`;
+      row["СтранаПроисхождения_Key"] = String(c["Ref_Key"]);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
 export async function createUnfGoods(
   conn: Connection,
   kind: UnfGoodsKind,
@@ -312,6 +421,8 @@ export async function createUnfGoods(
     "DeletionMark",
     "ЕдиницаИзмерения_Key",
     "ТипНоменклатуры",
+    "ИспользоватьХарактеристики",
+    "КатегорияНоменклатуры_Key",
   ]);
   const bad = refs.filter((r) => {
     const i = items.get(r);
@@ -325,6 +436,8 @@ export async function createUnfGoods(
     conn,
     input.lines.map((l) => l.vatRate),
   );
+  const extras = await lineExtras(conn, spec.set, input.lines, items);
+  if (typeof extras === "string") return fail(extras);
   const rows = input.lines.map((l, i) => {
     const item = items.get(guid(l.nomenclatureRef))!;
     const pct = RATE[l.vatRate]!.pct;
@@ -350,6 +463,7 @@ export async function createUnfGoods(
             }
           : {}),
         Содержание: l.content,
+        ...extras[i],
       }).filter(([, v]) => v !== undefined),
     );
   });
@@ -447,12 +561,12 @@ export async function verifyUnfGoodsMovements(
       const item = String(l["Номенклатура_Key"]).toLowerCase();
       if (items.get(item)?.["ТипНоменклатуры"] !== "Запас") continue;
       const unit = String(l["СтруктурнаяЕдиница_Key"] ?? "").toLowerCase();
-      const k = `${unit && unit !== EMPTY_REF ? unit : head} ${item}`;
+      const k = `${unit && unit !== EMPTY_REF ? unit : head} ${item} ${charOf(l)}`;
       want.set(k, (want.get(k) ?? 0) + qty(l["Количество"]));
     }
     const got = new Map<string, number>();
     for (const r of found[STOCK_REG]!) {
-      const k = `${String(r["СтруктурнаяЕдиница_Key"]).toLowerCase()} ${String(r["Номенклатура_Key"]).toLowerCase()}`;
+      const k = `${String(r["СтруктурнаяЕдиница_Key"]).toLowerCase()} ${String(r["Номенклатура_Key"]).toLowerCase()} ${charOf(r)}`;
       got.set(k, (got.get(k) ?? 0) + (r["RecordType"] === move.stock ? 1 : -1) * qty(r["Количество"]));
     }
     for (const [k, n] of want) {

@@ -25,6 +25,10 @@ const UNIT = "aaaaaaaa-0000-4000-8000-0000000000f2";
 const R20 = "aaaaaaaa-0000-4000-8000-0000000000a1";
 const SALE = "aaaaaaaa-0000-4000-8000-0000000000b1";
 const EMPTY = "00000000-0000-0000-0000-000000000000";
+const CHAR = "aaaaaaaa-0000-4000-8000-000000000071";
+const CHAR_OTHER = "aaaaaaaa-0000-4000-8000-000000000072";
+const GTD = "aaaaaaaa-0000-4000-8000-000000000073";
+const COUNTRY = "aaaaaaaa-0000-4000-8000-000000000074";
 
 interface Post {
   set: string;
@@ -84,8 +88,37 @@ function setup(o: { contracts?: Record<string, unknown>[] } = {}) {
               DeletionMark: false,
               ЕдиницаИзмерения_Key: UNIT,
               ТипНоменклатуры: "Запас",
+              ИспользоватьХарактеристики: true,
+              КатегорияНоменклатуры_Key: EMPTY,
             },
           ];
+        if (q.base === "Catalog_ХарактеристикиНоменклатуры")
+          return [
+            {
+              Ref_Key: CHAR,
+              Description: "42",
+              Owner: ITEM,
+              Owner_Type: "StandardODATA.Catalog_Номенклатура",
+              DeletionMark: false,
+            },
+            {
+              Ref_Key: CHAR_OTHER,
+              Description: "44",
+              Owner: OTHER,
+              Owner_Type: "StandardODATA.Catalog_Номенклатура",
+              DeletionMark: false,
+            },
+          ].filter((c) => f.includes(c.Ref_Key));
+        if (q.base === "Catalog_НомераГТД")
+          return f.includes("МНОГО")
+            ? [
+                { Ref_Key: GTD, Code: "1/1" },
+                { Ref_Key: CHAR, Code: "1/2" },
+              ]
+            : f.includes("НЕТ")
+              ? []
+              : [{ Ref_Key: GTD, Code: "10125160/210508/0001454/05" }];
+        if (q.base === "Catalog_СтраныМира") return [{ Ref_Key: COUNTRY, Code: "156", Description: "КИТАЙ" }];
         if (q.base === "Catalog_Контрагенты") return [{ Ref_Key: CP, DeletionMark: false, IsFolder: false }];
         if (q.base === "Document_РасходнаяНакладная")
           return [
@@ -446,5 +479,74 @@ describe("деньги Розницы: касса и банк по расчёт�
       movementsVerified: true,
     });
     vi.unstubAllGlobals();
+  });
+});
+
+describe("строка поступления Розницы: характеристика, ГТД, страна", () => {
+  const line = (extra: Record<string, unknown>) => ({
+    ...purchase,
+    lines: [{ ...purchase.lines[0], ...extra }],
+  });
+
+  it("всё три — в строке документа; запись = предпросмотр", async () => {
+    const s = setup();
+    const args = line({
+      characteristicRef: CHAR,
+      customsDeclaration: "10125160/210508/0001454/05",
+      country: "156",
+    });
+    const r = await s.call("write.purchase.create_purchase", args);
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect((r.sc["payload"] as { Запасы: Array<Record<string, unknown>> }).Запасы[0]).toMatchObject({
+      Характеристика_Key: CHAR,
+      НомерГТД_Key: GTD,
+      СтранаПроисхождения_Key: COUNTRY,
+    });
+    const done = await s.call("write.purchase.create_purchase", {
+      ...args,
+      confirm: true,
+      operationId: r.sc["operationId"],
+    });
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts[0]!.body).toMatchObject(r.sc["payload"] as Record<string, unknown>);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it.each([
+    ["характеристика другой номенклатуры", { characteristicRef: CHAR_OTHER }, "другой номенклатуре"],
+    ["характеристики нет", { characteristicRef: "aaaaaaaa-0000-4000-8000-000000000079" }, "не найдена"],
+    ["ГТД нет в справочнике", { customsDeclaration: "НЕТ" }, "нет в справочнике"],
+    ["ГТД неоднозначен", { customsDeclaration: "МНОГО" }, "несколько"],
+  ])("%s — отказ без записи", async (_n, extra, says) => {
+    const s = setup();
+    const r = await s.call("write.purchase.create_purchase", line(extra));
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(says);
+    expect(s.posts).toEqual([]);
+  });
+
+  it("в Бухгалтерии параметры строки поступления — отказ, а не тихая потеря", async () => {
+    const fake = fake1C(
+      {
+        READ_ONLY: "false",
+        ODATA_WRITABLE: "true",
+        ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-bp-rl-")),
+      },
+      { schema: "bp30" },
+    );
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const r = (await client.callTool({
+      name: "write.purchase.create_purchase",
+      arguments: {
+        counterpartyRef: CP,
+        lines: [{ nomenclatureRef: ITEM, quantity: 1, price: 1, characteristicRef: CHAR }],
+      },
+    })) as { isError?: boolean; content: { text: string }[] };
+    expect(r.isError).toBe(true);
+    expect(r.content.map((c) => c.text).join("")).toContain("characteristicRef");
+    expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });

@@ -1684,6 +1684,34 @@ const saleLine = z.object({
 /** Позиция документа закупки: счета доходов/расходов неприменимы. */
 const purchaseLine = z.object(baseLineShape);
 
+/**
+ * Строка поступления: ещё характеристика, номер ГТД и страна происхождения. Розница и УНФ — проверка и запись в
+ * строку; в конфигурациях, где ветка ещё не сделана, — отказ, а не тихая потеря.
+ */
+const receiptLine = purchaseLine.extend({
+  characteristicRef: z
+    .string()
+    .trim()
+    .regex(GUID_RE, "Ref_Key (GUID)")
+    .optional()
+    .describe("Розница и УНФ: Ref_Key характеристики этой номенклатуры (размер, цвет…)"),
+  customsDeclaration: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe(
+      "Розница и УНФ: номер ГТД — существующий в справочнике «Номера ГТД» (полный «рег. номер/№ товара» или рег. номер)",
+    ),
+  country: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe("Розница и УНФ: страна происхождения — код (156) или название («Китай»)"),
+});
+const RECEIPT_EXTRAS = ["characteristicRef", "customsDeclaration", "country"] as const;
+
 /** Услуга в поступлении (Бухгалтерия): счёт затрат и аналитика — src/odata/service-accounts.ts. */
 const serviceLine = z.object({
   nomenclatureRef: baseLineShape.nomenclatureRef.describe("Ref_Key номенклатуры-услуги"),
@@ -4184,7 +4212,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "По умолчанию dry-run; создание — при confirm=true. Контрагент — поставщик, договор — вида «СПоставщиком».",
       inputSchema: z.object({
         ...purchaseDocInput,
-        lines: z.array(purchaseLine).min(1).optional().describe("Товары — позиции документа (или services)"),
+        lines: z.array(receiptLine).min(1).optional().describe("Товары — позиции документа (или services)"),
         services: z
           .array(serviceLine)
           .min(1)
@@ -4246,6 +4274,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ut,
         );
         if (unf) return unf;
+        const extras = [...new Set(lines.flatMap((l) => RECEIPT_EXTRAS.filter((k) => l[k] !== undefined)))];
+        if (extras.length)
+          return fail(
+            `Параметры строки ${extras.join(", ")} в этой конфигурации пока не поддержаны (сделаны для Розницы и УНФ). Ничего не записано.`,
+          );
         const trade = await tradeSales(conn, "purchase", {
           ...ut,
           organization,
