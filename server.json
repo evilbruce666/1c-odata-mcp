@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.evilbruce666/1c-odata-mcp",
   "title": "1C OData MCP",
-  "description": "1C:Enterprise over OData: Accounting 3.0 and Trade Management 11, read-only by default",
+  "description": "1C:Enterprise over OData: Accounting 3.0, Trade Management 11, Retail 3.0; read-only by default",
   "websiteUrl": "https://1c.homeio.ru/",
   "repository": {
     "url": "https://github.com/evilbruce666/1c-odata-mcp",

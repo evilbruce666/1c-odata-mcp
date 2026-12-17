@@ -31,7 +31,7 @@ you don't read Russian, your assistant can read it for you.
   receipt lines), barcodes, with posting checked against the stock, cash and settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
 - **1C:Integrated Automation 2, ERP 2** — expected to work with both tool groups; not yet verified on a live base and
   not part of the full-support claim.
-- **1C:Retail 3.0** (UNF family) — read: stock with reserve and incoming, inventory value, sales by store and item with
+- **1C:Retail 3.0** (UNF family) — full support: read: stock with reserve and incoming, inventory value, sales by store and item with
   margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
   orders, prices; write: catalogs (with barcodes, characteristics and customs declaration numbers), receipts,
   shipments and returns, orders and invoices, cash and bank, stock documents, assembly, prices, VAT invoices,
