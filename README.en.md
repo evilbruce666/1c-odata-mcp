@@ -27,14 +27,15 @@ you don't read Russian, your assistant can read it for you.
   товаров» register) with goods in transit and on order, open supplier orders, last purchase prices, unit sales and gross margin in any breakdown (store, department, manager, customer, item group,
   period) with year-over-year comparison, including retail with revenue and returns, customer and supplier balances by
   due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs, warehouse,
-  cash and bank documents, payment requests, sales and purchases, with posting checked against the stock, cash and
-  settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
+  cash and bank documents, payment requests, assembly, sales and purchases (with customs declaration numbers in
+  receipt lines), barcodes, with posting checked against the stock, cash and settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
 - **1C:Integrated Automation 2, ERP 2** — expected to work with both tool groups; not yet verified on a live base and
   not part of the full-support claim.
 - **1C:Retail 3.0** (UNF family) — read: stock with reserve and incoming, inventory value, sales by store and item with
   margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
-  orders, prices; write: catalogs, receipts, shipments and returns, orders and invoices, cash and bank, stock
-  documents, assembly and prices, each posted and checked against the registers on the Retail demo base. POS
+  orders, prices; write: catalogs (with barcodes, characteristics and customs declaration numbers), receipts,
+  shipments and returns, orders and invoices, cash and bank, stock documents, assembly, prices, VAT invoices and
+  expense reports, line edits and copies, each posted and checked against the registers on the Retail demo base. POS
   receipts and shifts are not created.
 - **Other and customised configurations** (UNF, ZUP and others) — documents, catalogs and the schema; no
   dedicated analytics for them.
