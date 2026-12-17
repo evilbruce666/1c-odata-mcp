@@ -1,7 +1,12 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
+import type { ODataEntity } from "../types/odata.js";
+import { ODataError } from "../odata/errors.js";
+import { buildQuery } from "../odata/query.js";
+import { InputError } from "../errors.js";
+import { EMPTY_REF } from "../odata/pricing.js";
 import { fail } from "./_shared.js";
-import { createCore } from "./write.js";
+import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import type { LegalType, Relation } from "./trade-counterparty.js";
 
 /**
@@ -81,3 +86,99 @@ export const UNF_NO_PARTNER =
 export const UNF_NO_AGREEMENT =
   "В Рознице и УНФ соглашений нет: вид цен, валюта и сроки оплаты — в договоре контрагента " +
   "(write.catalog.create_contract). Ничего не создано.";
+
+/** Контрагент для подчинённого объекта: есть и не помечен на удаление; иначе — undefined. */
+async function liveCounterparty(conn: Connection, ref: string): Promise<ODataEntity | undefined> {
+  try {
+    const c = await conn.client.getEntity<ODataEntity>(
+      `Catalog_Контрагенты(guid'${ref}')${buildQuery({ select: ["Ref_Key", "Description", "DeletionMark", "IsFolder"] })}`,
+    );
+    return c["DeletionMark"] === true || c["IsFolder"] === true ? undefined : c;
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "not_found") return undefined;
+    throw e;
+  }
+}
+
+export interface UnfContractInput {
+  organization?: string | undefined;
+  counterpartyRef: string;
+  kind: string;
+  number?: string | undefined;
+  date?: string | undefined;
+  name?: string | undefined;
+  currency?: string | undefined;
+  priceType?: string | undefined;
+  ignored: string[];
+}
+
+/**
+ * Договор Розницы и УНФ: владелец составной (Owner + Owner_Type), номер и дата — НомерДоговора и ДатаДоговора, вид —
+ * то же перечисление, что в Бухгалтерии. Валюту (справочник «Валюты» в Рознице обычно не опубликован) и вид цен по
+ * умолчанию 1С ставит сама (живая rtl, 17.12.2026).
+ */
+export async function createUnfContract(
+  conn: Connection,
+  set: string,
+  input: UnfContractInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  const ref = input.counterpartyRef.replace(/[{}']/g, "");
+  if (!(await liveCounterparty(conn, ref)))
+    return fail(`Контрагент ${ref} не найден, помечен на удаление или это группа. Ничего не создано.`);
+  const org = await resolveOrgRef(conn, input.organization);
+  const cur = input.currency
+    ? await resolveCatalogItem(conn, ["Catalog_Валюты"], "Справочник «Валюты»", input.currency)
+    : undefined;
+  const pt = input.priceType
+    ? await resolveCatalogItem(conn, ["Catalog_ВидыЦен"], "Справочник «Виды цен»", input.priceType)
+    : undefined;
+  const num = input.number ?? "б/н";
+  const payload = Object.fromEntries(
+    Object.entries({
+      Description: input.name ?? `Договор ${num}`,
+      НомерДоговора: num,
+      ДатаДоговора: await docDate(conn, input.date),
+      Owner: ref,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВидДоговора: input.kind,
+      Организация_Key: org,
+      ВалютаРасчетов_Key: cur?.ref,
+      ВидЦен_Key: pt?.ref,
+    }).filter(([, v]) => v !== undefined),
+  );
+  const notes = input.ignored.length
+    ? [`Не записано — в договоре Розницы и УНФ таких полей нет: ${input.ignored.join(", ")}.`]
+    : [];
+  if (!cur) notes.push("Валюта не указана — 1С ставит валюту учёта.");
+  return createCore(conn, set, payload, confirm, notes);
+}
+
+/**
+ * Валюта счёта в Рознице и УНФ без явной валюты — валюта расчётов по умолчанию из карточки контрагента (её 1С
+ * заполняет сама при записи контрагента). Справочник «Валюты» там обычно не опубликован.
+ */
+export async function unfOwnerCurrency(
+  conn: Connection,
+  counterparties: string,
+  ownerRef: string,
+): Promise<{ ref: string }> {
+  const ref = ownerRef.replace(/[{}']/g, "");
+  let owner: ODataEntity;
+  try {
+    owner = await conn.client.getEntity<ODataEntity>(
+      `${counterparties}(guid'${ref}')${buildQuery({ select: ["Ref_Key", "ВалютаРасчетовПоУмолчанию_Key"] })}`,
+    );
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "not_found")
+      throw new InputError(`Контрагент ${ref} не найден. Ничего не создано.`);
+    throw e;
+  }
+  const cur = String(owner["ВалютаРасчетовПоУмолчанию_Key"] ?? "");
+  if (!cur || cur === EMPTY_REF)
+    throw new InputError(
+      "У контрагента не заполнена валюта расчётов по умолчанию: укажите currency (нужен опубликованный справочник " +
+        "«Валюты») или заполните валюту в карточке контрагента. Ничего не создано.",
+    );
+  return { ref: cur };
+}

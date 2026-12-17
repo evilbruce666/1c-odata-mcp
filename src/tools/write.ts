@@ -66,7 +66,13 @@ import {
   tradeCounterpartySchema,
 } from "./trade-counterparty.js";
 import { createAgreement, createTradeContract } from "./trade-contracts.js";
-import { createUnfCounterparty, UNF_NO_AGREEMENT, UNF_NO_PARTNER } from "./unf-catalogs.js";
+import {
+  createUnfContract,
+  createUnfCounterparty,
+  unfOwnerCurrency,
+  UNF_NO_AGREEMENT,
+  UNF_NO_PARTNER,
+} from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
 import { createTradeNomenclature, tradeNomenclatureSchema } from "./trade-nomenclature.js";
 import {
@@ -2703,9 +2709,12 @@ async function createSubordinate(
   payload: Record<string, unknown>,
   confirm: boolean,
   main?: { ownerSet: string; ownerRef: string; field: string },
+  notes: string[] = [],
 ) {
-  if (!confirm) return createOrPreview(conn, set, payload, false);
-  const created = await conn.client.create<ODataEntity>(set, payload);
+  if (!confirm) return createOrPreview(conn, set, payload, false, notes);
+  // Метка операции в комментарии — как в предпросмотре (createCore): без неё тело не совпадало с предпросмотром у
+  // справочника с комментарием (контактное лицо Розницы, живая rtl, 17.12.2026).
+  const created = await conn.client.create<ODataEntity>(set, await withOperationMarker(conn, set, payload));
   const ref = String(created["Ref_Key"] ?? "");
   // Найденный по ссылке объект помечен на удаление — основным его не ставим (ревью 1.1).
   if (main && ref && created["DeletionMark"] !== true) {
@@ -2731,6 +2740,7 @@ async function createSubordinate(
     ref,
     description: created["Description"],
     ...(main ? { setAsMain: created["DeletionMark"] !== true } : {}),
+    ...(notes.length ? { notes } : {}),
   });
 }
 // Повтор с makeMain приходит сюда же (обёртка сервера не отвечает из журнала): create() отдаёт сохранённый или
@@ -3336,6 +3346,27 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       guard("write.catalog.create_contract", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.contracts, "Договоры контрагентов");
+        if (await unfRetail(conn))
+          return createUnfContract(
+            conn,
+            set,
+            {
+              organization,
+              counterpartyRef,
+              kind,
+              number,
+              date,
+              name,
+              currency,
+              priceType,
+              ignored: [
+                ...(headName ? ["headName"] : []),
+                ...(headPosition ? ["headPosition"] : []),
+                ...(settlementOrder ? ["settlementOrder"] : []),
+              ],
+            },
+            confirm,
+          );
         if (await tradeCounterpartySchema(conn))
           return createTradeContract(
             conn,
@@ -7016,15 +7047,20 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           "Справочник «Банковские счета»",
         );
         const counterparties = await resolveSet(conn, CATALOGS.counterparties, "Контрагенты");
-        if (makeMain && !(await hasField(conn, counterparties, "ОсновнойБанковскийСчет_Key")))
+        // Розница и УНФ: основной счёт — «Банковский счёт по умолчанию», вид счёта форма ставит сама (OData — нет),
+        // валюту 1С не подставляет, а справочник «Валюты» обычно не опубликован (живая rtl, 17.12.2026).
+        const unf = await unfRetail(conn);
+        const mainField = unf ? "БанковскийСчетПоУмолчанию_Key" : "ОсновнойБанковскийСчет_Key";
+        if (makeMain && !(await hasField(conn, counterparties, mainField)))
           return fail(
             "В этой базе у контрагента нет основного банковского счёта (так в Управлении торговлей): создайте счёт " +
               "без makeMain. Ничего не создано.",
           );
         const bank = await resolveBankByBik(conn, bik);
-        const cur = currency
-          ? await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", currency)
-          : await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", "643");
+        const cur =
+          unf && !currency
+            ? await unfOwnerCurrency(conn, counterparties, ownerRef)
+            : await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", currency ?? "643");
         const payload = clean({
           Description: label ?? accountNumber,
           Owner: ownerRef,
@@ -7032,13 +7068,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           НомерСчета: accountNumber,
           Банк_Key: bank.ref,
           ВалютаДенежныхСредств_Key: cur.ref,
+          ...(unf ? { ВидСчета: "Расчетный" } : {}),
         });
         return createSubordinate(
           conn,
           set,
           payload,
           confirm,
-          makeMain ? { ownerSet: counterparties, ownerRef, field: "ОсновнойБанковскийСчет_Key" } : undefined,
+          makeMain ? { ownerSet: counterparties, ownerRef, field: mainField } : undefined,
         );
       }),
   );
@@ -7094,6 +7131,35 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         }
         const set = await requireEntity(conn, ["Catalog_КонтактныеЛица"], "Справочник «Контактные лица»");
+        if (await unfRetail(conn)) {
+          // Розница и УНФ: контактное лицо не подчинено контрагенту, связь — регистр сведений, которого в OData обычно
+          // нет; видна только ссылка «Контактное лицо» в карточке контрагента (живая rtl, 17.12.2026).
+          if (!makeMain)
+            return fail(
+              "В Рознице и УНФ контактное лицо связано с контрагентом регистром сведений, который не опубликован в " +
+                "OData: без него лицо осталось бы ничьим. Создайте с makeMain=true — оно станет основным контактным " +
+                "лицом контрагента. Ничего не создано.",
+            );
+          const ignored = [
+            ...(lastName ? ["lastName"] : []),
+            ...(firstName ? ["firstName"] : []),
+            ...(position ? ["position"] : []),
+          ];
+          return createSubordinate(
+            conn,
+            set,
+            clean({ Description: name }),
+            confirm,
+            {
+              ownerSet: await resolveSet(conn, CATALOGS.counterparties, "Контрагенты"),
+              ownerRef,
+              field: "КонтактноеЛицо_Key",
+            },
+            ignored.length
+              ? [`Не записано — у контактного лица Розницы и УНФ таких полей нет: ${ignored.join(", ")}.`]
+              : [],
+          );
+        }
         const payload = clean({
           Description: name,
           Фамилия: lastName,

@@ -61,7 +61,9 @@ export async function contactKindsForCounterparties(conn: Connection): Promise<C
     const kind = { key: String(r["Ref_Key"]), тип: t };
     if (t === "Телефон" && !out.phone) out.phone = kind;
     else if (t === "АдресЭлектроннойПочты" && !out.email) out.email = kind;
-    else if (t === "Адрес" && d.toLowerCase().includes("юридическ")) out.address = kind;
+    // «Юридический адрес» в Бухгалтерии и УТ, «Юр. адрес» в Рознице и УНФ (живая rtl, 17.12.2026): без сокращения
+    // адрес уходил первым видом типа «Адрес» — «Доставка».
+    else if (t === "Адрес" && /юр(идическ|\.)/i.test(d)) out.address = kind;
   }
   if (!out.address) {
     const a = rows.find((r) => String(r["Тип"]) === "Адрес");

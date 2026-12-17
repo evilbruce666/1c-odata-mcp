@@ -23,6 +23,7 @@ interface Post {
 function setup(
   o: {
     schema?: FakeSchema;
+    env?: Record<string, string>;
     partners?: Record<string, unknown>[];
     counterparties?: Record<string, unknown>[];
   } = {},
@@ -34,6 +35,7 @@ function setup(
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-tcp-")),
+      ...o.env,
     },
     {
       schema: o.schema ?? "ut11",
@@ -428,5 +430,91 @@ describe("create_counterparty в Рознице и УНФ", () => {
       Комментарий: (withRel.sc["payload"] as Record<string, unknown>)["Комментарий"],
     });
     expect(withRel.text).toContain("relations не применён");
+  });
+});
+
+describe("create_contract в Рознице и УНФ", () => {
+  it("владелец составной, номер и дата — свои поля; руководителя нет — в notes; запись = предпросмотр", async () => {
+    const s = setup({ schema: "rtl30" });
+    const args = {
+      counterpartyRef: P,
+      kind: "СПоставщиком",
+      number: "ZZ-8",
+      date: "2026-12-17",
+      headName: "Иванов",
+    };
+    const preview = await s.call(args, "write.catalog.create_contract");
+    expect(preview.isError, preview.text.slice(0, 400)).toBeFalsy();
+    expect(preview.sc["payload"]).toMatchObject({
+      Owner: P,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      НомерДоговора: "ZZ-8",
+      ДатаДоговора: "2026-12-17T00:00:00",
+      ВидДоговора: "СПоставщиком",
+    });
+    expect(preview.sc["payload"]).not.toHaveProperty("Owner_Key");
+    expect(preview.sc["payload"]).not.toHaveProperty("Номер");
+    expect(preview.text).toContain("headName");
+    const done = await s.call(
+      { ...args, confirm: true, operationId: preview.sc["operationId"] },
+      "write.catalog.create_contract",
+    );
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((p) => p.set)).toEqual(["Catalog_ДоговорыКонтрагентов"]);
+    expect(s.posts[0]!.body).toMatchObject(preview.sc["payload"] as Record<string, unknown>);
+    expect(s.fake.violations).toEqual([]);
+  });
+});
+
+describe("банковский счёт и контактное лицо в Рознице и УНФ", () => {
+  it("счёт: валюта — из карточки контрагента, вид «Расчетный», основной — «счёт по умолчанию»", async () => {
+    const s = setup({ schema: "rtl30" });
+    const args = { ownerRef: P, accountNumber: "40702810900000000002", bik: "044525350", makeMain: true };
+    const preview = await s.call(args, "write.counterparty.create_bank_account");
+    expect(preview.isError, preview.text.slice(0, 400)).toBeFalsy();
+    expect(preview.sc["payload"]).toMatchObject({
+      Owner: P,
+      Owner_Type: "StandardODATA.Catalog_Контрагенты",
+      ВидСчета: "Расчетный",
+    });
+    expect((preview.sc["payload"] as Record<string, unknown>)["ВалютаДенежныхСредств_Key"]).toBeTruthy();
+    const done = await s.call(
+      { ...args, confirm: true, operationId: preview.sc["operationId"] },
+      "write.counterparty.create_bank_account",
+    );
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.fake.requests.filter((q) => q.method === "PATCH").map((q) => q.resource)).toEqual([
+      "Catalog_Контрагенты",
+    ]);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("контактное лицо: без makeMain — отказ (связь — неопубликованный регистр), записей нет", async () => {
+    const s = setup({ schema: "rtl30" });
+    const r = await s.call(
+      { ownerRef: P, name: "ZZ-TEST Петров" },
+      "write.counterparty.create_contact_person",
+    );
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("makeMain");
+    expect(s.posts).toEqual([]);
+  });
+
+  it("контактное лицо с makeMain: подтверждение совпадает с предпросмотром (метка в комментарии), должности нет — в notes", async () => {
+    const s = setup({ schema: "rtl30", env: { ODATA_WRITE_OPERATION_MARKER: "true" } });
+    const args = { ownerRef: P, name: "ZZ-TEST Петров", position: "Директор", makeMain: true };
+    const preview = await s.call(args, "write.counterparty.create_contact_person");
+    expect(preview.isError, preview.text.slice(0, 400)).toBeFalsy();
+    expect(preview.text).toContain("position");
+    const done = await s.call(
+      { ...args, confirm: true, operationId: preview.sc["operationId"] },
+      "write.counterparty.create_contact_person",
+    );
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((p) => p.set)).toEqual(["Catalog_КонтактныеЛица"]);
+    const { Ref_Key: _ref, ...body } = s.posts[0]!.body;
+    expect(body).toEqual(preview.sc["payload"]);
+    expect(String(body["Комментарий"])).toMatch(/\[op:/);
+    expect(s.fake.violations).toEqual([]);
   });
 });

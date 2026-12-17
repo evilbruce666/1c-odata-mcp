@@ -653,11 +653,27 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
  * Рознице (rtl). Остальные отказывают до предпросмотра. Партнёр и соглашение пропускаются, чтобы сам инструмент
  * отказал с заменой (в Рознице их нет).
  */
-const UNF_CATALOGS = new Set(["Catalog_Контрагенты", "Catalog_ДоговорыКонтрагентов"]);
+const UNF_CATALOGS = new Set([
+  "Catalog_Контрагенты",
+  "Catalog_ДоговорыКонтрагентов",
+  "Catalog_БанковскиеСчета",
+  "Catalog_КонтактныеЛица",
+]);
 const published = (set: string) => async (conn: Connection) => (await conn.available()).has(set);
 const UNF_WRITE: Record<string, TradeWrite> = {
   "write.counterparty.create_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
   "write.counterparty.create_partner": { applies: () => true, ready: async () => true },
+  "write.catalog.create_contract": { applies: () => true, ready: published("Catalog_ДоговорыКонтрагентов") },
+  // Поля и контактная информация контрагента в Рознице — те же, что в Бухгалтерии: общая ветка.
+  "write.counterparty.update_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
+  "write.counterparty.create_bank_account": {
+    applies: () => true,
+    ready: published("Catalog_БанковскиеСчета"),
+  },
+  "write.counterparty.create_contact_person": {
+    applies: () => true,
+    ready: published("Catalog_КонтактныеЛица"),
+  },
   "write.catalog.create_agreement": { applies: () => true, ready: async () => true },
   "write.entity.mark_for_deletion": {
     applies: (a) => UNF_CATALOGS.has(String(a.entitySet)),
@@ -667,8 +683,9 @@ const UNF_WRITE: Record<string, TradeWrite> = {
 
 /** Что в Рознице и УНФ можно записать: подсказка в отказе. */
 const UNF_WRITE_HINT =
-  "В Рознице и УНФ поддержаны контрагенты (write.counterparty.create_counterparty с relations) и пометка на " +
-  "удаление контрагентов и договоров (write.entity.mark_for_deletion).";
+  "В Рознице и УНФ поддержаны контрагенты (write.counterparty.create_counterparty с relations, " +
+  "update_counterparty, create_bank_account, create_contact_person с makeMain), договоры " +
+  "(write.catalog.create_contract) и пометка на удаление этих справочников (write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */
 const TRADE_WRITE_HINT =
