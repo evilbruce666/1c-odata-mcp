@@ -286,7 +286,10 @@ export interface ItemAttributes {
   groupRef?: string;
   code?: string;
   deletionMark?: boolean;
-  /** ИспользованиеХарактеристик (УТ, КА, ERP): значение перечисления как есть. */
+  /**
+   * ИспользованиеХарактеристик (УТ, КА, ERP): значение перечисления как есть. Розница и УНФ: флаг
+   * ИспользоватьХарактеристики карточки — «Используются» или «НеИспользуются».
+   */
   characteristicsUsage?: string;
   /** Папка, а не позиция: чтение по ссылкам находит и её. */
   isFolder?: boolean;
@@ -294,6 +297,8 @@ export interface ItemAttributes {
 
 /** Реквизит номенклатуры УТ, КА и ERP: ведутся ли характеристики и откуда их список. */
 export const CHARACTERISTICS_USAGE = "ИспользованиеХарактеристик";
+/** Тот же признак в Рознице и УНФ — флаг карточки номенклатуры. */
+export const CHARACTERISTICS_FLAG = "ИспользоватьХарактеристики";
 
 async function propsOf(conn: Connection, set: string): Promise<Set<string>> {
   const meta = await conn.getMetadata();
@@ -303,7 +308,15 @@ async function propsOf(conn: Connection, set: string): Promise<Set<string>> {
 /** Поля, которых нет в схеме базы, не запрашиваются: иначе 1С ответит 400. */
 async function itemFields(conn: Connection, set: string): Promise<string[]> {
   const props = await propsOf(conn, set);
-  const optional = ["Артикул", "Parent_Key", "Code", "DeletionMark", CHARACTERISTICS_USAGE, "IsFolder"];
+  const optional = [
+    "Артикул",
+    "Parent_Key",
+    "Code",
+    "DeletionMark",
+    CHARACTERISTICS_USAGE,
+    CHARACTERISTICS_FLAG,
+    "IsFolder",
+  ];
   return ["Ref_Key", "Description", ...optional.filter((f) => props.has(f))];
 }
 
@@ -311,7 +324,10 @@ const toAttributes = (r: ODataEntity): ItemAttributes => {
   const text = (field: string) => (typeof r[field] === "string" ? (r[field] as string).trim() : "");
   const article = text("Артикул");
   const code = text("Code");
-  const usage = text(CHARACTERISTICS_USAGE);
+  const flag = r[CHARACTERISTICS_FLAG];
+  const usage =
+    text(CHARACTERISTICS_USAGE) ||
+    (typeof flag === "boolean" ? (flag ? "Используются" : "НеИспользуются") : "");
   const groupRef = refOf(r["Parent_Key"]);
   return {
     ...(r["Description"] ? { name: String(r["Description"]) } : {}),

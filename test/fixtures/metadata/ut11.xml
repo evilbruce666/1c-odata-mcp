@@ -6,6 +6,59 @@
 			m:MaxDataServiceVersion="3.0">
 		<Schema xmlns="http://schemas.microsoft.com/ado/2009/11/edm"
 				Namespace="StandardODATA">
+			<EntityType Name="InformationRegister_ШтрихкодыНоменклатуры">
+				<Key>
+					<PropertyRef Name="Штрихкод"/>
+					<PropertyRef Name="Номенклатура_Key"/>
+					<PropertyRef Name="Характеристика_Key"/>
+					<PropertyRef Name="Серия_Key"/>
+					<PropertyRef Name="Упаковка_Key"/>
+				</Key>
+				<Property Name="Штрихкод"
+						Type="Edm.String"
+						Nullable="false"/>
+				<Property Name="Номенклатура_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="Характеристика_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="Серия_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="Упаковка_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="УдалитьНоменклатура_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="УдалитьХарактеристика_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="УдалитьУпаковка_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<NavigationProperty Name="Номенклатура"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_Номенклатура"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="Серия"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_Серия"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="Упаковка"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_Упаковка"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="УдалитьНоменклатура"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_УдалитьНоменклатура"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="УдалитьУпаковка"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_УдалитьУпаковка"
+						FromRole="Begin"
+						ToRole="End"/>
+			</EntityType>
 			<EntityType Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж"
 					OpenType="true">
 				<Key>
@@ -37720,6 +37773,8 @@
 			</ComplexType>
 			<EntityContainer Name="EnterpriseV8"
 					m:IsDefaultEntityContainer="true">
+				<EntitySet Name="InformationRegister_ШтрихкодыНоменклатуры"
+						EntityType="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"/>
 				<EntitySet Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж"
 						EntityType="StandardODATA.AccumulationRegister_ВыручкаИСебестоимостьПродаж"/>
 				<EntitySet Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж_RecordType"

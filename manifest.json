@@ -4618,7 +4618,7 @@
     {
       "name": "read.catalog.list_items",
       "title": "Номенклатура",
-      "description": "Список номенклатуры справочника — все позиции, в том числе без остатка и продаж (get_warehouse_stock, get_sales_register и get_inventory показывают только позиции с движением). Поля: ref (Ref_Key — как ref в остатках и продажах), name, article, code, groupRef и path — папка позиции и её путь (у папки — её собственный путь), isFolder, deletionMark, characteristicsUsage — реквизит ИспользованиеХарактеристик как есть (УТ, КА, ERP; «ОбщиеДляВидаНоменклатуры» — характеристики задаются видом номенклатуры). Отбор: group или groups — группа или несколько групп с подгруппами, как в get_warehouse_stock (у позиции matchedGroupRef); query — части слов названия или артикул; kind — items (по умолчанию), folders или all; помеченные на удаление не показываются без includeDeleted=true. count — всего; длинный список читайте с offset=nextOffset, пока он есть.",
+      "description": "Список номенклатуры справочника — все позиции, в том числе без остатка и продаж (get_warehouse_stock, get_sales_register и get_inventory показывают только позиции с движением). Поля: ref (Ref_Key — как ref в остатках и продажах), name, article, code, groupRef и path — папка позиции и её путь (у папки — её собственный путь), isFolder, deletionMark, characteristicsUsage — реквизит ИспользованиеХарактеристик как есть (УТ, КА, ERP; «ОбщиеДляВидаНоменклатуры» — характеристики задаются видом номенклатуры; в Рознице и УНФ — «Используются» или «НеИспользуются» по флагу карточки). Отбор: group или groups — группа или несколько групп с подгруппами, как в get_warehouse_stock (у позиции matchedGroupRef); query — части слов названия или артикул; kind — items (по умолчанию), folders или all; помеченные на удаление не показываются без includeDeleted=true. count — всего; длинный список читайте с offset=nextOffset, пока он есть.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -4645,6 +4645,12 @@
           },
           "query": {
             "description": "Части слов из названия или артикул; у папок — из названия",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "barcode": {
+            "description": "Штрихкод — точное совпадение по регистру «Штрихкоды номенклатуры»; у позиции barcodeMatches — характеристика и упаковка. Без group, groups и query",
             "type": "string",
             "minLength": 1,
             "maxLength": 200
@@ -4757,6 +4763,24 @@
                 },
                 "matchedGroupRef": {
                   "type": "string"
+                },
+                "barcodeMatches": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "characteristicRef": {
+                        "type": "string"
+                      },
+                      "characteristic": {
+                        "type": "string"
+                      },
+                      "packageRef": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": {}
+                  }
                 }
               },
               "required": [
@@ -4767,6 +4791,9 @@
               ],
               "additionalProperties": {}
             }
+          },
+          "barcode": {
+            "type": "string"
           },
           "scan": {
             "type": "object",

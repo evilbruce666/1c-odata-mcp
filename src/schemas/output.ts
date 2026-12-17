@@ -730,9 +730,21 @@ export const listItemsResultSchema = z
           deletionMark: z.boolean(),
           characteristicsUsage: z.string().optional(),
           matchedGroupRef: z.string().optional(),
+          barcodeMatches: z
+            .array(
+              z
+                .object({
+                  characteristicRef: z.string().optional(),
+                  characteristic: z.string().optional(),
+                  packageRef: z.string().optional(),
+                })
+                .passthrough(),
+            )
+            .optional(),
         })
         .passthrough(),
     ),
+    barcode: z.string().optional(),
     scan: scanSchema,
   })
   .passthrough();

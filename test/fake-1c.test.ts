@@ -780,7 +780,8 @@ const FLAGS_OMIT: Record<string, string[]> = {
   "read.analytics.get_inventory": ["group"],
   "read.analytics.get_warehouse_stock": ["group"],
   "read.analytics.get_sales_register": ["group"],
-  "read.catalog.list_items": ["group"],
+  // barcode — точный поиск, с group и query не совмещается.
+  "read.catalog.list_items": ["group", "barcode"],
   "read.analytics.get_prices": ["group"],
   // У реализации нет назначения платежа: purposeContains по ней — законный отказ.
   "read.document.search_documents": ["kind", "purposeContains"],
