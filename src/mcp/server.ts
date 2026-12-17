@@ -1,5 +1,6 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
+import { UNF_GOODS_SETS } from "../tools/unf-sales.js";
 import { registerSettlementSettingsTools } from "../tools/settlement-settings.js";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -695,8 +696,22 @@ const UNF_WRITE: Record<string, TradeWrite> = {
       },
     ]),
   ),
+  "write.purchase.create_purchase": { applies: () => true, ready: published("Document_ПриходнаяНакладная") },
+  "write.warehouse.create_return_from_customer": {
+    applies: () => true,
+    ready: published("Document_ПриходнаяНакладная"),
+  },
+  "write.sales.create_shipment": { applies: () => true, ready: published("Document_РасходнаяНакладная") },
+  "write.warehouse.create_return_to_supplier": {
+    applies: () => true,
+    ready: published("Document_РасходнаяНакладная"),
+  },
+  "write.document.post_document": {
+    applies: (a) => UNF_GOODS_SETS.has(String(a.entitySet)),
+    ready: (conn, a) => published(String(a.entitySet))(conn),
+  },
   "write.entity.mark_for_deletion": {
-    applies: (a) => UNF_CATALOGS.has(String(a.entitySet)),
+    applies: (a) => UNF_CATALOGS.has(String(a.entitySet)) || UNF_GOODS_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
 };
@@ -707,7 +722,9 @@ const UNF_WRITE_HINT =
   "update_counterparty, create_bank_account, create_contact_person с makeMain), договоры " +
   "(write.catalog.create_contract), номенклатура (create_nomenclature, update_nomenclature), группы и папки " +
   "(write.counterparty.create_group, set_group; write.entity.create_folder, move_to_folder для контрагентов и " +
-  "номенклатуры) и пометка на удаление этих справочников (write.entity.mark_for_deletion).";
+  "номенклатуры), накладные (write.purchase.create_purchase, write.sales.create_shipment, " +
+  "write.warehouse.create_return_from_customer, create_return_to_supplier; проведение — " +
+  "write.document.post_document) и пометка на удаление этих справочников и документов (write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */
 const TRADE_WRITE_HINT =

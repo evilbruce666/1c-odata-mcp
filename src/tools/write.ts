@@ -75,6 +75,12 @@ import {
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
+import {
+  createUnfGoods,
+  type UnfGoodsKind,
+  type UnfGoodsLine,
+  verifyUnfGoodsMovements,
+} from "./unf-sales.js";
 import { createTradeNomenclature, tradeNomenclatureSchema } from "./trade-nomenclature.js";
 import {
   SALES_OPS,
@@ -303,7 +309,7 @@ const activeOnly = (props: ReadonlySet<string>): string =>
  * Объект справочника по Ref_Key, коду или названию. Помеченные на удаление и папки не выбираются. Точное название
  * ищется отдельным запросом: среди совпадений по части оно могло бы не попасть в выборку и потеряться.
  */
-async function findCatalogObject(
+export async function findCatalogObject(
   conn: Connection,
   set: string,
   query: string,
@@ -3253,11 +3259,32 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Управление торговлей: ставка НДС — название («22%», «Без НДС») или Ref_Key (по умолчанию основная действующая)",
           ),
+        accountsFromRef: z
+          .string()
+          .trim()
+          .regex(GUID_RE, "Ref_Key (GUID)")
+          .optional()
+          .describe(
+            "Розница и УНФ: Ref_Key товара или услуги, с которой взять счета учёта (без него — из папки folder, если у " +
+              "всех позиций того же типа там одни счета; иначе отказ)",
+          ),
         confirm: confirmField,
       }),
       outputSchema: createResultSchema,
     },
-    ({ database, name, fullName, article, folder, isService, kind, unit, vatRate, confirm }) =>
+    ({
+      database,
+      name,
+      fullName,
+      article,
+      folder,
+      isService,
+      kind,
+      unit,
+      vatRate,
+      accountsFromRef,
+      confirm,
+    }) =>
       guard("write.catalog.create_nomenclature", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.nomenclature, "Номенклатура");
@@ -3266,8 +3293,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return createUnfNomenclature(
             conn,
             set,
-            { name, fullName, article, parentRef, isService, kind, unit, vatRate },
+            { name, fullName, article, parentRef, isService, kind, unit, vatRate, accountsFromRef },
             confirm,
+          );
+        if (accountsFromRef)
+          return fail(
+            "accountsFromRef — только для Розницы и УНФ: здесь счета учёта ставит сама 1С. Ничего не создано.",
           );
         if (await tradeNomenclatureSchema(conn, set))
           return createTradeNomenclature(
@@ -3521,6 +3552,59 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       );
   };
   /** Документ продаж или закупок УТ: сборщик trade-sales; undefined — Бухгалтерия, как раньше. */
+  /**
+   * Розница и УНФ: приходная и расходная накладные (unf-sales.ts). Параметры Бухгалтерии и УТ, которых у накладной
+   * Розницы нет, — отказ, а не тихая потеря; comment — в комментарий документа.
+   */
+  const unfGoods = async (
+    conn: Connection,
+    kind: UnfGoodsKind,
+    a: {
+      organization?: string | undefined;
+      counterpartyRef: string;
+      contractRef?: string | undefined;
+      warehouse?: string | undefined;
+      date?: string | undefined;
+      sumIncludesVat?: boolean | undefined;
+      lines: Array<Record<string, unknown>>;
+      confirm: boolean;
+    },
+    other: Record<string, unknown>,
+  ) => {
+    if (!(await unfRetail(conn))) return undefined;
+    // operationId и responsibleRef — параметры обёртки сервера, не документа; basisRef — основание возврата.
+    const { comment, basisRef, operationId: _op, responsibleRef: _resp, ...rest } = other;
+    const used = Object.entries(rest)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k);
+    const lineFields = [
+      ...new Set(
+        a.lines.flatMap((l) => ["incomeAccount", "expenseAccount"].filter((k) => l[k] !== undefined)),
+      ),
+    ];
+    if (used.length || lineFields.length)
+      return fail(
+        `В Рознице и УНФ у накладной нет того, что задают параметры ${[...used, ...lineFields.map((f) => `lines[].${f}`)].join(", ")}: ` +
+          "уберите их. Ничего не записано.",
+      );
+    return createUnfGoods(
+      conn,
+      kind,
+      {
+        organization: a.organization,
+        counterpartyRef: a.counterpartyRef,
+        contractRef: a.contractRef,
+        warehouse: a.warehouse,
+        date: a.date,
+        sumIncludesVat: a.sumIncludesVat ?? true,
+        lines: a.lines as unknown as UnfGoodsLine[],
+        comment: typeof comment === "string" ? comment : undefined,
+        basisRef: typeof basisRef === "string" ? basisRef : undefined,
+      },
+      a.confirm,
+    );
+  };
+
   const tradeSales = async (
     conn: Connection,
     kind: SalesKind,
@@ -3753,7 +3837,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyPriceMovements(conn, entitySet, guid, post)) ??
           (await verifyStockMovements(conn, entitySet, guid, post)) ??
           (await verifyMoneyMovements(conn, entitySet, guid, post)) ??
-          (await verifySalesMovements(conn, entitySet, guid, post));
+          (await verifySalesMovements(conn, entitySet, guid, post)) ??
+          (await verifyUnfGoodsMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
@@ -4064,6 +4149,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         if (!lines && !services)
           return fail("Укажите lines (товары) или services (услуги). Ничего не записано.");
+        if (services && (await unfRetail(conn)))
+          return fail(
+            "services — только для Бухгалтерии. В Рознице и УНФ услугу передайте строкой lines с номенклатурой-услугой. Ничего не записано.",
+          );
         if (services) {
           if (await tradeSalesSet(conn, "purchase"))
             return fail(
@@ -4082,6 +4171,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           });
         }
         if (!lines) return fail("Укажите lines. Ничего не записано.");
+        const unf = await unfGoods(
+          conn,
+          "purchase",
+          { organization, counterpartyRef, contractRef, warehouse, date, sumIncludesVat, lines, confirm },
+          ut,
+        );
+        if (unf) return unf;
         const trade = await tradeSales(conn, "purchase", {
           ...ut,
           organization,
@@ -4700,6 +4796,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       guard("write.sales.create_shipment", async () => {
         const conn = ctx.db(database);
         if (invoiceRef && (await tradeSalesSet(conn, "shipment"))) return fail(TRADE_INVOICE_REF);
+        const unf = await unfGoods(
+          conn,
+          "shipment",
+          { organization, counterpartyRef, contractRef, warehouse, date, sumIncludesVat, lines, confirm },
+          { ...ut, incomeAccount, expenseAccount, orgBankAccount, invoiceRef, orderRef },
+        );
+        if (unf) return unf;
         const trade = await tradeSales(conn, "shipment", {
           ...ut,
           orderRef,
@@ -4937,6 +5040,23 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     }) =>
       guard("write.warehouse.create_return_from_customer", async () => {
         const conn = ctx.db(database);
+        const { sumIncludesVat, ...utRest } = ut as Record<string, unknown>;
+        const unf = await unfGoods(
+          conn,
+          "returnFromCustomer",
+          {
+            organization,
+            counterpartyRef,
+            contractRef,
+            warehouse,
+            date,
+            sumIncludesVat: typeof sumIncludesVat === "boolean" ? sumIncludesVat : undefined,
+            lines,
+            confirm,
+          },
+          { ...utRest, incomeAccount, expenseAccount },
+        );
+        if (unf) return unf;
         const trade = await tradeSales(conn, "returnFromCustomer", {
           ...ut,
           organization,
@@ -4997,6 +5117,23 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     ({ database, organization, counterpartyRef, contractRef, warehouse, date, lines, confirm, ...ut }) =>
       guard("write.warehouse.create_return_to_supplier", async () => {
         const conn = ctx.db(database);
+        const { sumIncludesVat, ...utRest } = ut as Record<string, unknown>;
+        const unf = await unfGoods(
+          conn,
+          "returnToSupplier",
+          {
+            organization,
+            counterpartyRef,
+            contractRef,
+            warehouse,
+            date,
+            sumIncludesVat: typeof sumIncludesVat === "boolean" ? sumIncludesVat : undefined,
+            lines,
+            confirm,
+          },
+          utRest,
+        );
+        if (unf) return unf;
         const trade = await tradeSales(conn, "returnToSupplier", {
           ...ut,
           organization,

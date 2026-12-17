@@ -206,6 +206,65 @@ export interface UnfNomenclatureInput {
   kind?: string | undefined;
   unit?: string | undefined;
   vatRate?: string | undefined;
+  accountsFromRef?: string | undefined;
+}
+
+/** Счета учёта номенклатуры Розницы: у товара — запасов и затрат, у услуги — затрат. */
+const ACCOUNT_FIELDS = (service: boolean) =>
+  service ? ["СчетУчетаЗатрат_Key"] : ["СчетУчетаЗапасов_Key", "СчетУчетаЗатрат_Key"];
+
+/**
+ * Счета учёта новой номенклатуры Розницы. План счетов управленческого учёта в OData не публикуется, форма ставит счета
+ * сама, а при записи через OData они пустые — и документ не проводится («Не заполнен счет дебета», живая rtl,
+ * 17.12.2026). Решение владельца: образец (accountsFromRef) — его счета; иначе папка, если у всех позиций того же типа в
+ * ней одни и те же счета; иначе отказ. Угадывания при расхождении нет.
+ */
+async function unfItemAccounts(
+  conn: Connection,
+  set: string,
+  service: boolean,
+  parentRef: string | undefined,
+  accountsFromRef: string | undefined,
+): Promise<{ fields: Record<string, string>; note: string } | string> {
+  const fields = ACCOUNT_FIELDS(service);
+  const filled = (r: ODataEntity) => fields.every((f) => r[f] && String(r[f]) !== EMPTY_REF);
+  const pick = (r: ODataEntity) => Object.fromEntries(fields.map((f) => [f, String(r[f])]));
+  const ask =
+    "Укажите accountsFromRef — Ref_Key товара или услуги, с которой взять счета учёта (план счетов Розницы в OData не " +
+    "публикуется, а без счетов документ не проведётся). Ничего не создано.";
+  if (accountsFromRef) {
+    const ref = accountsFromRef.replace(/[{}']/g, "");
+    let row: ODataEntity;
+    try {
+      row = await conn.client.getEntity<ODataEntity>(
+        `${set}(guid'${ref}')${buildQuery({ select: ["Ref_Key", "Description", "IsFolder", ...fields] })}`,
+      );
+    } catch (e) {
+      if (e instanceof ODataError && e.kind === "not_found")
+        return `Образец accountsFromRef ${ref} не найден. Ничего не создано.`;
+      throw e;
+    }
+    if (row["IsFolder"] === true || !filled(row))
+      return `У образца «${String(row["Description"])}» нет счетов учёта ${service ? "услуги" : "товара"} (или это папка). ${ask}`;
+    return { fields: pick(row), note: `Счета учёта — как у «${String(row["Description"])}».` };
+  }
+  if (!parentRef) return `Папка не указана. ${ask}`;
+  const { value } = await conn.client.getCollection<ODataEntity>(
+    `${set}${buildQuery({
+      filter: `Parent_Key eq guid'${parentRef}' and IsFolder eq false and DeletionMark eq false and ТипНоменклатуры eq '${service ? "Услуга" : "Запас"}'`,
+      select: ["Ref_Key", ...fields],
+      top: 500,
+    })}`,
+  );
+  const pairs = new Map(value.filter(filled).map((r) => [fields.map((f) => String(r[f])).join("|"), r]));
+  if (pairs.size === 1)
+    return {
+      fields: pick([...pairs.values()][0]!),
+      note: "Счета учёта — как у позиций этой папки (у всех одинаковые).",
+    };
+  return pairs.size
+    ? `В папке у позиций разные счета учёта (вариантов: ${pairs.size}). ${ask}`
+    : `В папке нет ${service ? "услуг" : "товаров"} со счетами учёта. ${ask}`;
 }
 
 /**
@@ -232,6 +291,9 @@ export async function createUnfNomenclature(
     if (typeof unit === "string") return fail(unit);
     unitRef = String(unit["Ref_Key"]);
   }
+  const accounts = await unfItemAccounts(conn, set, input.isService, input.parentRef, input.accountsFromRef);
+  if (typeof accounts === "string") return fail(accounts);
+  notes.push(accounts.note);
   const category = input.kind
     ? await resolveCatalogItem(
         conn,
@@ -251,6 +313,7 @@ export async function createUnfNomenclature(
       ВидСтавкиНДС: vat,
       ЕдиницаИзмерения_Key: unitRef,
       КатегорияНоменклатуры_Key: category?.ref,
+      ...accounts.fields,
     }).filter(([, v]) => v !== undefined && v !== ""),
   );
   if (!input.unit) notes.push("Единица не указана — 1С ставит «шт».");

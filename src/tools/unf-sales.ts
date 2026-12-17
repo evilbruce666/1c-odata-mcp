@@ -1,0 +1,421 @@
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { Connection } from "../context.js";
+import type { ODataEntity } from "../types/odata.js";
+import { InputError } from "../errors.js";
+import { unfRetail } from "../odata/configuration.js";
+import { ODataError } from "../odata/errors.js";
+import { EMPTY_REF } from "../odata/pricing.js";
+import { and, buildQuery, odataGuid } from "../odata/query.js";
+import { readByRefs as readRefs } from "../odata/accounting.js";
+import { fail } from "./_shared.js";
+import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.js";
+
+/**
+ * Накладные 1С:Розница 3.0 и УНФ: поступление и возврат от покупателя — «Приходная накладная», отгрузка и возврат
+ * поставщику — «Расходная накладная»; что именно — вид операции. Хозяйственную операцию, подразделение, валюту,
+ * налогообложение, «положение» реквизитов, склад строки и сумму документа 1С заполняет сама при записи (живая rtl,
+ * 17.12.2026: приходная накладная из шапки, договора, склада и строк провелась — остатки, «Запасы», расчёты с
+ * поставщиком, «Закупки», проводка Дт запасы Кт расчёты). Договор 1С не подставляет — его выбирает коннектор.
+ */
+
+export type UnfGoodsKind = "purchase" | "shipment" | "returnFromCustomer" | "returnToSupplier";
+
+const SPEC: Record<
+  UnfGoodsKind,
+  { set: string; operation: string; contract: string; label: string; basis?: string }
+> = {
+  purchase: {
+    set: "Document_ПриходнаяНакладная",
+    operation: "ПоступлениеОтПоставщика",
+    contract: "СПоставщиком",
+    label: "Приходная накладная",
+  },
+  returnFromCustomer: {
+    set: "Document_ПриходнаяНакладная",
+    operation: "ВозвратОтПокупателя",
+    contract: "СПокупателем",
+    label: "Приходная накладная (возврат от покупателя)",
+    basis: "Document_РасходнаяНакладная",
+  },
+  shipment: {
+    set: "Document_РасходнаяНакладная",
+    operation: "ПродажаПокупателю",
+    contract: "СПокупателем",
+    label: "Расходная накладная",
+  },
+  returnToSupplier: {
+    set: "Document_РасходнаяНакладная",
+    operation: "ВозвратПоставщику",
+    contract: "СПоставщиком",
+    label: "Расходная накладная (возврат поставщику)",
+    basis: "Document_ПриходнаяНакладная",
+  },
+};
+
+/** Наборы документов накладных Розницы — для допуска записи и проведения. */
+export const UNF_GOODS_SETS = new Set(Object.values(SPEC).map((s) => s.set));
+
+/** Ставка инструментов (НДС20…) → вид ставки и процент справочника «Ставки НДС» Розницы. */
+const RATE: Record<string, { kind: string; pct: number }> = {
+  БезНДС: { kind: "БезНДС", pct: 0 },
+  НДС0: { kind: "Нулевая", pct: 0 },
+  НДС5: { kind: "ПониженнаяУСН", pct: 5 },
+  НДС7: { kind: "ОбщаяУСН", pct: 7 },
+  НДС10: { kind: "Пониженная", pct: 10 },
+  НДС20: { kind: "Общая", pct: 20 },
+  НДС22: { kind: "Общая", pct: 22 },
+};
+
+export interface UnfGoodsLine {
+  nomenclatureRef: string;
+  quantity: number;
+  price: number;
+  vatRate: string;
+  content?: string | undefined;
+  seriesRef?: string | undefined;
+}
+
+export interface UnfGoodsInput {
+  organization?: string | undefined;
+  counterpartyRef: string;
+  contractRef?: string | undefined;
+  warehouse?: string | undefined;
+  date?: string | undefined;
+  sumIncludesVat: boolean;
+  lines: UnfGoodsLine[];
+  comment?: string | undefined;
+  basisRef?: string | undefined;
+}
+
+const money = (n: number): number => Math.round(n * 100) / 100;
+
+/** Объекты по Ref_Key, ключи — в нижнем регистре. */
+async function readByRefs(
+  conn: Connection,
+  set: string,
+  refs: readonly string[],
+  select: string[],
+): Promise<Map<string, ODataEntity>> {
+  const found = await readRefs(conn, set, refs, select);
+  return new Map([...found].map(([k, v]) => [k.toLowerCase(), v]));
+}
+const guid = (s: string): string => s.trim().replace(/[{}']/g, "").toLowerCase();
+
+/** Ставки НДС Розницы по виду и проценту: одна на пару, иначе отказ. */
+async function vatRefs(conn: Connection, rates: readonly string[]): Promise<Map<string, string>> {
+  const { value } = await conn.client.getCollection<ODataEntity>(
+    `Catalog_СтавкиНДС${buildQuery({
+      filter: "DeletionMark eq false",
+      select: ["Ref_Key", "Description", "ВидСтавкиНДС", "Ставка"],
+    })}`,
+  );
+  const out = new Map<string, string>();
+  for (const rate of new Set(rates)) {
+    const want = RATE[rate];
+    if (!want) throw new InputError(`Ставка ${rate} в Рознице не поддержана. Ничего не записано.`);
+    const found = value.filter((r) => r["ВидСтавкиНДС"] === want.kind && Number(r["Ставка"]) === want.pct);
+    if (found.length !== 1)
+      throw new InputError(
+        `Ставка ${rate}: в справочнике «Ставки НДС» ${found.length ? "несколько подходящих" : "нет подходящей"} ` +
+          `(вид ${want.kind}, ${want.pct} %). Ничего не записано.`,
+      );
+    out.set(rate, String(found[0]!["Ref_Key"]));
+  }
+  return out;
+}
+
+/** Склад — структурная единица по названию, коду или Ref_Key; подразделение складом не бывает. */
+async function unfWarehouse(conn: Connection, warehouse: string | undefined): Promise<ODataEntity> {
+  if (!warehouse?.trim())
+    throw new InputError(
+      "Укажите warehouse — склад или магазин (read.catalog.list_warehouses): в Рознице их несколько, и 1С без " +
+        "него ставит основной склад, которого не видно в предпросмотре. Ничего не записано.",
+    );
+  const set = "Catalog_СтруктурныеЕдиницы";
+  const found = /^[0-9a-f-]{36}$/i.test(guid(warehouse))
+    ? (
+        await readByRefs(conn, set, [guid(warehouse)], ["Ref_Key", "Description", "ТипСтруктурнойЕдиницы"])
+      ).get(guid(warehouse))
+    : await findCatalogObject(conn, set, warehouse.trim(), "Склад", false);
+  if (!found) throw new InputError(`Склад «${warehouse}» не найден. Ничего не записано.`);
+  if (found["ТипСтруктурнойЕдиницы"] === "Подразделение")
+    throw new InputError(
+      `«${String(found["Description"])}» — подразделение, а не склад. Ничего не записано.`,
+    );
+  return found;
+}
+
+/** Договор: заданный — владельца и вида документа; не задан — единственный подходящий у контрагента. */
+async function unfContract(
+  conn: Connection,
+  counterparty: string,
+  org: string,
+  kind: string,
+  given: string | undefined,
+): Promise<string | CallToolResult> {
+  const { value } = await conn.client.getCollection<ODataEntity>(
+    `Catalog_ДоговорыКонтрагентов${buildQuery({
+      filter: and(
+        `Owner eq cast(${odataGuid(counterparty)}, 'Catalog_Контрагенты')`,
+        "DeletionMark eq false",
+      ),
+      select: ["Ref_Key", "Description", "ВидДоговора", "Организация_Key", "Недействителен"],
+    })}`,
+  );
+  if (given) {
+    const c = value.find((r) => String(r["Ref_Key"]).toLowerCase() === guid(given));
+    if (!c)
+      return fail(
+        `Договор ${given} не найден у этого контрагента или помечен на удаление. Ничего не записано.`,
+      );
+    if (c["ВидДоговора"] !== kind)
+      return fail(
+        `Договор «${String(c["Description"])}» — вида ${String(c["ВидДоговора"])}, а документу нужен ${kind}. ` +
+          "Ничего не записано.",
+      );
+    return String(c["Ref_Key"]);
+  }
+  const fit = value.filter(
+    (r) =>
+      r["ВидДоговора"] === kind &&
+      r["Недействителен"] !== true &&
+      [org, EMPTY_REF].includes(String(r["Организация_Key"]).toLowerCase()),
+  );
+  if (fit.length === 1) return String(fit[0]!["Ref_Key"]);
+  if (!fit.length)
+    return fail(
+      `У контрагента нет договора вида ${kind} с этой организацией: создайте его write.catalog.create_contract ` +
+        "(или контрагента с нужной ролью — договор 1С создаст сама). Ничего не записано.",
+    );
+  return fail(
+    `У контрагента несколько договоров вида ${kind}: ${fit.map((r) => `«${String(r["Description"])}» (${String(r["Ref_Key"])})`).join(", ")}. ` +
+      "Укажите contractRef. Ничего не записано.",
+  );
+}
+
+export async function createUnfGoods(
+  conn: Connection,
+  kind: UnfGoodsKind,
+  input: UnfGoodsInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  const spec = SPEC[kind];
+  if (input.lines.some((l) => l.seriesRef))
+    return fail(
+      "Серии в накладных Розницы коннектор пока не записывает: уберите seriesRef. Ничего не записано.",
+    );
+  const org = (await resolveOrgRef(conn, input.organization)).toLowerCase();
+  const counterparty = guid(input.counterpartyRef);
+  const cp = (
+    await readByRefs(conn, "Catalog_Контрагенты", [counterparty], ["Ref_Key", "DeletionMark", "IsFolder"])
+  ).get(counterparty);
+  if (!cp || cp["DeletionMark"] === true || cp["IsFolder"] === true)
+    return fail(
+      `Контрагент ${input.counterpartyRef} не найден, помечен на удаление или это группа. Ничего не записано.`,
+    );
+  const contract = await unfContract(conn, counterparty, org, spec.contract, input.contractRef);
+  if (typeof contract !== "string") return contract;
+  const warehouse = await unfWarehouse(conn, input.warehouse);
+  // Возврат: основание — накладная продажи (закупки) того же контрагента; с ним 1С уменьшает долг по ней, без него
+  // записывает аванс (живая rtl, 17.12.2026: демо-возврат с основанием — «Долг» −175 по расходной накладной).
+  const notes: string[] = [];
+  let basis: Record<string, string> = {};
+  if (input.basisRef && !spec.basis)
+    return fail("basisRef в Рознице — только у возвратов. Ничего не записано.");
+  if (spec.basis && input.basisRef) {
+    const ref = guid(input.basisRef);
+    const b = (
+      await readByRefs(conn, spec.basis, [ref], ["Ref_Key", "Number", "Контрагент_Key", "Posted"])
+    ).get(ref);
+    if (!b)
+      return fail(`Основание basisRef ${input.basisRef} не найдено среди ${spec.basis}. Ничего не записано.`);
+    if (String(b["Контрагент_Key"]).toLowerCase() !== counterparty)
+      return fail(`Основание ${String(b["Number"])} — другого контрагента. Ничего не записано.`);
+    if (b["Posted"] !== true)
+      return fail(`Основание ${String(b["Number"])} не проведено. Ничего не записано.`);
+    basis = {
+      ДокументОснование: String(b["Ref_Key"]),
+      ДокументОснование_Type: `StandardODATA.${spec.basis}`,
+    };
+  } else if (spec.basis)
+    notes.push(
+      "Без basisRef (накладной, по которой возврат) 1С запишет возврат авансом, а не уменьшением долга по ней.",
+    );
+
+  // Номенклатура: есть, не группа, единица — в строку (форма её ставит, OData — нет).
+  const refs = [...new Set(input.lines.map((l) => guid(l.nomenclatureRef)))];
+  const items = await readByRefs(conn, "Catalog_Номенклатура", refs, [
+    "Ref_Key",
+    "Description",
+    "IsFolder",
+    "DeletionMark",
+    "ЕдиницаИзмерения_Key",
+    "ТипНоменклатуры",
+  ]);
+  const bad = refs.filter((r) => {
+    const i = items.get(r);
+    return !i || i["IsFolder"] === true || i["DeletionMark"] === true;
+  });
+  if (bad.length)
+    return fail(
+      `Номенклатура не найдена, помечена на удаление или это группа: ${bad.join(", ")}. Ничего не записано.`,
+    );
+  const vat = await vatRefs(
+    conn,
+    input.lines.map((l) => l.vatRate),
+  );
+  const rows = input.lines.map((l, i) => {
+    const item = items.get(guid(l.nomenclatureRef))!;
+    const pct = RATE[l.vatRate]!.pct;
+    const sum = money(l.quantity * l.price);
+    const tax = pct ? money(input.sumIncludesVat ? (sum * pct) / (100 + pct) : (sum * pct) / 100) : 0;
+    const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
+    return Object.fromEntries(
+      Object.entries({
+        LineNumber: String(i + 1),
+        Номенклатура_Key: String(item["Ref_Key"]),
+        Количество: l.quantity,
+        Цена: l.price,
+        Сумма: sum,
+        СтавкаНДС_Key: vat.get(l.vatRate),
+        СуммаНДС: tax,
+        Всего: input.sumIncludesVat ? sum : money(sum + tax),
+        ...(unit && unit !== EMPTY_REF
+          ? {
+              ЕдиницаИзмерения: unit,
+              ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
+            }
+          : {}),
+        Содержание: l.content,
+      }).filter(([, v]) => v !== undefined),
+    );
+  });
+  const payload = {
+    Date: await docDate(conn, input.date),
+    ВидОперации: spec.operation,
+    Организация_Key: org,
+    Контрагент_Key: counterparty,
+    Договор_Key: contract,
+    СтруктурнаяЕдиница_Key: String(warehouse["Ref_Key"]),
+    СуммаВключаетНДС: input.sumIncludesVat,
+    ...basis,
+    ...(input.comment ? { Комментарий: input.comment } : {}),
+    Запасы: rows,
+  };
+  return createCore(conn, spec.set, payload, confirm, [
+    ...notes,
+    `${spec.label}, склад «${String(warehouse["Description"])}». Хозяйственную операцию, подразделение и валюту 1С ` +
+      "заполняет при записи; документ создаётся непроведённым — провести: write.document.post_document.",
+  ]);
+}
+
+const STOCK_REG = "AccumulationRegister_ЗапасыНаСкладах";
+/** Вид операции → направление по складу, регистр расчётов и знак итога расчётов к сумме документа. */
+const MOVES: Record<string, { stock: "Receipt" | "Expense"; party: string; sign: 1 | -1 }> = {
+  ПоступлениеОтПоставщика: { stock: "Receipt", party: "AccumulationRegister_РасчетыСПоставщиками", sign: 1 },
+  ВозвратПоставщику: { stock: "Expense", party: "AccumulationRegister_РасчетыСПоставщиками", sign: -1 },
+  ПродажаПокупателю: { stock: "Expense", party: "AccumulationRegister_РасчетыСПокупателями", sign: 1 },
+  ВозвратОтПокупателя: { stock: "Receipt", party: "AccumulationRegister_РасчетыСПокупателями", sign: -1 },
+};
+
+async function recordsOf(
+  conn: Connection,
+  register: string,
+  set: string,
+  ref: string,
+): Promise<ODataEntity[]> {
+  try {
+    const s = await conn.client.getEntity<ODataEntity>(
+      `${register}(Recorder='${ref}', Recorder_Type='StandardODATA.${set}')?$format=json`,
+    );
+    return ((s["RecordSet"] as ODataEntity[] | undefined) ?? []).filter((r) => r["Active"] !== false);
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "not_found") return [];
+    throw e;
+  }
+}
+
+/**
+ * Сверка движений накладной Розницы после проведения или его отмены: склад — «Запасы на складах» по складу и
+ * номенклатуре строк (услуги склад не двигают), расчёты — долг в «Расчётах с поставщиками» или «…с покупателями»
+ * против суммы документа. После отмены — ни одной записи.
+ */
+export async function verifyUnfGoodsMovements(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+  post: boolean,
+): Promise<Record<string, unknown> | undefined> {
+  if (!UNF_GOODS_SETS.has(entitySet) || !(await unfRetail(conn))) return undefined;
+  const id = guid(ref);
+  const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(id)})?$format=json`);
+  const move = MOVES[String(doc["ВидОперации"] ?? "")];
+  if (!move)
+    return {
+      movementsNote: `Вид операции «${String(doc["ВидОперации"])}» коннектор не создаёт — движения не сверялись.`,
+    };
+  const found: Record<string, ODataEntity[]> = {
+    [STOCK_REG]: await recordsOf(conn, STOCK_REG, entitySet, id),
+    [move.party]: await recordsOf(conn, move.party, entitySet, id),
+  };
+  const mismatches: string[] = [];
+  const qty = (n: unknown) => Math.round(Number(n ?? 0) * 1000);
+  if (!post) {
+    for (const [r, rows] of Object.entries(found))
+      if (rows.length) mismatches.push(`после отмены проведения в ${r} осталось записей: ${rows.length}`);
+  } else {
+    const lines = (doc["Запасы"] as ODataEntity[] | undefined) ?? [];
+    const items = await readByRefs(
+      conn,
+      "Catalog_Номенклатура",
+      lines.map((l) => String(l["Номенклатура_Key"]).toLowerCase()),
+      ["Ref_Key", "ТипНоменклатуры"],
+    );
+    const head = String(doc["СтруктурнаяЕдиница_Key"] ?? "").toLowerCase();
+    const want = new Map<string, number>();
+    for (const l of lines) {
+      const item = String(l["Номенклатура_Key"]).toLowerCase();
+      if (items.get(item)?.["ТипНоменклатуры"] !== "Запас") continue;
+      const unit = String(l["СтруктурнаяЕдиница_Key"] ?? "").toLowerCase();
+      const k = `${unit && unit !== EMPTY_REF ? unit : head} ${item}`;
+      want.set(k, (want.get(k) ?? 0) + qty(l["Количество"]));
+    }
+    const got = new Map<string, number>();
+    for (const r of found[STOCK_REG]!) {
+      const k = `${String(r["СтруктурнаяЕдиница_Key"]).toLowerCase()} ${String(r["Номенклатура_Key"]).toLowerCase()}`;
+      got.set(k, (got.get(k) ?? 0) + (r["RecordType"] === move.stock ? 1 : -1) * qty(r["Количество"]));
+    }
+    for (const [k, n] of want) {
+      if ((got.get(k) ?? 0) !== n)
+        mismatches.push(`склад ${k}: в регистре ${(got.get(k) ?? 0) / 1000}, в документе ${n / 1000}`);
+      got.delete(k);
+    }
+    for (const [k, n] of got) if (n) mismatches.push(`склад ${k}: лишнее движение ${n / 1000}`);
+    const cents = (n: unknown) => Math.round(Number(n ?? 0) * 100);
+    // Итог расчётов со знаком (приход минус расход): у поступления и продажи — плюс сумма документа (долг), у
+    // возврата — минус (сторно долга по основанию или аванс без него; живая rtl, 17.12.2026). Тип не важен — итог.
+    const net = found[move.party]!.reduce(
+      (a, r) => a + (r["RecordType"] === "Receipt" ? 1 : -1) * cents(r["Сумма"]),
+      0,
+    );
+    const amount = move.sign * cents(doc["СуммаДокумента"]);
+    if (net !== amount) mismatches.push(`${move.party}: итог ${net / 100}, ожидалось ${amount / 100}`);
+  }
+  const matched = !mismatches.length;
+  return {
+    movementsVerified: matched,
+    movements: {
+      register: Object.keys(found).join(", "),
+      found: Object.values(found).reduce((a, r) => a + r.length, 0),
+      ...(matched ? {} : { mismatches: mismatches.slice(0, 20) }),
+    },
+    ...(matched
+      ? {}
+      : {
+          verified: false,
+          note: post
+            ? "Документ проведён, но движения по складу или расчётам не совпали со строками. Проверьте документ в 1С; отменить проведение — write.document.post_document с post=false."
+            : "Проведение отменено, но движения документа остались. Проверьте его в 1С.",
+        }),
+  };
+}

@@ -1,0 +1,307 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { createServer } from "../src/mcp/server.js";
+import { verifyUnfGoodsMovements } from "../src/tools/unf-sales.js";
+import { fake1C, type FakeQuery } from "./helpers/fake-1c.js";
+
+/**
+ * Накладные 1С:Розница 3.0 (живая rtl, 17.12.2026): поступление, отгрузка и возвраты — приходная и расходная
+ * накладные с видом операции; хозяйственную операцию и прочее 1С заполняет сама, договор — коннектор, единицу строки —
+ * из номенклатуры. Сверка после проведения: склад по строкам, итог расчётов со знаком (возврат — минус).
+ */
+
+const CP = "aaaaaaaa-0000-4000-8000-0000000000c1";
+const OTHER = "aaaaaaaa-0000-4000-8000-0000000000c2";
+const C1 = "aaaaaaaa-0000-4000-8000-0000000000d1";
+const C2 = "aaaaaaaa-0000-4000-8000-0000000000d2";
+const W = "aaaaaaaa-0000-4000-8000-0000000000e1";
+const DEP = "aaaaaaaa-0000-4000-8000-0000000000e2";
+const ITEM = "aaaaaaaa-0000-4000-8000-0000000000f1";
+const UNIT = "aaaaaaaa-0000-4000-8000-0000000000f2";
+const R20 = "aaaaaaaa-0000-4000-8000-0000000000a1";
+const SALE = "aaaaaaaa-0000-4000-8000-0000000000b1";
+const EMPTY = "00000000-0000-0000-0000-000000000000";
+
+interface Post {
+  set: string;
+  body: Record<string, unknown>;
+}
+
+function setup(o: { contracts?: Record<string, unknown>[] } = {}) {
+  const posts: Post[] = [];
+  const contracts = o.contracts ?? [
+    {
+      Ref_Key: C1,
+      Description: "Основной",
+      ВидДоговора: "СПоставщиком",
+      Организация_Key: EMPTY,
+      Недействителен: false,
+    },
+    {
+      Ref_Key: C2,
+      Description: "С покупателем",
+      ВидДоговора: "СПокупателем",
+      Организация_Key: EMPTY,
+      Недействителен: false,
+    },
+  ];
+  const fake = fake1C(
+    {
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-unf-goods-")),
+    },
+    {
+      schema: "rtl30",
+      data: (q: FakeQuery) => {
+        const f = q.params.get("$filter") ?? "";
+        if (q.fn) return undefined;
+        if (q.base === "Catalog_ДоговорыКонтрагентов") return contracts;
+        if (q.base === "Catalog_СтавкиНДС")
+          return [
+            { Ref_Key: R20, Description: "20%", ВидСтавкиНДС: "Общая", Ставка: 20 },
+            {
+              Ref_Key: "aaaaaaaa-0000-4000-8000-0000000000a2",
+              Description: "Без НДС",
+              ВидСтавкиНДС: "БезНДС",
+              Ставка: 0,
+            },
+          ];
+        if (q.base === "Catalog_СтруктурныеЕдиницы")
+          return f.includes("Отдел")
+            ? [{ Ref_Key: DEP, Description: "Отдел", ТипСтруктурнойЕдиницы: "Подразделение" }]
+            : [{ Ref_Key: W, Description: "Склад", ТипСтруктурнойЕдиницы: "Склад", Code: "1" }];
+        if (q.base === "Catalog_Номенклатура")
+          return [
+            {
+              Ref_Key: ITEM,
+              Description: "Товар",
+              IsFolder: false,
+              DeletionMark: false,
+              ЕдиницаИзмерения_Key: UNIT,
+              ТипНоменклатуры: "Запас",
+            },
+          ];
+        if (q.base === "Catalog_Контрагенты") return [{ Ref_Key: CP, DeletionMark: false, IsFolder: false }];
+        if (q.base === "Document_РасходнаяНакладная")
+          return [
+            {
+              Ref_Key: /guid'([0-9a-f-]{36})'/.exec(f)?.[1] ?? SALE,
+              Number: "АСФР-1",
+              Контрагент_Key: f.includes(SALE) ? CP : OTHER,
+              Posted: true,
+            },
+          ];
+        return undefined;
+      },
+    },
+  );
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = decodeURIComponent(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
+    if ((init?.method ?? "GET").toUpperCase() === "POST") {
+      const set = /odata\/standard\.odata\/([^?(]+)/.exec(url)?.[1] ?? "";
+      posts.push({ set, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+    }
+    return inner(input, init);
+  });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const r = (await client.callTool({ name, arguments: args })) as {
+      isError?: boolean;
+      structuredContent?: Record<string, unknown>;
+      content: { text: string }[];
+    };
+    return { ...r, sc: r.structuredContent ?? {}, text: r.content.map((c) => c.text).join("") };
+  };
+  return { call, posts, fake };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+const purchase = {
+  counterpartyRef: CP,
+  warehouse: "Склад",
+  lines: [{ nomenclatureRef: ITEM, quantity: 3, price: 150, vatRate: "НДС20", content: "строка" }],
+};
+
+describe("накладные Розницы: тело документа", () => {
+  it("поступление: вид операции, единственный договор вида, единица и ставка в строке; запись = предпросмотр", async () => {
+    const s = setup();
+    const preview = await s.call("write.purchase.create_purchase", purchase);
+    expect(preview.isError, preview.text.slice(0, 500)).toBeFalsy();
+    const payload = preview.sc["payload"] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      ВидОперации: "ПоступлениеОтПоставщика",
+      Контрагент_Key: CP,
+      Договор_Key: C1,
+      СтруктурнаяЕдиница_Key: W,
+      СуммаВключаетНДС: true,
+    });
+    expect(payload["Запасы"]).toEqual([
+      {
+        LineNumber: "1",
+        Номенклатура_Key: ITEM,
+        Количество: 3,
+        Цена: 150,
+        Сумма: 450,
+        СтавкаНДС_Key: R20,
+        СуммаНДС: 75,
+        Всего: 450,
+        ЕдиницаИзмерения: UNIT,
+        ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
+        Содержание: "строка",
+      },
+    ]);
+    const done = await s.call("write.purchase.create_purchase", {
+      ...purchase,
+      confirm: true,
+      operationId: preview.sc["operationId"],
+    });
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((p) => p.set)).toEqual(["Document_ПриходнаяНакладная"]);
+    expect(s.posts[0]!.body).toMatchObject(payload);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("отгрузка — расходная накладная, договор с покупателем; сумма без НДС — НДС сверху", async () => {
+    const s = setup();
+    const r = await s.call("write.sales.create_shipment", { ...purchase, sumIncludesVat: false });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect(r.sc["payload"]).toMatchObject({ ВидОперации: "ПродажаПокупателю", Договор_Key: C2 });
+    expect((r.sc["payload"] as { Запасы: Array<Record<string, unknown>> }).Запасы[0]).toMatchObject({
+      Сумма: 450,
+      СуммаНДС: 90,
+      Всего: 540,
+    });
+  });
+
+  it("возврат от покупателя по основанию — ДокументОснование; основание чужого контрагента — отказ", async () => {
+    const s = setup();
+    const ok = await s.call("write.warehouse.create_return_from_customer", { ...purchase, basisRef: SALE });
+    expect(ok.isError, ok.text.slice(0, 400)).toBeFalsy();
+    expect(ok.sc["payload"]).toMatchObject({
+      ВидОперации: "ВозвратОтПокупателя",
+      ДокументОснование: SALE,
+      ДокументОснование_Type: "StandardODATA.Document_РасходнаяНакладная",
+    });
+    const plain = await s.call("write.warehouse.create_return_from_customer", purchase);
+    expect(plain.text).toContain("авансом");
+    const other = await s.call("write.warehouse.create_return_from_customer", {
+      ...purchase,
+      basisRef: "aaaaaaaa-0000-4000-8000-0000000000b9",
+    });
+    expect(other.isError).toBe(true);
+    expect(other.text).toContain("другого контрагента");
+    expect(s.posts).toEqual([]);
+  });
+});
+
+describe("накладные Розницы: отказы без записи", () => {
+  it.each([
+    ["без склада", { ...purchase, warehouse: undefined }, "warehouse"],
+    ["подразделение вместо склада", { ...purchase, warehouse: "Отдел" }, "подразделение"],
+    ["серии", { ...purchase, lines: [{ ...purchase.lines[0], seriesRef: ITEM }] }, "Серии"],
+    ["параметр УТ", { ...purchase, agreementRef: C1 }, "agreementRef"],
+    ["основание у поступления", { ...purchase, basisRef: SALE }, "только у возвратов"],
+  ])("%s", async (_n, args, says) => {
+    const s = setup();
+    const r = await s.call("write.purchase.create_purchase", args as Record<string, unknown>);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(says);
+    expect(s.posts).toEqual([]);
+  });
+
+  it("два договора вида — отказ со списком; счета Бухгалтерии в строке отгрузки — отказ", async () => {
+    const s = setup({
+      contracts: [
+        { Ref_Key: C1, Description: "Первый", ВидДоговора: "СПоставщиком", Организация_Key: EMPTY },
+        { Ref_Key: C2, Description: "Второй", ВидДоговора: "СПоставщиком", Организация_Key: EMPTY },
+      ],
+    });
+    const two = await s.call("write.purchase.create_purchase", purchase);
+    expect(two.isError).toBe(true);
+    expect(two.text).toContain("несколько договоров");
+    const acc = await s.call("write.sales.create_shipment", {
+      ...purchase,
+      lines: [{ ...purchase.lines[0], incomeAccount: "90.01.1" }],
+    });
+    expect(acc.isError).toBe(true);
+    expect(acc.text).toContain("incomeAccount");
+    expect(s.posts).toEqual([]);
+  });
+});
+
+describe("сверка движений накладной Розницы", () => {
+  const DOC = "aaaaaaaa-0000-4000-8000-000000000099";
+  const run = async (
+    operation: string,
+    records: { stock: Record<string, unknown>[]; party: Record<string, unknown>[] },
+    post = true,
+  ) => {
+    const fake = fake1C({}, { schema: "rtl30" });
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = decodeURIComponent(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      const json = (v: unknown) =>
+        new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
+      if (url.includes("Recorder="))
+        return json({ RecordSet: url.includes("ЗапасыНаСкладах") ? records.stock : records.party });
+      if (url.includes(`Document_ПриходнаяНакладная(guid'${DOC}')`))
+        return json({
+          Ref_Key: DOC,
+          ВидОперации: operation,
+          СтруктурнаяЕдиница_Key: W,
+          СуммаДокумента: 300,
+          Запасы: [{ Номенклатура_Key: ITEM, Количество: 2, СтруктурнаяЕдиница_Key: EMPTY }],
+        });
+      if (url.includes("Catalog_Номенклатура?"))
+        return json({ value: [{ Ref_Key: ITEM, ТипНоменклатуры: "Запас" }] });
+      return inner(input, init);
+    });
+    return verifyUnfGoodsMovements(fake.ctx.db(), "Document_ПриходнаяНакладная", DOC, post);
+  };
+  const stockIn = [
+    { RecordType: "Receipt", СтруктурнаяЕдиница_Key: W, Номенклатура_Key: ITEM, Количество: 2 },
+  ];
+
+  it("поступление: склад +2 и долг поставщику 300 — сверено", async () => {
+    const r = await run("ПоступлениеОтПоставщика", {
+      stock: stockIn,
+      party: [{ RecordType: "Receipt", ТипРасчетов: "Долг", Сумма: 300 }],
+    });
+    expect(r).toMatchObject({ movementsVerified: true });
+  });
+
+  it.each([
+    ["по основанию — сторно долга", [{ RecordType: "Receipt", ТипРасчетов: "Долг", Сумма: -300 }]],
+    ["без основания — аванс", [{ RecordType: "Expense", ТипРасчетов: "Аванс", Сумма: 300 }]],
+  ])("возврат от покупателя %s — сверено", async (_n, party) => {
+    const r = await run("ВозвратОтПокупателя", { stock: stockIn, party });
+    expect(r).toMatchObject({ movementsVerified: true });
+  });
+
+  it("расхождение по складу и расчётам — verified=false с перечнем", async () => {
+    const r = await run("ПоступлениеОтПоставщика", {
+      stock: [{ ...stockIn[0], Количество: 1 }],
+      party: [{ RecordType: "Receipt", ТипРасчетов: "Долг", Сумма: 200 }],
+    });
+    expect(r).toMatchObject({ movementsVerified: false, verified: false });
+    expect((r as { movements: { mismatches: string[] } }).movements.mismatches).toHaveLength(2);
+  });
+
+  it("после отмены проведения записи остались — не сверено", async () => {
+    const r = await run("ПоступлениеОтПоставщика", { stock: stockIn, party: [] }, false);
+    expect(r).toMatchObject({ movementsVerified: false });
+  });
+});

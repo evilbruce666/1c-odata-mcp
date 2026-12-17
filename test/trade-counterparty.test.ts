@@ -522,7 +522,7 @@ describe("банковский счёт и контактное лицо в Ро
 describe("номенклатура в Рознице и УНФ", () => {
   it("товар: тип Запас, признак Товар, ставка «20%» → Общая; запись = предпросмотр", async () => {
     const s = setup({ schema: "rtl30" });
-    const args = { name: "ZZ-TEST фурнитура", article: "ZZ-1", vatRate: "20%" };
+    const args = { name: "ZZ-TEST фурнитура", article: "ZZ-1", vatRate: "20%", accountsFromRef: P };
     const preview = await s.call(args, "write.catalog.create_nomenclature");
     expect(preview.isError, preview.text.slice(0, 400)).toBeFalsy();
     expect(preview.sc["payload"]).toMatchObject({
@@ -545,7 +545,7 @@ describe("номенклатура в Рознице и УНФ", () => {
   it("услуга без НДС; неизвестная ставка — отказ без записи", async () => {
     const s = setup({ schema: "rtl30" });
     const svc = await s.call(
-      { name: "ZZ-TEST услуга", isService: true, vatRate: "Без НДС" },
+      { name: "ZZ-TEST услуга", isService: true, vatRate: "Без НДС", accountsFromRef: P },
       "write.catalog.create_nomenclature",
     );
     expect(svc.sc["payload"]).toMatchObject({
@@ -553,9 +553,41 @@ describe("номенклатура в Рознице и УНФ", () => {
       ПризнакПредметаРасчета: "Услуга",
       ВидСтавкиНДС: "БезНДС",
     });
-    const bad = await s.call({ name: "ZZ", vatRate: "18%" }, "write.catalog.create_nomenclature");
+    const bad = await s.call(
+      { name: "ZZ", vatRate: "18%", accountsFromRef: P },
+      "write.catalog.create_nomenclature",
+    );
     expect(bad.isError).toBe(true);
     expect(bad.text).toContain("не распознана");
     expect(s.posts).toEqual([]);
+  });
+});
+
+describe("счета учёта номенклатуры Розницы (план счетов в OData не публикуется)", () => {
+  it("без папки и образца — отказ с просьбой accountsFromRef, записей нет", async () => {
+    const s = setup({ schema: "rtl30" });
+    const r = await s.call({ name: "ZZ-TEST" }, "write.catalog.create_nomenclature");
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("accountsFromRef");
+    expect(s.posts).toEqual([]);
+  });
+
+  it("образец: его счета — в теле записи", async () => {
+    const s = setup({ schema: "rtl30" });
+    const r = await s.call({ name: "ZZ-TEST", accountsFromRef: P }, "write.catalog.create_nomenclature");
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    const payload = r.sc["payload"] as Record<string, unknown>;
+    expect(payload["СчетУчетаЗапасов_Key"]).toBeTruthy();
+    expect(payload["СчетУчетаЗатрат_Key"]).toBeTruthy();
+  });
+
+  it("БП и УТ: accountsFromRef — отказ (счета там ставит 1С)", async () => {
+    const s = setup();
+    const r = await s.call(
+      { name: "ZZ-TEST", accountsFromRef: P, kind: "Товар" },
+      "write.catalog.create_nomenclature",
+    );
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("только для Розницы");
   });
 });

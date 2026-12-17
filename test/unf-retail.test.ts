@@ -64,7 +64,7 @@ describe("Розница: запись без ветки УНФ — отказ �
       "write.warehouse.create_transfer",
       { fromWarehouse: "Склад", toWarehouse: "Магазин", lines: [{ nomenclatureRef: id, quantity: 1 }] },
     ],
-    ["write.entity.mark_for_deletion", { entitySet: "Document_РасходнаяНакладная", ref: id }],
+    ["write.entity.mark_for_deletion", { entitySet: "Document_ПеремещениеЗапасов", ref: id }],
     [
       "write.money.create_cash_receipt",
       { operationKind: "ОплатаПокупателя", amount: 1, counterpartyRef: id },
