@@ -75,6 +75,7 @@ import {
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
+import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
 import { createUnfMoney, type UnfMoneyKind, verifyUnfMoneyMovements } from "./unf-money.js";
 import {
   createUnfGoods,
@@ -1701,14 +1702,14 @@ const receiptLine = purchaseLine.extend({
     .min(1)
     .optional()
     .describe(
-      "Розница и УНФ: номер ГТД — существующий в справочнике «Номера ГТД» (полный «рег. номер/№ товара» или рег. номер)",
+      "Розница, УНФ и Бухгалтерия: номер ГТД — существующий в справочнике «Номера ГТД» (полный «рег. номер/№ товара» или рег. номер)",
     ),
   country: z
     .string()
     .trim()
     .min(1)
     .optional()
-    .describe("Розница и УНФ: страна происхождения — код (156) или название («Китай»)"),
+    .describe("Розница, УНФ и Бухгалтерия: страна происхождения — код (156) или название («Китай»)"),
 });
 const RECEIPT_EXTRAS = ["characteristicRef", "customsDeclaration", "country"] as const;
 
@@ -4275,10 +4276,30 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         );
         if (unf) return unf;
         const extras = [...new Set(lines.flatMap((l) => RECEIPT_EXTRAS.filter((k) => l[k] !== undefined)))];
-        if (extras.length)
+        const tradeBase = extras.length > 0 && (await tradeSalesSet(conn, "purchase")) !== undefined;
+        if (tradeBase)
           return fail(
-            `Параметры строки ${extras.join(", ")} в этой конфигурации пока не поддержаны (сделаны для Розницы и УНФ). Ничего не записано.`,
+            `Параметры строки ${extras.join(", ")} в Управлении торговлей пока не поддержаны (сделаны для Розницы и ` +
+              "Бухгалтерии). Ничего не записано.",
           );
+        // Бухгалтерия: характеристик нет; ГТД и страна — поля строки «Товары» поступления.
+        if (extras.includes("characteristicRef"))
+          return fail("characteristicRef: в Бухгалтерии характеристик номенклатуры нет. Ничего не записано.");
+        const bpExtras = new Map<object, Record<string, string>>();
+        for (const [i, l] of lines.entries()) {
+          const row: Record<string, string> = {};
+          if (l.customsDeclaration) {
+            const g = await findCustomsDeclaration(conn, l.customsDeclaration);
+            if (typeof g !== "string") return fail(`Строка ${i + 1}: ${g.refusal}. Ничего не записано.`);
+            row["НомерГТД_Key"] = g;
+          }
+          if (l.country) {
+            const c = await findCountry(conn, l.country);
+            if (typeof c !== "string") return fail(`Строка ${i + 1}: ${c.refusal}. Ничего не записано.`);
+            row["СтранаПроисхождения_Key"] = c;
+          }
+          bpExtras.set(l, row);
+        }
         const trade = await tradeSales(conn, "purchase", {
           ...ut,
           organization,
@@ -4319,7 +4340,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             sumIncludesVat,
             lines,
             settlement,
-            lineAccountsFor,
+            // ГТД и страна — только у строк, где заданы: без них строка та же, что раньше.
+            lineAccountsFor: bpExtras.size
+              ? (l) => ({ ...lineAccountsFor(l), ...(bpExtras.get(l) ?? {}) })
+              : lineAccountsFor,
           },
           confirm,
         );

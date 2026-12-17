@@ -3,10 +3,11 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { unfRetail } from "../odata/configuration.js";
+import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
 import { requireEntity } from "../odata/publication.js";
 import { ODataError } from "../odata/errors.js";
 import { EMPTY_REF } from "../odata/pricing.js";
-import { and, buildQuery, odataGuid, odataString } from "../odata/query.js";
+import { and, buildQuery, odataGuid } from "../odata/query.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
 import { fail } from "./_shared.js";
 import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.js";
@@ -323,38 +324,16 @@ async function lineExtras(
     if (l.customsDeclaration) {
       const why = need("НомерГТД_Key", "customsDeclaration");
       if (why) return why;
-      const n = l.customsDeclaration.trim();
-      await requireEntity(conn, ["Catalog_НомераГТД"], "Справочник «Номера ГТД»");
-      const { value } = await conn.client.getCollection<ODataEntity>(
-        `Catalog_НомераГТД${buildQuery({
-          filter: and(
-            "DeletionMark eq false",
-            `(Code eq ${odataString(n)} or РегистрационныйНомер eq ${odataString(n)})`,
-          ),
-          select: ["Ref_Key", "Code"],
-          top: 6,
-        })}`,
-      );
-      if (value.length !== 1)
-        return value.length
-          ? `Строка ${i + 1}: под номер ГТД «${n}» подходит несколько: ${value.map((v) => String(v["Code"])).join(", ")} — укажите полный номер с номером товара. Ничего не записано.`
-          : `Строка ${i + 1}: номера ГТД «${n}» нет в справочнике «Номера ГТД» — заведите его в 1С. Ничего не записано.`;
-      row["НомерГТД_Key"] = String(value[0]!["Ref_Key"]);
+      const g = await findCustomsDeclaration(conn, l.customsDeclaration);
+      if (typeof g !== "string") return `Строка ${i + 1}: ${g.refusal}. Ничего не записано.`;
+      row["НомерГТД_Key"] = g;
     }
     if (l.country) {
       const why = need("СтранаПроисхождения_Key", "country");
       if (why) return why;
-      await requireEntity(conn, ["Catalog_СтраныМира"], "Справочник «Страны мира»");
-      const c = await findCatalogObject(
-        conn,
-        "Catalog_СтраныМира",
-        l.country.trim(),
-        "Страна происхождения",
-        true,
-      );
-      if (!c)
-        return `Строка ${i + 1}: страна «${l.country}» не найдена в «Странах мира» (код или название). Ничего не записано.`;
-      row["СтранаПроисхождения_Key"] = String(c["Ref_Key"]);
+      const c = await findCountry(conn, l.country);
+      if (typeof c !== "string") return `Строка ${i + 1}: ${c.refusal}. Ничего не записано.`;
+      row["СтранаПроисхождения_Key"] = c;
     }
     out.push(row);
   }

@@ -525,7 +525,56 @@ describe("строка поступления Розницы: характери
     expect(s.posts).toEqual([]);
   });
 
-  it("в Бухгалтерии параметры строки поступления — отказ, а не тихая потеря", async () => {
+  it("Бухгалтерия: ГТД и страна — в строке «Товары»; без них строка прежняя", async () => {
+    const fake = fake1C(
+      {
+        READ_ONLY: "false",
+        ODATA_WRITABLE: "true",
+        ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-bp-gtd-")),
+      },
+      {
+        schema: "bp30",
+        data: (q) => {
+          if (q.base === "Catalog_НомераГТД") return [{ Ref_Key: GTD, Code: "1/1" }];
+          if (q.base === "Catalog_СтраныМира")
+            return [{ Ref_Key: COUNTRY, Code: "156", Description: "КИТАЙ" }];
+          return undefined;
+        },
+      },
+    );
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const call = async (extra: Record<string, unknown>) =>
+      (await client.callTool({
+        name: "write.purchase.create_purchase",
+        arguments: {
+          counterpartyRef: CP,
+          lines: [{ nomenclatureRef: ITEM, quantity: 1, price: 1, ...extra }],
+        },
+      })) as {
+        isError?: boolean;
+        structuredContent?: { payload?: { Товары: Array<Record<string, unknown>> } };
+        content: { text: string }[];
+      };
+    const plain = await call({});
+    const withExtras = await call({ customsDeclaration: "1/1", country: "156" });
+    expect(
+      withExtras.isError,
+      withExtras.content
+        .map((c) => c.text)
+        .join("")
+        .slice(0, 300),
+    ).toBeFalsy();
+    const row = withExtras.structuredContent!.payload!.Товары[0]!;
+    expect(row).toMatchObject({ НомерГТД_Key: GTD, СтранаПроисхождения_Key: COUNTRY });
+    expect(plain.structuredContent!.payload!.Товары[0]).not.toHaveProperty("НомерГТД_Key");
+    expect(plain.structuredContent!.payload!.Товары[0]).not.toHaveProperty("СтранаПроисхождения_Key");
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("в Бухгалтерии характеристика — отказ (их там нет), а не тихая потеря", async () => {
     const fake = fake1C(
       {
         READ_ONLY: "false",
