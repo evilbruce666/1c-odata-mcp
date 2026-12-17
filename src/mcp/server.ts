@@ -1,5 +1,6 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
+import { registerAssemblyTools } from "../tools/assembly.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
 import { UNF_MONEY_SETS } from "../tools/unf-money.js";
 import { registerSettlementSettingsTools } from "../tools/settlement-settings.js";
@@ -716,6 +717,10 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: published("Document_ЗаказПоставщику"),
   },
+  "write.warehouse.create_assembly": {
+    applies: () => true,
+    ready: published("Document_КомплектацияЗапасов"),
+  },
   "write.purchase.create_supplier_invoice": {
     applies: () => true,
     ready: published("Document_СчетНаОплатуПоставщика"),
@@ -740,7 +745,8 @@ const UNF_WRITE: Record<string, TradeWrite> = {
       a.entitySet === PRICE_DOC ||
       UNF_GOODS_SETS.has(String(a.entitySet)) ||
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
-      UNF_STOCK_SETS.has(String(a.entitySet)),
+      UNF_STOCK_SETS.has(String(a.entitySet)) ||
+      a.entitySet === "Document_КомплектацияЗапасов",
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
   "write.entity.mark_for_deletion": {
@@ -749,7 +755,8 @@ const UNF_WRITE: Record<string, TradeWrite> = {
       UNF_CATALOGS.has(String(a.entitySet)) ||
       UNF_GOODS_SETS.has(String(a.entitySet)) ||
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
-      UNF_STOCK_SETS.has(String(a.entitySet)),
+      UNF_STOCK_SETS.has(String(a.entitySet)) ||
+      a.entitySet === "Document_КомплектацияЗапасов",
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
 };
@@ -1179,6 +1186,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerExistingBankSettlementTools(server, ctx);
   registerSettlementSettingsTools(server, ctx);
   registerCounterpartyGroupTools(server, ctx);
+  registerAssemblyTools(server, ctx);
   registerPrompts(server, listed);
   registerApps(server);
 

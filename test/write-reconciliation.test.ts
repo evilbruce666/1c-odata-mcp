@@ -34,6 +34,12 @@ const ARGS: Record<string, Record<string, unknown>> = {
     person: id,
     expenses: [{ content: "Synthetic", amount: 1, expenseAccount: id }],
   },
+  "write.warehouse.create_assembly": {
+    warehouse: id,
+    kitRef: id,
+    quantity: 1,
+    components: [{ nomenclatureRef: "11111111-1111-4111-8111-111111111112", quantity: 2 }],
+  },
   "write.warehouse.create_requisition": {
     expenseAccount: id,
     lines: [{ nomenclatureRef: id, quantity: 1, materialAccount: id }],
@@ -173,20 +179,31 @@ function setup(schema: "bp30" | "ut11" = "bp30") {
   });
   const originalCollection = vi.mocked(conn.client.getCollection).getMockImplementation()!;
   vi.mocked(conn.client.getCollection).mockImplementation(async (path) =>
-    path.startsWith("InformationRegister_СчетаУчетаРасчетовСКонтрагентами?")
+    // Номенклатура по ссылкам — строка на каждую запрошенную (комплект и комплектующее — разные позиции).
+    path.startsWith("Catalog_Номенклатура?") && /Ref_Key eq guid'/.test(decodeURIComponent(path))
       ? {
-          value: [
-            {
-              Организация_Key: id,
-              Контрагент_Key: id,
-              Договор_Key: id,
-              ВидРасчетовПоДоговору: "РасчетыВВалютеРегламентированногоУчета",
-              СчетУчетаРасчетовСПоставщиком_Key: id,
-              СчетУчетаАвансовВыданных_Key: id,
-            },
-          ],
+          value: [...decodeURIComponent(path).matchAll(/Ref_Key eq guid'([^']+)'/g)].map((m) => ({
+            Ref_Key: m[1],
+            Description: "Synthetic",
+            IsFolder: false,
+            DeletionMark: false,
+            Услуга: false,
+          })),
         }
-      : originalCollection(path),
+      : path.startsWith("InformationRegister_СчетаУчетаРасчетовСКонтрагентами?")
+        ? {
+            value: [
+              {
+                Организация_Key: id,
+                Контрагент_Key: id,
+                Договор_Key: id,
+                ВидРасчетовПоДоговору: "РасчетыВВалютеРегламентированногоУчета",
+                СчетУчетаРасчетовСПоставщиком_Key: id,
+                СчетУчетаАвансовВыданных_Key: id,
+              },
+            ],
+          }
+        : originalCollection(path),
   );
   // Запрос в 1С ушёл, ответ потерян: исход неизвестен, как при таймауте сети.
   vi.spyOn(conn.client, "request").mockImplementation(async (_path, method = "GET") => {

@@ -75,6 +75,7 @@ import {
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
+import { verifyUnfAssemblyMovements } from "./assembly.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
 import { createUnfMoney, type UnfMoneyKind, verifyUnfMoneyMovements } from "./unf-money.js";
 import {
@@ -838,7 +839,7 @@ interface DocAccounts {
  * реализацию (Дт 62 Кт 90, Дт 90 Кт 41). Приоритет счетов доходов/расходов:
  * строка → документ → регистр «Счета учёта номенклатуры» → коды по умолчанию.
  */
-async function goodsAccounts(
+export async function goodsAccounts(
   conn: Connection,
   orgKey: string,
   lines: GoodsLine[],
@@ -3960,7 +3961,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifySalesMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfStockMovements(conn, entitySet, guid, post));
+          (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
+          (await verifyUnfAssemblyMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};

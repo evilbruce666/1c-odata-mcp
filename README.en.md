@@ -37,7 +37,7 @@ you don't read Russian, your assistant can read it for you.
 - **Other and customised configurations** (UNF, ZUP and others) — documents, catalogs and the schema; no
   dedicated analytics for them.
 
-98 tools (48 read/analytics + 50 write), each with an `outputSchema`; names are `<read|write>.<category>.<name>`.
+99 tools (48 read/analytics + 51 write), each with an `outputSchema`; names are `<read|write>.<category>.<name>`.
 Reference — [docs/TOOLS.md](docs/TOOLS.md), all parameters — [docs/TOOLS-REFERENCE.md](docs/TOOLS-REFERENCE.md).
 
 ## Quick start

@@ -162,6 +162,11 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     toWarehouse: "Synthetic",
     lines: [{ nomenclatureRef: id, quantity: 1, price: 100 }],
   },
+  "write.warehouse.create_assembly": {
+    kitRef: id,
+    quantity: 1,
+    components: [{ nomenclatureRef: id, quantity: 2 }],
+  },
   "write.warehouse.create_inventory": {
     lines: [{ nomenclatureRef: id, accountingQuantity: 0, factQuantity: 1, price: 100 }],
   },
@@ -254,6 +259,8 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.money.create_payment_request": "Заявка на расходование — документ Управления торговлей",
   "write.sales.create_customer_order": "документ Управления торговлей",
   "write.purchase.create_supplier_order": "документ Управления торговлей",
+  // В синтетике у всех объектов одна ссылка: комплект совпал с комплектующим. Тело — test/assembly.test.ts.
+  "write.warehouse.create_assembly": "своим комплектующим",
 };
 
 afterEach(() => {

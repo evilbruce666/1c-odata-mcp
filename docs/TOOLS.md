@@ -2,7 +2,7 @@
 
 # Инструменты
 
-98 инструментов (48 чтение/аналитика + 50 записей). У всех есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
+99 инструментов (48 чтение/аналитика + 51 записей). У всех есть необязательный параметр **`database`** (какая база 1С — см. `read.system.list_databases`); у аналитических — ещё и **`organization`** (фильтр по юрлицу — см. `read.system.list_organizations`).
 
 **Чтение — в Бухгалтерии и в Управлении торговлей** (документы, справочники, схема; деньги — по счетам в Бухгалтерии и по регистрам денежных средств в УТ; в доработанных конфигурациях — если документы называются как в типовых):
 
@@ -81,6 +81,7 @@
 | `write.warehouse.create_return_from_customer` / `write.warehouse.create_return_to_supplier` | Возврат товаров от покупателя / поставщику |
 | `write.warehouse.create_transfer` | Перемещение товаров между складами |
 | `write.warehouse.create_surplus` / `write.warehouse.create_writeoff` | Оприходование / списание товаров |
+| `write.warehouse.create_assembly` | Комплектация (сборка комплекта из комплектующих) и разукомплектация: Бухгалтерия и Розница |
 | `write.warehouse.create_requisition` | Бухгалтерия: требование-накладная — материалы со склада на затраты (счёт затрат и статья на документ) |
 | `write.warehouse.create_inventory` | Инвентаризация товаров на складе |
 | `write.sales.create_act` | Реализация услуг (акт) |
