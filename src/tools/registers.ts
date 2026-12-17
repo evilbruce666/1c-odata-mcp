@@ -38,8 +38,8 @@ import {
 } from "../odata/inventory.js";
 import { InputError } from "../errors.js";
 import { stockInsteadOfAccounts } from "../odata/stock.js";
-import { readTradeCost, tradeCostAvailable } from "../odata/trade-cost.js";
-import { tradeWithoutAccounting } from "../odata/configuration.js";
+import { readTradeCost, readUnfCost, tradeCostAvailable } from "../odata/trade-cost.js";
+import { tradeWithoutAccounting, unfRetail } from "../odata/configuration.js";
 import { RETAIL_NOT_INCLUDED } from "./sales.js";
 import { callPageStart } from "../odata/call-context.js";
 import { collectDocuments, emptyMeta, addMeta, type ScanMeta } from "../odata/aggregate.js";
@@ -730,7 +730,8 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
       description:
         "Остатки товаров/материалов: сальдо счетов 41/10/43 регистра Хозрасчетный, сгруппированное по номенклатуре; в " +
         "Управлении торговлей (Хозрасчётного нет) — количество и стоимость по регистру «Себестоимость товаров» (сумма в " +
-        "валюте регламентированного учёта, до расчёта себестоимости — предварительная). " +
+        "валюте регламентированного учёта, до расчёта себестоимости — предварительная); в Рознице 3.0 и УНФ — по " +
+        "регистру «Запасы и затраты» (валюта управленческого учёта, до закрытия месяца — предварительная). " +
         "Возвращает количество, сумму, артикул и группу номенклатуры (родитель). Можно ограничить организацией и группой " +
         "номенклатуры с её подгруппами (group). По умолчанию — текущие остатки; asOf=YYYY-MM-DD даёт остатки на конец даты. " +
         "groupBy=warehouse разбивает по складам и на первой странице добавляет итоги byWarehouse; если склад в субконто этих счетов не ведётся, " +
@@ -775,7 +776,9 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         const conn = ctx.db(database);
         const byWarehouse = groupBy === "warehouse";
         // Управление торговлей (1.1): Хозрасчётного нет — суммы из регистра «Себестоимость товаров».
-        const trade = await tradeCostAvailable(conn);
+        // Розница и УНФ: бухучёта нет — количество и сумма из регистра «Запасы и затраты».
+        const unf = await unfRetail(conn);
+        const trade = unf || (await tradeCostAvailable(conn));
         if (!trade) await stockInsteadOfAccounts(conn);
         const org = await orgKeyOf(conn, organization);
         const accounts = trade ? [] : await resolveAccounts(conn, accountPrefixes(conn.cfg, "inventory"));
@@ -787,7 +790,11 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
               org.key,
               asOf,
             );
-        const cost = trade ? await readTradeCost(conn, { orgKey: org.key, asOf, byWarehouse }) : undefined;
+        const cost = unf
+          ? await readUnfCost(conn, { orgKey: org.key, asOf, byWarehouse })
+          : trade
+            ? await readTradeCost(conn, { orgKey: org.key, asOf, byWarehouse })
+            : undefined;
         const nomSet = await nomenclatureSet(conn);
         let lines = cost ? cost.lines : aggregateStock(rows, byWarehouse);
         // До отбора по группе: при отборе может остаться только часть без склада, а вопрос про весь учёт.
@@ -857,7 +864,15 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           { group, query },
           cost ? "остатка в себестоимости" : "остатка на счетах",
         );
-        if (cost)
+        if (cost && unf)
+          notes.push(
+            "Розница/УНФ: количество и сумма — по регистру «Запасы и затраты», сумма в валюте управленческого учёта; " +
+              "магазины с суммовым учётом — строкой без номенклатуры (withoutNomenclature). " +
+              (cost.lastCalc
+                ? `Последнее закрытие месяца — ${cost.lastCalc}; движения после него оценены предварительно.`
+                : "Закрытие месяца не найдено: суммы предварительные."),
+          );
+        else if (cost)
           notes.push(
             "Управление торговлей: количество и сумма — по регистру «Себестоимость товаров», сумма в валюте " +
               "регламентированного учёта. " +

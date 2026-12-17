@@ -28,6 +28,8 @@ export const SYNONYMS: Readonly<Record<string, { bp?: string; ut?: string; unf?:
   Document_ЗаказПокупателя: { unf: "Заказ покупателя" },
   AccumulationRegister_ЗапасыКРасходуСоСкладов: { unf: "Запасы к расходу со складов" },
   AccumulationRegister_ЗапасыКПоступлениюНаСклады: { unf: "Запасы к поступлению на склады" },
+  AccumulationRegister_СуммовойУчетВРознице: { unf: "Суммовой учет в рознице" },
+  Document_ЗакрытиеМесяца: { unf: "Закрытие месяца" },
   AccountingRegister_Хозрасчетный: { bp: "Журнал проводок (бухгалтерский и налоговый учет)" },
   AccumulationRegister_ВыручкаИСебестоимостьПродаж: { ut: "Выручка и себестоимость продаж" },
   AccumulationRegister_ДвиженияСерийТоваров: { ut: "Движения серий товаров" },

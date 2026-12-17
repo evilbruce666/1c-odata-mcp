@@ -14748,6 +14748,74 @@
 						FromRole="Begin"
 						ToRole="End"/>
 			</EntityType>
+			<EntityType Name="Document_ЗакрытиеМесяца">
+				<Key>
+					<PropertyRef Name="Ref_Key"/>
+				</Key>
+				<Property Name="Ref_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="DataVersion"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="Number"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="Date"
+						Type="Edm.DateTime"
+						Nullable="true"/>
+				<Property Name="DeletionMark"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="Posted"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="Организация_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="Комментарий"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="РасчетПрямыхЗатрат"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="РаспределениеЗатрат"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="РасчетФактическойСебестоимости"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="РасчетФинансовогоРезультата"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="РасчетКурсовыхРазниц"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="РасчетСебестоимостиВРозницеСуммовойУчет"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="ЗачетАвансаПоЕдиномуНалоговомуСчету"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="Автор_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="ХозяйственнаяОперация_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<NavigationProperty Name="Организация"
+						Relationship="StandardODATA.Document_ЗакрытиеМесяца_Организация"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="Автор"
+						Relationship="StandardODATA.Document_ЗакрытиеМесяца_Автор"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="ХозяйственнаяОперация"
+						Relationship="StandardODATA.Document_ЗакрытиеМесяца_ХозяйственнаяОперация"
+						FromRole="Begin"
+						ToRole="End"/>
+			</EntityType>
 			<EntityType Name="Document_ЗаказПоставщику"
 					OpenType="true">
 				<Key>
@@ -58216,6 +58284,30 @@
 						Type="StandardODATA.Catalog_СерииНоменклатуры"
 						Multiplicity="0..1"/>
 			</Association>
+			<Association Name="Document_ЗакрытиеМесяца_Организация">
+				<End Role="Begin"
+						Type="StandardODATA.Document_ЗакрытиеМесяца"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_Организации"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="Document_ЗакрытиеМесяца_Автор">
+				<End Role="Begin"
+						Type="StandardODATA.Document_ЗакрытиеМесяца"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_Пользователи"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="Document_ЗакрытиеМесяца_ХозяйственнаяОперация">
+				<End Role="Begin"
+						Type="StandardODATA.Document_ЗакрытиеМесяца"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_ХозяйственныеОперации"
+						Multiplicity="0..1"/>
+			</Association>
 			<Association Name="Document_ЗаказПоставщику_Автор">
 				<End Role="Begin"
 						Type="StandardODATA.Document_ЗаказПоставщику"
@@ -62768,6 +62860,8 @@
 						EntityType="StandardODATA.Document_ИнвентаризацияЗапасов_Запасы"/>
 				<EntitySet Name="Document_ИнвентаризацияЗапасов_СерииНоменклатуры"
 						EntityType="StandardODATA.Document_ИнвентаризацияЗапасов_СерииНоменклатуры"/>
+				<EntitySet Name="Document_ЗакрытиеМесяца"
+						EntityType="StandardODATA.Document_ЗакрытиеМесяца"/>
 				<EntitySet Name="Document_ЗаказПоставщику"
 						EntityType="StandardODATA.Document_ЗаказПоставщику"/>
 				<EntitySet Name="Document_ЗаказПоставщику_Запасы"

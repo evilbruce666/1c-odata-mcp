@@ -199,6 +199,25 @@ describe("Розница: склады и остатки", () => {
             ];
           if (q.base === "AccumulationRegister_ЗаказыПоставщикам")
             return [{ ...row, Склад_Key: W1, КоличествоBalance: 7 }];
+          if (q.base === "AccumulationRegister_СуммовойУчетВРознице")
+            return [{ СтруктурнаяЕдиница: W2, СтруктурнаяЕдиница_Type: UNITS, СуммаBalance: 50 }];
+          if (q.base === "AccumulationRegister_Запасы" && q.params.get("$filter") === null)
+            return [
+              {
+                ...row,
+                СтруктурнаяЕдиница: W1,
+                СтруктурнаяЕдиница_Type: UNITS,
+                КоличествоBalance: 10,
+                СуммаBalance: 1000,
+              },
+              {
+                ...row,
+                СтруктурнаяЕдиница: W2,
+                СтруктурнаяЕдиница_Type: UNITS,
+                КоличествоBalance: 5,
+                СуммаBalance: 600,
+              },
+            ];
           if (q.base === "AccumulationRegister_Запасы")
             return [
               {
@@ -272,6 +291,21 @@ describe("Розница: склады и остатки", () => {
     ]);
     // «К отгрузке» отбирается в коде: строка склада W1 в ответ по W2 не попадает.
     expect(JSON.parse(text)).toMatchObject({ totalToShip: 0 });
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_inventory — количество и сумма из «Запасов и затрат», суммовой учёт магазина — без номенклатуры", async () => {
+    const { fake, call } = stockSetup();
+    const { r, text } = await call("read.analytics.get_inventory", { groupBy: "warehouse" });
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as {
+      totalAmount: number;
+      withoutNomenclature?: { amount: number };
+      note: string;
+    };
+    expect(out.totalAmount).toBe(1650);
+    expect(out.withoutNomenclature?.amount).toBe(50);
+    expect(out.note).toContain("Запасы и затраты");
     expect(fake.violations).toEqual([]);
   });
 });

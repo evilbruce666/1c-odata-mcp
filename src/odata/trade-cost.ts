@@ -111,3 +111,89 @@ export async function lastCostCalculation(
   const d = r?.value[0]?.["Date"];
   return typeof d === "string" ? d.slice(0, 10) : undefined;
 }
+
+/**
+ * Остатки с суммами в Рознице 3.0 и УНФ: регистр «Запасы и затраты» (Запасы) — количество и сумма по товару и
+ * структурной единице (составное поле: склад, магазин или подразделение). Магазины с суммовым учётом количества не
+ * ведут: их остаток — «Суммовой учёт в рознице», строкой без номенклатуры. Сумма — в валюте управленческого учёта, до
+ * закрытия месяца предварительная. Живая rtl, 17.12.2026: количество «Запасов» по структурным единицам равно «Запасам на
+ * складах».
+ */
+export const UNF_COST_REGISTER = "AccumulationRegister_Запасы";
+const UNF_RETAIL_SUM = "AccumulationRegister_СуммовойУчетВРознице";
+const UNF_CLOSING = "Document_ЗакрытиеМесяца";
+const UNITS = "Catalog_СтруктурныеЕдиницы";
+
+export async function readUnfCost(
+  conn: Connection,
+  args: { orgKey?: string | undefined; asOf?: string | undefined; byWarehouse: boolean },
+): Promise<{ rows: number; lines: StockLine[]; lastCalc?: string }> {
+  const available = await conn.available();
+  const condition = args.orgKey ? `Организация_Key eq guid'${args.orgKey}'` : undefined;
+  const rows = await pageCached(
+    conn,
+    `unf-cost-balance:${args.asOf ?? ""}:${args.orgKey ?? ""}`,
+    callPageStart() === 0,
+    async () => {
+      const read = async (set: string, select: string[]) =>
+        (
+          await fetchAllForAggregation(
+            conn,
+            balancePath(set, args.asOf, condition),
+            { select },
+            `запасы на ${args.asOf ?? "сейчас"}`,
+          )
+        ).rows;
+      const stock = await read(UNF_COST_REGISTER, [
+        "КоличествоBalance",
+        "СуммаBalance",
+        "Номенклатура_Key",
+        "СтруктурнаяЕдиница",
+        "СтруктурнаяЕдиница_Type",
+      ]);
+      const retail = available.has(UNF_RETAIL_SUM)
+        ? await read(UNF_RETAIL_SUM, ["СуммаBalance", "СтруктурнаяЕдиница", "СтруктурнаяЕдиница_Type"])
+        : [];
+      return [...stock, ...retail];
+    },
+  );
+  const lines = new Map<string, StockLine>();
+  for (const r of rows) {
+    const itemRef = refOrUndefined(r["Номенклатура_Key"]);
+    const unitType = String(r["СтруктурнаяЕдиница_Type"] ?? "").replace(/^StandardODATA\./, "");
+    const warehouseRef =
+      args.byWarehouse && unitType === UNITS ? refOrUndefined(r["СтруктурнаяЕдиница"]) : undefined;
+    const k = `${itemRef ?? ""}|${warehouseRef ?? ""}`;
+    const line = lines.get(k) ?? {
+      ...(itemRef ? { itemRef } : {}),
+      ...(warehouseRef ? { warehouseRef, warehouseSet: UNITS } : {}),
+      quantity: 0,
+      cents: 0,
+    };
+    line.quantity += num(r["КоличествоBalance"]);
+    line.cents += Math.round(num(r["СуммаBalance"]) * 100);
+    lines.set(k, line);
+  }
+  const lastCalc = available.has(UNF_CLOSING) ? await lastPosted(conn, UNF_CLOSING, args.asOf) : undefined;
+  return {
+    rows: rows.length,
+    lines: [...lines.values()].filter((l) => Math.abs(l.quantity) > 0.0001 || l.cents !== 0),
+    ...(lastCalc ? { lastCalc } : {}),
+  };
+}
+
+/** Дата последнего проведённого документа вида не позже даты (без неё — сегодня). */
+async function lastPosted(
+  conn: Connection,
+  set: string,
+  asOf: string | undefined,
+): Promise<string | undefined> {
+  const day = asOf ?? new Date().toISOString().slice(0, 10);
+  const r = await conn.client
+    .getCollection<ODataEntity>(
+      `${set}?$format=json&$top=1&$orderby=Date desc&$select=Date&$filter=${encodeURIComponent(`Posted eq true and Date le datetime'${day}T23:59:59'`)}`,
+    )
+    .catch(() => undefined);
+  const d = r?.value[0]?.["Date"];
+  return typeof d === "string" ? d.slice(0, 10) : undefined;
+}
