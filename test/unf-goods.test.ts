@@ -755,3 +755,23 @@ describe("сверка установки цен Розницы", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("счёт поставщика Розницы", () => {
+  it("СчетНаОплатуПоставщика: договор с поставщиком, входящий номер и дата в шапке, без склада", async () => {
+    const s = setup();
+    const { warehouse: _w, ...noWarehouse } = purchase;
+    const r = await s.call("write.purchase.create_supplier_invoice", {
+      ...noWarehouse,
+      incomingNumber: "ZZ-77",
+      incomingDate: "2026-12-16",
+    });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect(r.sc["payload"]).toMatchObject({
+      Договор_Key: C1,
+      НомерВходящегоДокумента: "ZZ-77",
+      ДатаВходящегоДокумента: "2026-12-16T00:00:00",
+    });
+    expect(r.sc["payload"]).not.toHaveProperty("СтруктурнаяЕдиница_Key");
+    expect(s.fake.violations).toEqual([]);
+  });
+});

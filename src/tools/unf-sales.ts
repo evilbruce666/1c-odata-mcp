@@ -27,7 +27,8 @@ export type UnfGoodsKind =
   | "returnToSupplier"
   | "customerOrder"
   | "invoice"
-  | "supplierOrder";
+  | "supplierOrder"
+  | "supplierInvoice";
 
 interface Spec {
   set: string;
@@ -96,6 +97,12 @@ const SPEC: Record<UnfGoodsKind, Spec> = {
     label: "Счёт на оплату",
     noMovements: true,
   },
+  supplierInvoice: {
+    set: "Document_СчетНаОплатуПоставщика",
+    contract: "СПоставщиком",
+    label: "Счёт на оплату поставщика",
+    noMovements: true,
+  },
   supplierOrder: {
     set: "Document_ЗаказПоставщику",
     operation: "ЗаказНаЗакупку",
@@ -152,6 +159,8 @@ export interface UnfGoodsInput {
   lines: UnfGoodsLine[];
   comment?: string | undefined;
   basisRef?: string | undefined;
+  /** Поля шапки, которые инструмент задал явно (входящий номер и дата счёта поставщика…). */
+  header?: Record<string, string> | undefined;
 }
 
 const money = (n: number): number => Math.round(n * 100) / 100;
@@ -458,6 +467,7 @@ export async function createUnfGoods(
     ...(spec.warehouseField && warehouse ? { [spec.warehouseField]: String(warehouse["Ref_Key"]) } : {}),
     СуммаВключаетНДС: input.sumIncludesVat,
     ...basis,
+    ...(input.header ?? {}),
     ...(input.comment ? { Комментарий: input.comment } : {}),
     Запасы: rows,
   };

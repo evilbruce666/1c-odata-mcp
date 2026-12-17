@@ -716,6 +716,10 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: published("Document_ЗаказПоставщику"),
   },
+  "write.purchase.create_supplier_invoice": {
+    applies: () => true,
+    ready: published("Document_СчетНаОплатуПоставщика"),
+  },
   "write.money.create_cash_receipt": { applies: () => true, ready: published("Document_ПоступлениеВКассу") },
   "write.money.create_cash_payment": { applies: () => true, ready: published("Document_РасходИзКассы") },
   "write.money.create_payment": { applies: () => true, ready: published("Document_ПоступлениеНаСчет") },
@@ -787,7 +791,7 @@ const UNF_WRITE_HINT =
   "(write.counterparty.create_group, set_group; write.entity.create_folder, move_to_folder для контрагентов и " +
   "номенклатуры), накладные (write.purchase.create_purchase, write.sales.create_shipment, " +
   "write.warehouse.create_return_from_customer, create_return_to_supplier), заказы и счёт " +
-  "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order), деньги по расчётам с " +
+  "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order, create_supplier_invoice), деньги по расчётам с " +
   "покупателями и поставщиками (write.money.create_cash_receipt, create_cash_payment, create_payment, " +
   "create_bank_writeoff), склад (write.warehouse.create_transfer, create_surplus, create_writeoff, " +
   "create_inventory), цены (write.pricing.create_price_setting; проведение — " +

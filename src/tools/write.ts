@@ -4713,6 +4713,28 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     }) =>
       guard("write.purchase.create_supplier_invoice", async () => {
         const conn = ctx.db(database);
+        if (await unfRetail(conn))
+          return createUnfGoods(
+            conn,
+            "supplierInvoice",
+            {
+              organization,
+              counterpartyRef,
+              contractRef,
+              date,
+              sumIncludesVat,
+              lines,
+              comment,
+              header: Object.fromEntries(
+                Object.entries({
+                  НомерВходящегоДокумента: incomingNumber,
+                  ДатаВходящегоДокумента: incomingDate ? `${incomingDate.slice(0, 10)}T00:00:00` : undefined,
+                  БанковскийСчетПоставщика_Key: supplierBankAccountRef,
+                }).filter((e): e is [string, string] => typeof e[1] === "string"),
+              ),
+            },
+            confirm,
+          );
         if (await tradeSalesSet(conn, "purchase"))
           return fail(
             "В Управлении торговлей счёт поставщика не документ: оплату согласуют заявкой на расходование " +
