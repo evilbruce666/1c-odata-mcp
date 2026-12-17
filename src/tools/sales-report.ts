@@ -398,10 +398,17 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           }
         }
         const rows = aggregate(cur.rows as ReportRow[], dims, groupOf);
-        // Итог для ответа: в Бухгалтерии скидок нет вовсе — и при пустом результате не «0» (ревью 1.1).
+        // Итог для ответа: метрик, которых у регистра нет вовсе, нет и при пустом результате — не «0». В Бухгалтерии нет
+        // скидок (ревью 1.1), в продажах Розницы — себестоимости без НДС (ревью Розницы 1.1, второй раунд).
+        const noDiscount = !trade;
+        const noCostExVat = unf && kind === "sales";
         const totalOf = (rs: readonly Aggregated[]) => {
           const t = total(rs);
-          return trade ? t : { ...t, discountCents: undefined };
+          return {
+            ...t,
+            ...(noDiscount ? { discountCents: undefined } : {}),
+            ...(noCostExVat ? { costExVatCents: undefined } : {}),
+          };
         };
         // Метрики, которой в этом разрезе нет (Бухгалтерия: себестоимость и НДС без субконто разреза), сортировать нечем:
         // раньше все строки шли нулями — порядок по ключу и класс C у всех. Отказ, как на неподдерживаемый разрез.
@@ -420,7 +427,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           };
           const why = cur.missing.filter((m) => needs[wanted].includes(m));
           throw new InputError(
-            `sortBy: ${a.sortBy} — этой метрики в выбранном разрезе нет (${why.length ? `${why.map((m) => (m === "vat" ? "НДС (90.03)" : "себестоимость (90.02)")).join(" и ")} — без субконто этого разреза` : "не считается по этому регистру"}). Сортируйте по ${kind === "sales" ? "revenue" : "amount"} или quantity либо возьмите другой разрез.`,
+            `sortBy: ${a.sortBy} — этой метрики в выбранном разрезе нет (${why.length ? `${why.map((m) => (m === "vat" ? "НДС (90.03)" : "себестоимость (90.02)")).join(" и ")} — без субконто этого разреза` : "не считается по этому регистру"}). Сортируйте по ${kind === "sales" ? "revenue" : "amount"} или quantity${why.length ? " либо возьмите другой разрез" : ""}.`,
           );
         }
 

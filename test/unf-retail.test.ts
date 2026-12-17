@@ -549,6 +549,8 @@ describe("Розница: продажи и закупки — итог, раз�
         data: (q) => {
           if (q.fn === "Turnovers") {
             turnovers.push(`${q.base}: ${q.args["Dimensions"] ?? ""}`);
+            // 2021 год — пустой: проверка итогов пустого периода.
+            if (String(q.args["StartPeriod"] ?? "").includes("2021-")) return [];
             if (q.base === "AccumulationRegister_Продажи")
               return [
                 {
@@ -622,6 +624,28 @@ describe("Розница: продажи и закупки — итог, раз�
     expect(JSON.parse(text)).toMatchObject({ revenue: 120, revenueExVat: 100, cost: 50, discount: 10 });
     expect(text).not.toMatch(/"costExVat"|"marginExVat"/);
     expect(turnovers).toEqual(["AccumulationRegister_Продажи: Склад"]);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_sales_report — пустой период: себестоимости без НДС нет и в итоге, не ноль (ревью Розницы 1.1, раунд 2)", async () => {
+    const { fake, call } = setupReports();
+    const empty = await call("read.analytics.get_sales_report", {
+      from: "2021-01-01",
+      to: "2021-06-30",
+      groupBy: ["warehouse"],
+    });
+    expect(empty.r.isError, empty.text).toBeFalsy();
+    expect(empty.text).not.toMatch(/"costExVat"|"marginExVat"/);
+    const cmp = await call("read.analytics.get_sales_report", {
+      ...period,
+      groupBy: ["warehouse"],
+      compareWith: "previousYear",
+    });
+    expect(cmp.r.isError, cmp.text).toBeFalsy();
+    expect(cmp.text).not.toMatch(/"costExVat"|"marginExVat"/);
+    expect((JSON.parse(cmp.text) as { compare: Record<string, unknown> }).compare).toMatchObject({
+      revenue: 0,
+    });
     expect(fake.violations).toEqual([]);
   });
 
