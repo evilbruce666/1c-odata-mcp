@@ -775,3 +775,17 @@ describe("счёт поставщика Розницы", () => {
     expect(s.fake.violations).toEqual([]);
   });
 });
+
+describe("возврат денег в Рознице — только по накладной возврата (ревью 17.12.2026)", () => {
+  it.each([
+    ["write.money.create_cash_payment", "Покупателю"],
+    ["write.money.create_bank_writeoff", "ВозвратПокупателю"],
+    ["write.money.create_cash_receipt", "ОтПоставщика"],
+  ])("%s %s без settlementDocRef — отказ до записи", async (name, operationKind) => {
+    const s = setup();
+    const r = await s.call(name, { operationKind, amount: 40, counterpartyRef: CP });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("накладной возврата");
+    expect(s.posts).toEqual([]);
+  });
+});

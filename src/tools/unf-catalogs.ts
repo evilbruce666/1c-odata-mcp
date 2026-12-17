@@ -73,7 +73,9 @@ export async function createUnfCounterparty(
     }).filter(([, v]) => v !== undefined && v !== ""),
   );
   notes.push(
-    "Договор по роли 1С создаёт сама при записи контрагента; посмотреть его — read.counterparty.list_contracts.",
+    "Договор 1С создаёт сама при записи контрагента — один, по одной из ролей (живая rtl: при ролях покупателя и " +
+      "поставщика — только «с покупателем»); посмотреть — read.counterparty.list_contracts, недостающий — " +
+      "write.catalog.create_contract.",
   );
   return createCore(conn, set, payload, confirm, notes);
 }

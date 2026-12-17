@@ -105,6 +105,14 @@ export async function createUnfMoney(
         `${[...new Set(Object.values(allowed))].join(", ")} (расчёты с покупателями и поставщиками). Ничего не записано.`,
     );
   const op = OPS[operation]!;
+  // Возврат денег (покупателю, от поставщика) без накладной возврата 1С не проводит («Не удалось провести», живая
+  // rtl, ревью 17.12.2026): аванса для возврата у документа нет. Отказ до записи, а не непроведённый документ.
+  if ((operation === "Покупателю" || operation === "ОтПоставщика") && !input.settlementDocRef)
+    return fail(
+      `Возврат денег (${operation === "Покупателю" ? "покупателю" : "от поставщика"}) в Рознице проводится только по ` +
+        `накладной возврата: укажите settlementDocRef — ${operation === "Покупателю" ? "приходную накладную возврата от покупателя" : "расходную накладную возврата поставщику"}. ` +
+        "Возврат предоплаты без накладной коннектор не создаёт. Ничего не записано.",
+    );
   if (!input.counterpartyRef) return fail("Укажите counterpartyRef. Ничего не записано.");
   const org = (await resolveOrgRef(conn, input.organization)).toLowerCase();
   const cp = guid(input.counterpartyRef);
