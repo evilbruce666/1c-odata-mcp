@@ -582,3 +582,176 @@ export async function verifyUnfGoodsMovements(
         }),
   };
 }
+
+/**
+ * Складские документы Розницы и УНФ: оприходование, списание, перемещение (вид «Перемещение»), инвентаризация —
+ * без контрагента и договора. Хозяйственную операцию, корреспонденцию (статью прочих доходов и расходов) и вид цен 1С
+ * заполняет сама (живая rtl, 17.12.2026: все четыре провелись; инвентаризация движений по складу не делает).
+ */
+export type UnfStockKind = "surplus" | "writeoff" | "transfer" | "inventory";
+
+const STOCK_SPEC: Record<UnfStockKind, { set: string; label: string; operation?: string }> = {
+  surplus: { set: "Document_ОприходованиеЗапасов", label: "Оприходование запасов" },
+  writeoff: { set: "Document_СписаниеЗапасов", label: "Списание запасов" },
+  transfer: { set: "Document_ПеремещениеЗапасов", label: "Перемещение запасов", operation: "Перемещение" },
+  inventory: { set: "Document_ИнвентаризацияЗапасов", label: "Инвентаризация запасов" },
+};
+export const UNF_STOCK_SETS = new Set(Object.values(STOCK_SPEC).map((s) => s.set));
+
+export interface UnfStockLine {
+  nomenclatureRef: string;
+  quantity: number;
+  price?: number | undefined;
+  /** Инвентаризация: количество по учёту (quantity — фактическое). */
+  accountingQuantity?: number | undefined;
+}
+
+export interface UnfStockInput {
+  organization?: string | undefined;
+  warehouse?: string | undefined;
+  toWarehouse?: string | undefined;
+  date?: string | undefined;
+  inventoryRef?: string | undefined;
+  comment?: string | undefined;
+  lines: UnfStockLine[];
+}
+
+export async function createUnfStock(
+  conn: Connection,
+  kind: UnfStockKind,
+  input: UnfStockInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  const spec = STOCK_SPEC[kind];
+  const org = (await resolveOrgRef(conn, input.organization)).toLowerCase();
+  const from = await unfWarehouse(conn, input.warehouse);
+  const to = kind === "transfer" ? await unfWarehouse(conn, input.toWarehouse) : undefined;
+  if (to && String(to["Ref_Key"]).toLowerCase() === String(from["Ref_Key"]).toLowerCase())
+    return fail("Склад-отправитель и склад-получатель совпадают. Ничего не записано.");
+  let basis: Record<string, string> = {};
+  if (input.inventoryRef) {
+    const ref = guid(input.inventoryRef);
+    const inv = (
+      await readByRefs(
+        conn,
+        "Document_ИнвентаризацияЗапасов",
+        [ref],
+        ["Ref_Key", "Number", "СтруктурнаяЕдиница_Key"],
+      )
+    ).get(ref);
+    if (!inv) return fail(`Инвентаризация ${input.inventoryRef} не найдена. Ничего не записано.`);
+    if (String(inv["СтруктурнаяЕдиница_Key"]).toLowerCase() !== String(from["Ref_Key"]).toLowerCase())
+      return fail(`Инвентаризация ${String(inv["Number"])} — по другому складу. Ничего не записано.`);
+    basis = {
+      ДокументОснование: String(inv["Ref_Key"]),
+      ДокументОснование_Type: "StandardODATA.Document_ИнвентаризацияЗапасов",
+    };
+  }
+  const refs = [...new Set(input.lines.map((l) => guid(l.nomenclatureRef)))];
+  const items = await readByRefs(conn, "Catalog_Номенклатура", refs, [
+    "Ref_Key",
+    "IsFolder",
+    "DeletionMark",
+    "ЕдиницаИзмерения_Key",
+    "ТипНоменклатуры",
+  ]);
+  const bad = refs.filter((r) => {
+    const i = items.get(r);
+    return !i || i["IsFolder"] === true || i["DeletionMark"] === true || i["ТипНоменклатуры"] !== "Запас";
+  });
+  if (bad.length)
+    return fail(
+      `Не запас (услуга, группа), не найдена или помечена на удаление: ${bad.join(", ")} — складской документ двигает только запасы. Ничего не записано.`,
+    );
+  const rows = input.lines.map((l, i) => {
+    const item = items.get(guid(l.nomenclatureRef))!;
+    const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
+    const price = l.price ?? 0;
+    return {
+      LineNumber: String(i + 1),
+      Номенклатура_Key: String(item["Ref_Key"]),
+      Количество: l.quantity,
+      ...(unit && unit !== EMPTY_REF
+        ? {
+            ЕдиницаИзмерения: unit,
+            ЕдиницаИзмерения_Type: "StandardODATA.Catalog_КлассификаторЕдиницИзмерения",
+          }
+        : {}),
+      ...(kind === "transfer" ? {} : { Цена: price, Сумма: money(l.quantity * price) }),
+      ...(kind === "inventory"
+        ? { КоличествоУчет: l.accountingQuantity ?? 0, СуммаУчет: money((l.accountingQuantity ?? 0) * price) }
+        : {}),
+    };
+  });
+  const payload = {
+    Date: await docDate(conn, input.date),
+    ...(spec.operation ? { ВидОперации: spec.operation } : {}),
+    Организация_Key: org,
+    СтруктурнаяЕдиница_Key: String(from["Ref_Key"]),
+    ...(to ? { СтруктурнаяЕдиницаПолучатель_Key: String(to["Ref_Key"]) } : {}),
+    ...basis,
+    ...(input.comment ? { Комментарий: input.comment } : {}),
+    Запасы: rows,
+  };
+  return createCore(conn, spec.set, payload, confirm, [
+    `${spec.label}, склад «${String(from["Description"])}»${to ? ` → «${String(to["Description"])}»` : ""}. ` +
+      "Хозяйственную операцию и статью прочих доходов (расходов) 1С заполняет при записи; документ создаётся " +
+      "непроведённым — провести: write.document.post_document.",
+  ]);
+}
+
+/** Сверка складского документа Розницы: «Запасы на складах» по складу и номенклатуре строк. */
+export async function verifyUnfStockMovements(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+  post: boolean,
+): Promise<Record<string, unknown> | undefined> {
+  if (!UNF_STOCK_SETS.has(entitySet) || !(await unfRetail(conn))) return undefined;
+  if (entitySet === STOCK_SPEC.inventory.set)
+    return { movementsNote: "Инвентаризация движений по складу не делает: проверено состояние документа." };
+  const id = guid(ref);
+  const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(id)})?$format=json`);
+  const rows = await recordsOf(conn, STOCK_REG, entitySet, id);
+  const mismatches: string[] = [];
+  const qty = (n: unknown) => Math.round(Number(n ?? 0) * 1000);
+  if (!post) {
+    if (rows.length)
+      mismatches.push(`после отмены проведения в ${STOCK_REG} осталось записей: ${rows.length}`);
+  } else {
+    const from = String(doc["СтруктурнаяЕдиница_Key"]).toLowerCase();
+    const to = String(doc["СтруктурнаяЕдиницаПолучатель_Key"] ?? "").toLowerCase();
+    const sign = entitySet === STOCK_SPEC.surplus.set ? 1 : -1;
+    const want = new Map<string, number>();
+    const add = (k: string, n: number) => want.set(k, (want.get(k) ?? 0) + n);
+    for (const l of (doc["Запасы"] as ODataEntity[] | undefined) ?? []) {
+      const item = String(l["Номенклатура_Key"]).toLowerCase();
+      add(`${from} ${item} ${charOf(l)}`, sign * qty(l["Количество"]));
+      if (entitySet === STOCK_SPEC.transfer.set) add(`${to} ${item} ${charOf(l)}`, qty(l["Количество"]));
+    }
+    const got = new Map<string, number>();
+    for (const r of rows) {
+      const k = `${String(r["СтруктурнаяЕдиница_Key"]).toLowerCase()} ${String(r["Номенклатура_Key"]).toLowerCase()} ${charOf(r)}`;
+      got.set(k, (got.get(k) ?? 0) + (r["RecordType"] === "Receipt" ? 1 : -1) * qty(r["Количество"]));
+    }
+    for (const [k, n] of want) {
+      if ((got.get(k) ?? 0) !== n)
+        mismatches.push(`склад ${k}: в регистре ${(got.get(k) ?? 0) / 1000}, в документе ${n / 1000}`);
+      got.delete(k);
+    }
+    for (const [k, n] of got) if (n) mismatches.push(`склад ${k}: лишнее движение ${n / 1000}`);
+  }
+  const matched = !mismatches.length;
+  return {
+    movementsVerified: matched,
+    movements: { register: STOCK_REG, found: rows.length, ...(matched ? {} : { mismatches }) },
+    ...(matched
+      ? {}
+      : {
+          verified: false,
+          note: post
+            ? "Документ проведён, но движения по складу не совпали со строками. Проверьте его в 1С; отменить проведение — write.document.post_document с post=false."
+            : "Проведение отменено, но движения документа остались. Проверьте его в 1С.",
+        }),
+  };
+}

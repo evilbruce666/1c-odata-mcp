@@ -82,6 +82,10 @@ import {
   type UnfGoodsKind,
   type UnfGoodsLine,
   verifyUnfGoodsMovements,
+  createUnfStock,
+  type UnfStockInput,
+  type UnfStockKind,
+  verifyUnfStockMovements,
 } from "./unf-sales.js";
 import { createTradeNomenclature, tradeNomenclatureSchema } from "./trade-nomenclature.js";
 import {
@@ -3582,6 +3586,26 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       );
   };
   /** Документ продаж или закупок УТ: сборщик trade-sales; undefined — Бухгалтерия, как раньше. */
+  /** Розница и УНФ: складские документы (unf-sales.ts); параметры БП и УТ, которых там нет, — отказ. */
+  const unfStock = async (
+    conn: Connection,
+    kind: UnfStockKind,
+    input: UnfStockInput,
+    unsupported: Record<string, unknown>,
+    confirm: boolean,
+  ) => {
+    if (!(await unfRetail(conn))) return undefined;
+    const used = Object.entries(unsupported)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k);
+    if (input.lines.some((l) => (l as { seriesRef?: unknown }).seriesRef)) used.push("lines[].seriesRef");
+    if (used.length)
+      return fail(
+        `В Рознице и УНФ у складского документа нет того, что задают параметры ${used.join(", ")}: уберите их. Ничего не записано.`,
+      );
+    return createUnfStock(conn, kind, input, confirm);
+  };
+
   /**
    * Розница и УНФ: деньги — касса и банк по расчётам с покупателями и поставщиками (unf-money.ts). Параметры
    * Бухгалтерии и УТ, которых у документа Розницы нет, — отказ; settlementDocRef вне Розницы — отказ.
@@ -3935,7 +3959,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifySalesMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfMoneyMovements(conn, entitySet, guid, post));
+          (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
+          (await verifyUnfStockMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
@@ -5352,6 +5377,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     ({ database, organization, fromWarehouse, toWarehouse, date, lines, status, comment, confirm }) =>
       guard("write.warehouse.create_transfer", async () => {
         const conn = ctx.db(database);
+        const unf = await unfStock(
+          conn,
+          "transfer",
+          { organization, warehouse: fromWarehouse, toWarehouse, date, comment, lines },
+          { status },
+          confirm,
+        );
+        if (unf) return unf;
         const ka = await stockInAccountingBaseRefusal(conn, STOCK_SET.transfer);
         if (ka) return fail(ka);
         if (await tradeStockSet(conn, "transfer")) {
@@ -5448,6 +5481,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     }) =>
       guard("write.warehouse.create_surplus", async () => {
         const conn = ctx.db(database);
+        const unf = await unfStock(
+          conn,
+          "surplus",
+          { organization, warehouse, inventoryRef, date, comment, lines },
+          { priceKind, incomeItem, department },
+          confirm,
+        );
+        if (unf) return unf;
         const ka = await stockInAccountingBaseRefusal(conn, STOCK_SET.surplus);
         if (ka) return fail(ka);
         if (await tradeStockSet(conn, "surplus")) {
@@ -5549,6 +5590,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     }) =>
       guard("write.warehouse.create_writeoff", async () => {
         const conn = ctx.db(database);
+        const unf = await unfStock(
+          conn,
+          "writeoff",
+          { organization, warehouse, inventoryRef, date, comment, lines },
+          { expenseItem, department },
+          confirm,
+        );
+        if (unf) return unf;
         const ka = await stockInAccountingBaseRefusal(conn, STOCK_SET.writeoff);
         if (ka) return fail(ka);
         if (await tradeStockSet(conn, "writeoff")) {
@@ -5628,6 +5677,25 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     ({ database, organization, warehouse, date, lines, comment, confirm }) =>
       guard("write.warehouse.create_inventory", async () => {
         const conn = ctx.db(database);
+        const unf = await unfStock(
+          conn,
+          "inventory",
+          {
+            organization,
+            warehouse,
+            date,
+            comment,
+            lines: lines.map((l) => ({
+              nomenclatureRef: l.nomenclatureRef,
+              quantity: l.factQuantity,
+              accountingQuantity: l.accountingQuantity,
+              price: l.price,
+            })),
+          },
+          {},
+          confirm,
+        );
+        if (unf) return unf;
         const ka = await stockInAccountingBaseRefusal(conn, STOCK_SET.inventory);
         if (ka) return fail(ka);
         // В УТ — пересчёт товаров: у него нет организации, учёт и факт — в строке.

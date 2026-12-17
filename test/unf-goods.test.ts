@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
-import { verifyUnfGoodsMovements } from "../src/tools/unf-sales.js";
+import { verifyUnfGoodsMovements, verifyUnfStockMovements } from "../src/tools/unf-sales.js";
 import { verifyUnfMoneyMovements } from "../src/tools/unf-money.js";
 import { fake1C, type FakeQuery } from "./helpers/fake-1c.js";
 
@@ -26,6 +26,8 @@ const R20 = "aaaaaaaa-0000-4000-8000-0000000000a1";
 const SALE = "aaaaaaaa-0000-4000-8000-0000000000b1";
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 const CHAR = "aaaaaaaa-0000-4000-8000-000000000071";
+const W2 = "aaaaaaaa-0000-4000-8000-0000000000e3";
+const INV = "aaaaaaaa-0000-4000-8000-000000000081";
 const CHAR_OTHER = "aaaaaaaa-0000-4000-8000-000000000072";
 const GTD = "aaaaaaaa-0000-4000-8000-000000000073";
 const COUNTRY = "aaaaaaaa-0000-4000-8000-000000000074";
@@ -78,7 +80,11 @@ function setup(o: { contracts?: Record<string, unknown>[] } = {}) {
         if (q.base === "Catalog_СтруктурныеЕдиницы")
           return f.includes("Отдел")
             ? [{ Ref_Key: DEP, Description: "Отдел", ТипСтруктурнойЕдиницы: "Подразделение" }]
-            : [{ Ref_Key: W, Description: "Склад", ТипСтруктурнойЕдиницы: "Склад", Code: "1" }];
+            : f.includes("Магазин")
+              ? [{ Ref_Key: W2, Description: "Магазин", ТипСтруктурнойЕдиницы: "Розница", Code: "2" }]
+              : [{ Ref_Key: W, Description: "Склад", ТипСтруктурнойЕдиницы: "Склад", Code: "1" }];
+        if (q.base === "Document_ИнвентаризацияЗапасов")
+          return [{ Ref_Key: INV, Number: "ИНВ-1", СтруктурнаяЕдиница_Key: W }];
         if (q.base === "Catalog_Номенклатура")
           return [
             {
@@ -597,5 +603,121 @@ describe("строка поступления Розницы: характери
     expect(r.isError).toBe(true);
     expect(r.content.map((c) => c.text).join("")).toContain("characteristicRef");
     expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+});
+
+describe("склад Розницы: перемещение, оприходование, списание, инвентаризация", () => {
+  const line = { nomenclatureRef: ITEM, quantity: 2, price: 100 };
+
+  it("перемещение: вид «Перемещение», склад-получатель; запись = предпросмотр", async () => {
+    const s = setup();
+    const args = {
+      fromWarehouse: "Склад",
+      toWarehouse: "Магазин",
+      lines: [{ nomenclatureRef: ITEM, quantity: 2 }],
+    };
+    const r = await s.call("write.warehouse.create_transfer", args);
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect(r.sc["payload"]).toMatchObject({
+      ВидОперации: "Перемещение",
+      СтруктурнаяЕдиница_Key: W,
+      СтруктурнаяЕдиницаПолучатель_Key: W2,
+    });
+    const done = await s.call("write.warehouse.create_transfer", {
+      ...args,
+      confirm: true,
+      operationId: r.sc["operationId"],
+    });
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((p) => p.set)).toEqual(["Document_ПеремещениеЗапасов"]);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("оприходование по инвентаризации — основание; инвентаризация — учёт и факт в строке", async () => {
+    const s = setup();
+    const sur = await s.call("write.warehouse.create_surplus", {
+      warehouse: "Склад",
+      inventoryRef: INV,
+      lines: [line],
+    });
+    expect(sur.isError, sur.text.slice(0, 400)).toBeFalsy();
+    expect(sur.sc["payload"]).toMatchObject({
+      ДокументОснование: INV,
+      ДокументОснование_Type: "StandardODATA.Document_ИнвентаризацияЗапасов",
+    });
+    expect((sur.sc["payload"] as { Запасы: Array<Record<string, unknown>> }).Запасы[0]).toMatchObject({
+      Количество: 2,
+      Цена: 100,
+      Сумма: 200,
+    });
+    const inv = await s.call("write.warehouse.create_inventory", {
+      warehouse: "Склад",
+      lines: [{ nomenclatureRef: ITEM, factQuantity: 3, accountingQuantity: 2, price: 100 }],
+    });
+    expect((inv.sc["payload"] as { Запасы: Array<Record<string, unknown>> }).Запасы[0]).toMatchObject({
+      Количество: 3,
+      КоличествоУчет: 2,
+      Сумма: 300,
+      СуммаУчет: 200,
+    });
+    expect(s.posts).toEqual([]);
+  });
+
+  it.each([
+    [
+      "write.warehouse.create_transfer",
+      { fromWarehouse: "Склад", toWarehouse: "Склад", lines: [line] },
+      "совпадают",
+    ],
+    [
+      "write.warehouse.create_writeoff",
+      { warehouse: "Склад", expenseItem: "Порча", lines: [line] },
+      "expenseItem",
+    ],
+    [
+      "write.warehouse.create_transfer",
+      { fromWarehouse: "Склад", toWarehouse: "Магазин", status: "Принято", lines: [line] },
+      "status",
+    ],
+  ])("%s — отказ без записи", async (name, args, says) => {
+    const s = setup();
+    const r = await s.call(name, args as Record<string, unknown>);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(says);
+    expect(s.posts).toEqual([]);
+  });
+
+  it("сверка перемещения: расход со склада и приход на склад-получатель", async () => {
+    const fake = fake1C({}, { schema: "rtl30" });
+    const DOC = "aaaaaaaa-0000-4000-8000-000000000098";
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = decodeURIComponent(
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      );
+      const json = (v: unknown) =>
+        new Response(JSON.stringify(v), { headers: { "Content-Type": "application/json" } });
+      if (url.includes("Recorder="))
+        return json({
+          RecordSet: [
+            { RecordType: "Expense", СтруктурнаяЕдиница_Key: W, Номенклатура_Key: ITEM, Количество: 2 },
+            { RecordType: "Receipt", СтруктурнаяЕдиница_Key: W2, Номенклатура_Key: ITEM, Количество: 2 },
+          ],
+        });
+      if (url.includes(`Document_ПеремещениеЗапасов(guid'${DOC}')`))
+        return json({
+          Ref_Key: DOC,
+          СтруктурнаяЕдиница_Key: W,
+          СтруктурнаяЕдиницаПолучатель_Key: W2,
+          Запасы: [{ Номенклатура_Key: ITEM, Количество: 2 }],
+        });
+      return inner(input, init);
+    });
+    expect(
+      await verifyUnfStockMovements(fake.ctx.db(), "Document_ПеремещениеЗапасов", DOC, true),
+    ).toMatchObject({
+      movementsVerified: true,
+    });
+    vi.unstubAllGlobals();
   });
 });
