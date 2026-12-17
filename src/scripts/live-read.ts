@@ -12,6 +12,7 @@
  * проведённых документов — что субконто действительно приходят (dimensionsStatus), а не только что
  * ответ есть. Именно такой прогон нашёл, что на БП 3.0 записи регистра субконто не публикуют (#49).
  * Серверный отбор по полиморфному «Контрагент» банка и кассы (cast) — против прежнего отбора у себя, см. live-poly.ts.
+ * Розница и УНФ: ответы инструментов против прямого чтения регистров и документов, см. live-retail.ts.
  * Код возврата 1 — если хоть одна проверка не прошла.
  */
 import { randomBytes } from "node:crypto";
@@ -161,7 +162,11 @@ async function main(): Promise<number> {
 
     // Сам в список выше не попадает: регистр и поля обязательны. Берётся тот, что есть в конфигурации базы.
     let registerRead = { ok: false, text: "ни один из проверочных регистров не опубликован" };
-    for (const register of ["AccountingRegister_Хозрасчетный", "AccumulationRegister_ТоварыНаСкладах"]) {
+    for (const register of [
+      "AccountingRegister_Хозрасчетный",
+      "AccumulationRegister_ТоварыНаСкладах",
+      "AccumulationRegister_ЗапасыНаСкладах",
+    ]) {
       const r = await run("read.schema.read_register", {
         database: db,
         register,
@@ -257,6 +262,8 @@ async function main(): Promise<number> {
   }
   const { checkPolyCounterparty } = await import("./live-poly.js");
   for (const db of dbs) await checkPolyCounterparty(ctx, db, run, check, line, () => requestCount);
+  const { checkRetail } = await import("./live-retail.js");
+  for (const db of dbs) await checkRetail(ctx, db, run, check, line);
   check("ни одной попытки записи", blockedWrites.length === 0, blockedWrites.join(", "));
   if (http) {
     check("по HTTP видно только чтение", http.writeTools === 0, `инструментов записи: ${http.writeTools}`);
