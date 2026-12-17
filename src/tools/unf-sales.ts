@@ -18,17 +18,40 @@ import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.j
  * поставщиком, «Закупки», проводка Дт запасы Кт расчёты). Договор 1С не подставляет — его выбирает коннектор.
  */
 
-export type UnfGoodsKind = "purchase" | "shipment" | "returnFromCustomer" | "returnToSupplier";
+export type UnfGoodsKind =
+  | "purchase"
+  | "shipment"
+  | "returnFromCustomer"
+  | "returnToSupplier"
+  | "customerOrder"
+  | "invoice"
+  | "supplierOrder";
 
-const SPEC: Record<
-  UnfGoodsKind,
-  { set: string; operation: string; contract: string; label: string; basis?: string }
-> = {
+interface Spec {
+  set: string;
+  /** Вид операции; у счёта на оплату его нет. */
+  operation?: string;
+  contract: string;
+  label: string;
+  /** Документ-основание возврата. */
+  basis?: string;
+  /** Поле склада в шапке; у счёта склада нет. */
+  warehouseField?: string;
+  /** Номенклатура строки составная (Номенклатура + Номенклатура_Type) — заказ покупателя. */
+  compositeItem?: boolean;
+  /** Документ без движений по складу и расчётам: сверки после проведения нет. */
+  noMovements?: boolean;
+  /** Дата отгрузки или поступления в шапке: без неё заказ не проводится («Период не может быть пустым»). */
+  dueField?: string;
+}
+
+const SPEC: Record<UnfGoodsKind, Spec> = {
   purchase: {
     set: "Document_ПриходнаяНакладная",
     operation: "ПоступлениеОтПоставщика",
     contract: "СПоставщиком",
     label: "Приходная накладная",
+    warehouseField: "СтруктурнаяЕдиница_Key",
   },
   returnFromCustomer: {
     set: "Document_ПриходнаяНакладная",
@@ -36,12 +59,14 @@ const SPEC: Record<
     contract: "СПокупателем",
     label: "Приходная накладная (возврат от покупателя)",
     basis: "Document_РасходнаяНакладная",
+    warehouseField: "СтруктурнаяЕдиница_Key",
   },
   shipment: {
     set: "Document_РасходнаяНакладная",
     operation: "ПродажаПокупателю",
     contract: "СПокупателем",
     label: "Расходная накладная",
+    warehouseField: "СтруктурнаяЕдиница_Key",
   },
   returnToSupplier: {
     set: "Document_РасходнаяНакладная",
@@ -49,11 +74,45 @@ const SPEC: Record<
     contract: "СПоставщиком",
     label: "Расходная накладная (возврат поставщику)",
     basis: "Document_ПриходнаяНакладная",
+    warehouseField: "СтруктурнаяЕдиница_Key",
+  },
+  // Заказы и счёт (живая rtl, 17.12.2026): хозяйственную операцию, состояние, вид заказа, подразделение 1С ставит
+  // сама; номенклатура строки заказа покупателя — составная, без типа 1С строку оставляла пустой.
+  customerOrder: {
+    set: "Document_ЗаказПокупателя",
+    operation: "ЗаказНаПродажу",
+    contract: "СПокупателем",
+    label: "Заказ покупателя",
+    warehouseField: "СтруктурнаяЕдиницаРезерв_Key",
+    compositeItem: true,
+    noMovements: true,
+    dueField: "ДатаОтгрузки",
+  },
+  invoice: {
+    set: "Document_СчетНаОплату",
+    contract: "СПокупателем",
+    label: "Счёт на оплату",
+    noMovements: true,
+  },
+  supplierOrder: {
+    set: "Document_ЗаказПоставщику",
+    operation: "ЗаказНаЗакупку",
+    contract: "СПоставщиком",
+    label: "Заказ поставщику",
+    warehouseField: "СтруктурнаяЕдиницаРезерв_Key",
+    noMovements: true,
+    dueField: "ДатаПоступления",
   },
 };
 
-/** Наборы документов накладных Розницы — для допуска записи и проведения. */
+/** Наборы документов Розницы, которые создаёт коннектор, — для допуска записи, проведения и пометки. */
 export const UNF_GOODS_SETS = new Set(Object.values(SPEC).map((s) => s.set));
+/** Заказы и счёт: проведение без сверки движений (склад и расчёты они не меняют). */
+const NO_MOVEMENT_SETS = new Set(
+  Object.values(SPEC)
+    .filter((s) => s.noMovements)
+    .map((s) => s.set),
+);
 
 /** Ставка инструментов (НДС20…) → вид ставки и процент справочника «Ставки НДС» Розницы. */
 const RATE: Record<string, { kind: string; pct: number }> = {
@@ -215,7 +274,9 @@ export async function createUnfGoods(
     );
   const contract = await unfContract(conn, counterparty, org, spec.contract, input.contractRef);
   if (typeof contract !== "string") return contract;
-  const warehouse = await unfWarehouse(conn, input.warehouse);
+  if (!spec.warehouseField && input.warehouse)
+    return fail(`${spec.label} в Рознице без склада: уберите warehouse. Ничего не записано.`);
+  const warehouse = spec.warehouseField ? await unfWarehouse(conn, input.warehouse) : undefined;
   // Возврат: основание — накладная продажи (закупки) того же контрагента; с ним 1С уменьшает долг по ней, без него
   // записывает аванс (живая rtl, 17.12.2026: демо-возврат с основанием — «Долг» −175 по расходной накладной).
   const notes: string[] = [];
@@ -273,7 +334,9 @@ export async function createUnfGoods(
     return Object.fromEntries(
       Object.entries({
         LineNumber: String(i + 1),
-        Номенклатура_Key: String(item["Ref_Key"]),
+        ...(spec.compositeItem
+          ? { Номенклатура: String(item["Ref_Key"]), Номенклатура_Type: "StandardODATA.Catalog_Номенклатура" }
+          : { Номенклатура_Key: String(item["Ref_Key"]) }),
         Количество: l.quantity,
         Цена: l.price,
         Сумма: sum,
@@ -290,13 +353,16 @@ export async function createUnfGoods(
       }).filter(([, v]) => v !== undefined),
     );
   });
+  const date = await docDate(conn, input.date);
   const payload = {
-    Date: await docDate(conn, input.date),
-    ВидОперации: spec.operation,
+    Date: date,
+    // Дата отгрузки (поступления) — день документа: форма ставит её сама, через OData она пустая.
+    ...(spec.dueField ? { [spec.dueField]: `${date.slice(0, 10)}T00:00:00` } : {}),
+    ...(spec.operation ? { ВидОперации: spec.operation } : {}),
     Организация_Key: org,
     Контрагент_Key: counterparty,
     Договор_Key: contract,
-    СтруктурнаяЕдиница_Key: String(warehouse["Ref_Key"]),
+    ...(spec.warehouseField && warehouse ? { [spec.warehouseField]: String(warehouse["Ref_Key"]) } : {}),
     СуммаВключаетНДС: input.sumIncludesVat,
     ...basis,
     ...(input.comment ? { Комментарий: input.comment } : {}),
@@ -304,7 +370,7 @@ export async function createUnfGoods(
   };
   return createCore(conn, spec.set, payload, confirm, [
     ...notes,
-    `${spec.label}, склад «${String(warehouse["Description"])}». Хозяйственную операцию, подразделение и валюту 1С ` +
+    `${spec.label}${warehouse ? `, склад «${String(warehouse["Description"])}»` : ""}. Хозяйственную операцию, подразделение и валюту 1С ` +
       "заполняет при записи; документ создаётся непроведённым — провести: write.document.post_document.",
   ]);
 }
@@ -347,6 +413,10 @@ export async function verifyUnfGoodsMovements(
   post: boolean,
 ): Promise<Record<string, unknown> | undefined> {
   if (!UNF_GOODS_SETS.has(entitySet) || !(await unfRetail(conn))) return undefined;
+  if (NO_MOVEMENT_SETS.has(entitySet))
+    return {
+      movementsNote: "Заказ и счёт движений по складу и расчётам не делают: проверено состояние документа.",
+    };
   const id = guid(ref);
   const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(id)})?$format=json`);
   const move = MOVES[String(doc["ВидОперации"] ?? "")];

@@ -305,3 +305,43 @@ describe("сверка движений накладной Розницы", () =
     expect(r).toMatchObject({ movementsVerified: false });
   });
 });
+
+describe("заказы и счёт Розницы", () => {
+  it("заказ покупателя: номенклатура строки составная, склад резерва и дата отгрузки в шапке", async () => {
+    const s = setup();
+    const r = await s.call("write.sales.create_customer_order", { ...purchase, date: "2026-12-17" });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    const p = r.sc["payload"] as Record<string, unknown> & { Запасы: Array<Record<string, unknown>> };
+    expect(p).toMatchObject({
+      ВидОперации: "ЗаказНаПродажу",
+      Договор_Key: C2,
+      СтруктурнаяЕдиницаРезерв_Key: W,
+      ДатаОтгрузки: "2026-12-17T00:00:00",
+    });
+    expect(p).not.toHaveProperty("СтруктурнаяЕдиница_Key");
+    expect(p.Запасы[0]).toMatchObject({
+      Номенклатура: ITEM,
+      Номенклатура_Type: "StandardODATA.Catalog_Номенклатура",
+    });
+    expect(p.Запасы[0]).not.toHaveProperty("Номенклатура_Key");
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("заказ поставщику: дата поступления; счёт на оплату — без склада и вида операции, склад — отказ", async () => {
+    const s = setup();
+    const order = await s.call("write.purchase.create_supplier_order", { ...purchase, date: "2026-12-17" });
+    expect(order.sc["payload"]).toMatchObject({
+      ВидОперации: "ЗаказНаЗакупку",
+      Договор_Key: C1,
+      СтруктурнаяЕдиницаРезерв_Key: W,
+      ДатаПоступления: "2026-12-17T00:00:00",
+    });
+    const { warehouse: _w, ...noWarehouse } = purchase;
+    const inv = await s.call("write.sales.create_invoice", noWarehouse);
+    expect(inv.isError, inv.text.slice(0, 400)).toBeFalsy();
+    expect(inv.sc["payload"]).toMatchObject({ Договор_Key: C2 });
+    expect(inv.sc["payload"]).not.toHaveProperty("ВидОперации");
+    expect(inv.sc["payload"]).not.toHaveProperty("СтруктурнаяЕдиница_Key");
+    expect(s.posts).toEqual([]);
+  });
+});

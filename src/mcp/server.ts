@@ -706,6 +706,12 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: published("Document_РасходнаяНакладная"),
   },
+  "write.sales.create_customer_order": { applies: () => true, ready: published("Document_ЗаказПокупателя") },
+  "write.sales.create_invoice": { applies: () => true, ready: published("Document_СчетНаОплату") },
+  "write.purchase.create_supplier_order": {
+    applies: () => true,
+    ready: published("Document_ЗаказПоставщику"),
+  },
   "write.document.post_document": {
     applies: (a) => UNF_GOODS_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
@@ -723,7 +729,8 @@ const UNF_WRITE_HINT =
   "(write.catalog.create_contract), номенклатура (create_nomenclature, update_nomenclature), группы и папки " +
   "(write.counterparty.create_group, set_group; write.entity.create_folder, move_to_folder для контрагентов и " +
   "номенклатуры), накладные (write.purchase.create_purchase, write.sales.create_shipment, " +
-  "write.warehouse.create_return_from_customer, create_return_to_supplier; проведение — " +
+  "write.warehouse.create_return_from_customer, create_return_to_supplier), заказы и счёт " +
+  "(write.sales.create_customer_order, create_invoice; write.purchase.create_supplier_order; проведение — " +
   "write.document.post_document) и пометка на удаление этих справочников и документов (write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */

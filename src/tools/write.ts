@@ -3693,6 +3693,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     }) =>
       guard("write.sales.create_invoice", async () => {
         const conn = ctx.db(database);
+        const unf = await unfGoods(
+          conn,
+          "invoice",
+          { organization, counterpartyRef, contractRef, date, sumIncludesVat, lines, confirm },
+          { ...ut, orgBankAccount },
+        );
+        if (unf) return unf;
         const trade = await tradeSales(conn, "invoice", {
           ...ut,
           organization,
@@ -5006,6 +5013,25 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       (a) =>
         guard(name, async () => {
           const conn = ctx.db(a.database);
+          const {
+            database: _db,
+            organization,
+            counterpartyRef,
+            contractRef,
+            warehouse,
+            date,
+            sumIncludesVat,
+            lines,
+            confirm,
+            ...other
+          } = a;
+          const unf = await unfGoods(
+            conn,
+            kind,
+            { organization, counterpartyRef, contractRef, warehouse, date, sumIncludesVat, lines, confirm },
+            other,
+          );
+          if (unf) return unf;
           const trade = await tradeSales(conn, kind, a);
           if (trade) return trade;
           return fail(
