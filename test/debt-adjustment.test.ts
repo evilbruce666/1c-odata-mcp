@@ -29,6 +29,11 @@ const SALE = "aaaaaaaa-0000-4000-8000-00000000dd01";
 const PURCHASE = "aaaaaaaa-0000-4000-8000-00000000dd02";
 const CASH_IN = "aaaaaaaa-0000-4000-8000-00000000dd03";
 const DOC = "aaaaaaaa-0000-4000-8000-00000000de01";
+const A_USD = "aaaaaaaa-0000-4000-8000-00000000dc05";
+const USD = "aaaaaaaa-0000-4000-8000-00000000cc01";
+const OBJ_A2 = "aaaaaaaa-0000-4000-8000-00000000d0a3";
+const A2 = "aaaaaaaa-0000-4000-8000-00000000da03";
+const SALE_USD = "aaaaaaaa-0000-4000-8000-00000000dd04";
 const TOOL = "write.money.create_debt_adjustment";
 
 const contract = (Ref_Key: string, owner: string, kind: string) => ({
@@ -46,6 +51,8 @@ const CONTRACTS = [
   contract(A_SUP, A, "СПоставщиком"),
   contract(B_BUY, B, "СПокупателем"),
   contract(B_SUP, B, "СПоставщиком"),
+  // Валютный договор: в Бухгалтерии — валюта взаиморасчётов, в Рознице — валюта расчётов.
+  { ...contract(A_USD, A, "СПокупателем"), ВалютаВзаиморасчетов_Key: USD, ВалютаРасчетов_Key: USD },
 ];
 const object = (Ref_Key: string, partner: string, type: string) => ({
   Ref_Key,
@@ -59,6 +66,12 @@ const OBJECTS = [
   object(OBJ_A_CLIENT, PA, "РасчетыСКлиентом"),
   object(OBJ_A_SUPPLIER, PA, "РасчетыСПоставщиком"),
   object(OBJ_B_CLIENT, PB, "РасчетыСКлиентом"),
+  // Объект второго юрлица того же партнёра A.
+  {
+    ...object(OBJ_A2, PA, "РасчетыСКлиентом"),
+    Контрагент: A2,
+    Контрагент_Type: "StandardODATA.Catalog_Контрагенты",
+  },
 ];
 const unfDoc = (Ref_Key: string, counterparty: string, contractRef: string, payment = false) => ({
   Ref_Key,
@@ -101,7 +114,8 @@ function setup(schema: FakeSchema, o: { movements?: number[]; timeout?: boolean 
           const ref = /guid'([0-9a-f-]{36})'/.exec(filter)?.[1] ?? "";
           return OBJECTS.filter((x) => x.Ref_Key === by[ref]);
         }
-        if (q.base === "Document_РасходнаяНакладная") return [unfDoc(SALE, A, A_BUY)];
+        if (q.base === "Document_РасходнаяНакладная")
+          return [unfDoc(SALE, A, A_BUY), unfDoc(SALE_USD, A, A_USD)];
         if (q.base === "Document_ПриходнаяНакладная") return [unfDoc(PURCHASE, B, B_SUP)];
         if (q.base === "Document_ПоступлениеВКассу") return [unfDoc(CASH_IN, A, A_BUY, true)];
         if (
@@ -315,6 +329,54 @@ describe("Бухгалтерия: Корректировка долга", () => 
     expect(confirmed.isError).toBe(true);
     const status = await s.call("write.operation.status", { operationId });
     expect(status.sc["status"]).toBe("found_reconciled");
+  });
+});
+
+describe("ревью 1.5.0: атрибуты объекта строки сверяются до записи", () => {
+  // Раньше тесты давали только объекты «своего» контрагента, рублёвые договоры и документы нужной стороны — дыры
+  // проверок не было видно (ревью ed85b74..b40344a, пункты 1–3).
+  it("Бухгалтерия: валютный договор — отказ (курс не подбирается)", async () => {
+    const s = setup("bp30");
+    const r = await s.call(TOOL, {
+      operation: "transfer",
+      balance: "customer_debt",
+      from: side(A, [{ contractRef: A_USD, amount: 10, toContractRef: B_BUY }]),
+      to: { counterpartyRef: B },
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("в валюте");
+  });
+
+  it("УТ: объект расчётов другого юрлица того же партнёра — отказ", async () => {
+    const s = setup("ut11");
+    const r = await s.call(TOOL, {
+      operation: "transfer",
+      balance: "customer_debt",
+      from: side(A, [{ documentRef: OBJ_A2, amount: 1, toContractRef: B_BUY }]),
+      to: { counterpartyRef: B },
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("другого контрагента");
+  });
+
+  it("Розница: документ не той стороны — отказ; валюту без справочника «Валюты» — заметка", async () => {
+    const s = setup("rtl30");
+    const side1 = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(B, [{ documentRef: PURCHASE, amount: 1 }]),
+      creditor: side(B, [{ documentRef: PURCHASE, amount: 1 }]),
+    });
+    expect(side1.isError).toBe(true);
+    expect(side1.text).toContain("расчёты поставщика");
+    // Справочник «Валюты» в Рознице не опубликован (живая rtl и снимок): валюту не с чем сравнить — заметка, не отказ.
+    const usd = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(A, [{ documentRef: SALE_USD, amount: 1 }]),
+      creditor: side(B, [{ documentRef: PURCHASE, amount: 1 }]),
+    });
+    expect(usd.isError, usd.text.slice(0, 300)).toBeFalsy();
+    expect(JSON.stringify(usd.sc["notes"])).toContain("Валюта договоров не проверена");
+    expect(s.posts).toEqual([]);
   });
 });
 

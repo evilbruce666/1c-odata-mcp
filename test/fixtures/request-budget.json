@@ -77,7 +77,7 @@
   "write.money.create_bank_writeoff": 3,
   "write.money.create_cash_payment": 1,
   "write.money.create_cash_receipt": 1,
-  "write.money.create_debt_adjustment": 13,
+  "write.money.create_debt_adjustment": 15,
   "write.money.create_payment": 10,
   "write.money.create_payment_request": 0,
   "write.money.create_payout_order": 5,

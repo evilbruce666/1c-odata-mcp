@@ -131,7 +131,7 @@ const ARGS: Record<string, Record<string, unknown>> = {
 const RETAIL_ONLY = new Set(["write.catalog.create_characteristic"]);
 /**
  * Свой тест сверки: корректировке долга нужны договоры с покупателем и поставщиком, а синтетика снимка отдаёт
- * договор «Прочее» — сверка после таймаута во всех трёх конфигурациях в test/debt-adjustment.test.ts.
+ * договор «Прочее» — сверка после таймаута — в test/debt-adjustment.test.ts (снимок БП).
  */
 const OWN_RECONCILE = new Set(["write.money.create_debt_adjustment"]);
 const UT_TOOLS = new Set([
