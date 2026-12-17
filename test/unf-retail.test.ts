@@ -309,3 +309,56 @@ describe("Розница: склады и остатки", () => {
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: остатки денег", () => {
+  it("кассы и счета из одного регистра, кассы ККМ, эквайринг — в пути; суммы управленческие", async () => {
+    const BANK = "bbbbbbbb-0000-4000-8000-000000000001";
+    const CASH = "bbbbbbbb-0000-4000-8000-000000000002";
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.fn !== "Balance") return undefined;
+          if (q.base === "AccumulationRegister_ДенежныеСредства")
+            return [
+              {
+                ТипДенежныхСредств: "Безналичные",
+                БанковскийСчетКасса: BANK,
+                БанковскийСчетКасса_Type: "StandardODATA.Catalog_БанковскиеСчета",
+                Валюта_Key: id,
+                СуммаBalance: 1000,
+                СуммаВалBalance: 1000,
+              },
+              {
+                ТипДенежныхСредств: "Наличные",
+                БанковскийСчетКасса: CASH,
+                БанковскийСчетКасса_Type: "StandardODATA.Catalog_Кассы",
+                Валюта_Key: id,
+                СуммаBalance: 200,
+                СуммаВалBalance: 200,
+              },
+            ];
+          if (q.base === "AccumulationRegister_ДенежныеСредстваВКассахККМ")
+            return [{ КассаККМ_Key: id, СуммаBalance: 30, СуммаВалBalance: 30 }];
+          if (q.base === "AccumulationRegister_РасчетыПоЭквайрингу")
+            return [{ ЭквайринговыйТерминал_Key: id, СуммаBalance: 7, СуммаВалBalance: 7 }];
+          return [];
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const r = await tools["read.analytics.get_cash_balance"]!.handler({}, {});
+    const text = r.content?.map((c) => c.text).join("") ?? "";
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as {
+      available: number;
+      inTransit: number;
+      balances: Array<{ kind: string }>;
+    };
+    expect(out.available).toBe(1230);
+    expect(out.inTransit).toBe(7);
+    expect(out.balances.map((b) => b.kind)).toEqual(["bank", "cash", "pos", "transit"]);
+    expect(fake.violations).toEqual([]);
+  });
+});

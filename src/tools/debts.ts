@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { withoutAccounting } from "../odata/configuration.js";
+import { unfRetail, withoutAccounting } from "../odata/configuration.js";
 import { tradeCashBalance, tradeCashPublished } from "../odata/trade-cash.js";
 import { z } from "zod";
 import { callPageStart } from "../odata/call-context.js";
@@ -17,7 +17,7 @@ import {
   type Account,
 } from "../odata/accounting.js";
 import { collectDocuments, fetchAllForAggregation } from "../odata/aggregate.js";
-import { refuseOnTrade, refuseOnUnfPending, requireEntity } from "../odata/publication.js";
+import { refuseOnTrade, requireEntity } from "../odata/publication.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import {
   addDays,
@@ -815,7 +815,7 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
         "(спецсчета, депозиты), 57 (переводы в пути, эквайринг) из регистра Хозрасчетный — по каждому " +
         "банковскому счёту и кассе, итоги available (50+51+52), special (55), inTransit (57). Для валютных " +
         "счетов — сумма в валюте. asOf=YYYY-MM-DD — остатки на конец даты; без него — текущие. В Управлении торговлей " +
-        "(нет Хозрасчётного) — остатки регистров денежных средств: расчётные счета, кассы, кассы ККМ (available) и " +
+        "(нет Хозрасчётного), Рознице 3.0 и УНФ — остатки регистров денежных средств: расчётные счета, кассы, кассы ККМ (available) и " +
         "деньги в пути (inTransit), source=registers." +
         " " +
         "Это остаток на дату; приход и расход за период — get_cashflow, на что пришли и ушли деньги — get_payments_breakdown.",
@@ -832,7 +832,18 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
         // Тот же факт в Управлении торговлей хранится в регистрах денежных средств, а не на счетах 50–57. Регистров
         // склада и продаж для этого не нужно: без них база с одними денежными регистрами получала совет опубликовать
         // Хозрасчётный (ревью).
-        await refuseOnUnfPending(conn, "Остатки денег");
+        // Розница и УНФ: свои регистры денег (кассы и счета в одном регистре, эквайринг).
+        if (await unfRetail(conn)) {
+          const org = await orgKeyOf(conn, organization);
+          return ok(
+            await tradeCashBalance(conn, {
+              organizationRef: org.key,
+              organizationName: org.name,
+              asOf,
+              unf: true,
+            }),
+          );
+        }
         if ((await withoutAccounting(conn)) && (await tradeCashPublished(conn))) {
           const org = await orgKeyOf(conn, organization);
           return ok(
