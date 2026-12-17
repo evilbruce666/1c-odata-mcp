@@ -764,6 +764,9 @@ const TRADE_MONEY_FIELDS = [
 ];
 const OPTIONAL_OMIT: Record<string, string[]> = {
   "read.analytics.get_deal_history": ["dealKey"], // взаимоисключающий с contractRef
+  // Штрихкод: регистр есть не во всех снимках, синтетика не проходит формат — свои тесты в barcode-write.test.ts.
+  "write.catalog.create_nomenclature": ["barcode"],
+  "write.catalog.update_nomenclature": ["barcode"],
   "write.document.copy_document": ["lines"], // правки строк по номеру, не новые строки
   // Строки по нескольким договорам и суммы строк — свои тесты на схеме БП 3.0 (bp-other-operations,
   // existing-bank-settlement): синтетический массив здесь не проходит схему аргументов.

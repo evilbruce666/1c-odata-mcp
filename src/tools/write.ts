@@ -1,4 +1,5 @@
 import { createUnfAdvanceReport, createUnfInvoice, verifyUnfDocMovements } from "./unf-docs.js";
+import { BARCODE_RE, barcodeOwners, barcodeRefusal, writeBarcode } from "./barcode-write.js";
 import {
   addUnfLine,
   copyUnfDocument,
@@ -26,7 +27,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { writableHint } from "../config/env.js";
-import { ok, fail, guard, databaseField, organizationField } from "./_shared.js";
+import { ok, fail, guard, databaseField, organizationField, withContent } from "./_shared.js";
 import { CATALOGS, WRITE_DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { requirePublished, requireEntity } from "../odata/publication.js";
@@ -46,7 +47,7 @@ import {
   type ContactKinds,
 } from "../odata/refdata.js";
 import { fetchAll } from "../odata/pagination.js";
-import { and, buildQuery, cmp, contains, odataGuid, odataString, or } from "../odata/query.js";
+import { and, buildQuery, cmp, contains, odataGuid, odataString, or, refGuid } from "../odata/query.js";
 import type { ODataEntity } from "../types/odata.js";
 import {
   createResultSchema,
@@ -1689,6 +1690,32 @@ const baseLineShape = {
     .describe("Управление торговлей: Ref_Key серии номенклатуры (там, где документ УТ её принимает)"),
 };
 
+/** Штрихкод позиции (create_nomenclature, update_nomenclature). */
+const barcodeField = z.string().trim().regex(BARCODE_RE, "печатные символы без пробелов, до 200").optional();
+
+/** Другая непомеченная позиция с тем же артикулом — текст отказа (решение владельца 17.12.2026: только по uniqueArticle). */
+async function articleTwin(
+  conn: Connection,
+  set: string,
+  article: string,
+  self?: string,
+): Promise<string | undefined> {
+  const { value } = await conn.client.getCollection<ODataEntity>(
+    `${set}${buildQuery({
+      filter: and(cmp("Артикул", "eq", odataString(article)), "DeletionMark eq false"),
+      select: ["Ref_Key", "Description"],
+      top: 5,
+    })}`,
+  );
+  const others = value.filter(
+    (r) => String(r["Ref_Key"]).toLowerCase() !== (self ? refGuid(self).toLowerCase() : ""),
+  );
+  return others.length
+    ? `Артикул «${article}» уже у ${others.map((r) => `«${String(r["Description"])}» (${String(r["Ref_Key"])})`).join(", ")}. ` +
+        "Ничего не записано."
+    : undefined;
+}
+
 /** Позиция документа продажи: со счетами доходов/расходов на строку. */
 const saleLine = z.object({
   ...baseLineShape,
@@ -3312,6 +3339,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Розница и УНФ: Ref_Key товара или услуги, с которой взять счета учёта (без него — из папки folder, если у " +
               "всех позиций того же типа там одни счета; иначе отказ)",
           ),
+        barcode: barcodeField.describe(
+          "Розница и Управление торговлей: штрихкод позиции — после создания пишется в регистр «Штрихкоды номенклатуры». " +
+            "Штрихкод у другой позиции — отказ до записи",
+        ),
+        uniqueArticle: z
+          .boolean()
+          .optional()
+          .describe(
+            "true — отказ, если позиция с таким артикулом (article) уже есть; без него дубль артикула не проверяется",
+          ),
         confirm: confirmField,
       }),
       outputSchema: createResultSchema,
@@ -3327,38 +3364,89 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       unit,
       vatRate,
       accountsFromRef,
+      barcode,
+      uniqueArticle,
       confirm,
+      ...rest
     }) =>
       guard("write.catalog.create_nomenclature", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.nomenclature, "Номенклатура");
-        const parentRef = await folderRefOf(conn, set, folder);
-        if (await unfRetail(conn))
-          return createUnfNomenclature(
-            conn,
-            set,
-            { name, fullName, article, parentRef, isService, kind, unit, vatRate, accountsFromRef },
-            confirm,
-          );
-        if (accountsFromRef)
-          return fail(
-            "accountsFromRef — только для Розницы и УНФ: здесь счета учёта ставит сама 1С. Ничего не создано.",
-          );
-        if (await tradeNomenclatureSchema(conn, set))
-          return createTradeNomenclature(
-            conn,
-            set,
-            { name, fullName, article, parentRef, isService, kind, unit, vatRate },
-            confirm,
-          );
-        const payload = clean({
-          Description: name,
-          НаименованиеПолное: fullName,
-          Артикул: article,
-          Parent_Key: parentRef,
-          ...(isService ? { Услуга: true } : {}),
-        });
-        return createOrPreview(conn, set, payload, confirm);
+        // Повтор подтверждения: позиция, которой предпросмотр назначил ссылку, уже создана — это она же, не двойник.
+        const opId = (rest as { operationId?: unknown }).operationId;
+        const own =
+          (uniqueArticle || barcode) && confirm && typeof opId === "string"
+            ? (await conn.client.operationEntry(opId))?.refKey
+            : undefined;
+        if (uniqueArticle && article?.trim()) {
+          const twin = await articleTwin(conn, set, article.trim(), own);
+          if (twin) return fail(twin);
+        }
+        if (barcode) {
+          const refusal = await barcodeRefusal(conn, barcode, own);
+          if (refusal) return fail(refusal);
+        }
+        const created = await createNomenclatureCore();
+        if (!barcode || created.isError) return created;
+        const sc = created.structuredContent as Record<string, unknown>;
+        const notes = (sc["notes"] as string[] | undefined) ?? [];
+        if (!confirm)
+          return withContent(created, {
+            ...sc,
+            notes: [
+              ...notes,
+              `После создания позиции штрихкод ${barcode} запишется в регистр «Штрихкоды номенклатуры».`,
+            ],
+          });
+        const ref = String(sc["ref"] ?? "");
+        try {
+          const state = await writeBarcode(conn, barcode, ref);
+          return withContent(created, {
+            ...sc,
+            notes: [
+              ...notes,
+              state === "written" ? `Штрихкод ${barcode} записан.` : `Штрихкод ${barcode} у позиции уже был.`,
+            ],
+          });
+        } catch (e) {
+          // Позиция уже создана: без этого текста агент сделал бы новый предпросмотр и вторую позицию.
+          throw new ODataError({
+            kind: e instanceof ODataError ? e.kind : "unknown",
+            message:
+              `Номенклатура создана (${ref}), но штрихкод ${barcode} не записан: ${e instanceof Error ? e.message : String(e)}. ` +
+              "Повторите подтверждение с тем же operationId и аргументами — позиция не задвоится, а штрихкод запишется. " +
+              "Новый предпросмотр не делайте.",
+          });
+        }
+        async function createNomenclatureCore() {
+          const parentRef = await folderRefOf(conn, set, folder);
+          if (await unfRetail(conn))
+            return createUnfNomenclature(
+              conn,
+              set,
+              { name, fullName, article, parentRef, isService, kind, unit, vatRate, accountsFromRef },
+              confirm,
+            );
+          if (accountsFromRef)
+            return fail(
+              "accountsFromRef — только для Розницы и УНФ: здесь счета учёта ставит сама 1С. Ничего не создано.",
+            );
+          if (await tradeNomenclatureSchema(conn, set))
+            return createTradeNomenclature(
+              conn,
+              set,
+              { name, fullName, article, parentRef, isService, kind, unit, vatRate },
+              confirm,
+            );
+          const payload = clean({
+            Description: name,
+            НаименованиеПолное: fullName,
+            Артикул: article,
+            Parent_Key: parentRef,
+            ...(isService ? { Услуга: true } : {}),
+          });
+          return createOrPreview(conn, set, payload, confirm);
+        }
       }),
   );
 
@@ -4159,17 +4247,54 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         name: z.string().optional().describe("Новое наименование (Description)"),
         fullName: z.string().optional().describe("Полное наименование"),
         article: z.string().optional().describe("Артикул"),
+        barcode: barcodeField.describe(
+          "Розница и Управление торговлей: добавить позиции штрихкод (регистр «Штрихкоды номенклатуры»; прежние " +
+            "штрихкоды остаются). Штрихкод у другой позиции — отказ; уже у этой — ничего не пишется",
+        ),
+        uniqueArticle: z
+          .boolean()
+          .optional()
+          .describe(
+            "true — отказ, если article уже у другой позиции; без него дубль артикула не проверяется",
+          ),
         confirm: confirmField,
       }),
       outputSchema: patchResultSchema,
     },
-    ({ database, ref, name, fullName, article, confirm }) =>
+    ({ database, ref, name, fullName, article, barcode, uniqueArticle, confirm }) =>
       guard("write.catalog.update_nomenclature", async () => {
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.nomenclature, "Справочник «Номенклатура»");
         const fields = clean({ Description: name, НаименованиеПолное: fullName, Артикул: article });
-        if (Object.keys(fields).length === 0) return fail("Не задано ни одного поля для изменения.");
-        return patchOrPreview(conn, set, ref, fields, confirm);
+        if (Object.keys(fields).length === 0 && !barcode)
+          return fail("Не задано ни одного поля для изменения.");
+        if (uniqueArticle && article?.trim()) {
+          const twin = await articleTwin(conn, set, article.trim(), ref);
+          if (twin) return fail(twin);
+        }
+        if (!barcode) return patchOrPreview(conn, set, ref, fields, confirm);
+        const refusal = await barcodeRefusal(conn, barcode, refGuid(ref));
+        if (refusal) return fail(refusal);
+        const had = (await barcodeOwners(conn, barcode)).includes(refGuid(ref).toLowerCase());
+        const barcodeNote = had
+          ? `Штрихкод ${barcode} у позиции уже есть — не пишется.`
+          : `Штрихкод ${barcode} ${confirm ? "записан" : "запишется"} в регистр «Штрихкоды номенклатуры».`;
+        // Поля позиции — как раньше; штрихкод — отдельная запись регистра после них.
+        const patched = Object.keys(fields).length
+          ? await patchOrPreview(conn, set, ref, fields, confirm)
+          : ok({
+              ...(confirm ? { updated: true } : { dryRun: true }),
+              database: conn.cfg.name,
+              entitySet: set,
+              ref: refGuid(ref),
+            });
+        if (patched.isError) return patched;
+        if (confirm && !had) await writeBarcode(conn, barcode, refGuid(ref));
+        const sc = patched.structuredContent as Record<string, unknown>;
+        return withContent(patched, {
+          ...sc,
+          notes: [...((sc["notes"] as string[] | undefined) ?? []), barcodeNote],
+        });
       }),
   );
 

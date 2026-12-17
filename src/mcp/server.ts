@@ -1098,7 +1098,11 @@ export function createServer(ctx: ServerContext): McpServer {
       // Создание с шагом после POST (makeMain: сделать счёт или контакт основным у владельца): повтор идёт через
       // инструмент — создание ответит из журнала или найдёт объект по ссылке, а шаг у владельца выполнится снова
       // (он идемпотентен). Раньше ответ из журнала шаг пропускал молча (ревью 1.1).
-      const sideEffect = POST_CREATE_STEP.has(name) && args.makeMain === true;
+      // Второй шаг после создания (основной счёт, штрихкод): ответ из журнала его бы пропустил — повтор идёт в
+      // инструмент, а тот берёт созданный объект из журнала и доделывает шаг.
+      const sideEffect =
+        (POST_CREATE_STEP.has(name) && args.makeMain === true) ||
+        (name === "write.catalog.create_nomenclature" && typeof args.barcode === "string");
       if (args.confirm === true && operationId) {
         let replay: CallToolResult | undefined;
         const checked = await guard(name, async () => {

@@ -4,7 +4,7 @@ import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
 
 /**
  * Поиск номенклатуры по штрихкоду — read.catalog.list_items(barcode): регистр сведений «Штрихкоды номенклатуры»
- * (живая УТ utm, 17.12.2026: опубликован; в Рознице и БП есть в конфигурации, в тестовых публикациях — нет).
+ * (живая УТ utm и Розница rtl, 17.12.2026: опубликован; в БП есть в конфигурации, в тестовой публикации — нет).
  */
 
 const ITEM = "aaaaaaaa-0000-4000-8000-000000000101";
@@ -81,15 +81,29 @@ describe("поиск номенклатуры по штрихкоду", () => {
     expect((res.json()["items"] as Array<{ barcodeMatches: unknown[] }>)[0]!.barcodeMatches).toEqual([{}]);
   });
 
-  it.each(["rtl30", "bp30"] as const)(
-    "%s: регистр не опубликован — отказ с подсказкой про «Состав»",
-    async (schema) => {
-      const { r, text } = await setup(schema).call({ barcode: "1" });
-      expect(r.isError).toBe(true);
-      expect(text).toContain("Штрихкоды номенклатуры");
-      expect(text).toContain("Состав");
-    },
-  );
+  it("bp30: регистр не опубликован — отказ с подсказкой про «Состав»", async () => {
+    const { r, text } = await setup("bp30").call({ barcode: "1" });
+    expect(r.isError).toBe(true);
+    expect(text).toContain("Штрихкоды номенклатуры");
+    expect(text).toContain("Состав");
+  });
+
+  it("Розница: регистр опубликован — позиция по штрихкоду (у Розницы в ключе ещё партия и единица)", async () => {
+    const { fake, call } = setup("rtl30", (q) => {
+      if (q.base === "InformationRegister_ШтрихкодыНоменклатуры")
+        return [{ Номенклатура_Key: ITEM, Характеристика_Key: CHAR }];
+      if (q.base === "Catalog_Номенклатура" && (q.params.get("$filter") ?? "").includes(ITEM))
+        return [{ Ref_Key: ITEM, Description: "Туфли", IsFolder: false, DeletionMark: false }];
+      return undefined;
+    });
+    const { r, text, json } = await call({ barcode: "2000009990048" });
+    expect(r.isError, text).toBeFalsy();
+    expect(json()).toMatchObject({
+      count: 1,
+      items: [{ ref: ITEM, barcodeMatches: [{ characteristicRef: CHAR }] }],
+    });
+    expect(fake.violations).toEqual([]);
+  });
 
   it("barcode вместе с query или group — отказ", async () => {
     const { r, text } = await setup("ut11").call({ barcode: "1", query: "футболка" });

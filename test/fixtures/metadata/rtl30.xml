@@ -64423,8 +64423,97 @@
 						Type="StandardODATA.Catalog_СтраныМира"
 						Multiplicity="0..1"/>
 			</Association>
+			<EntityType Name="InformationRegister_ШтрихкодыНоменклатуры">
+				<Key>
+					<PropertyRef Name="Штрихкод"/>
+					<PropertyRef Name="Номенклатура_Key"/>
+					<PropertyRef Name="Характеристика_Key"/>
+					<PropertyRef Name="Партия_Key"/>
+					<PropertyRef Name="ЕдиницаИзмерения_Key"/>
+				</Key>
+				<Property Name="Штрихкод"
+						Type="Edm.String"
+						Nullable="false"/>
+				<Property Name="Номенклатура_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="Характеристика_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="Партия_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="ЕдиницаИзмерения_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="УсловиеПредоставленияСкидки_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<NavigationProperty Name="Номенклатура"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_Номенклатура"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="Характеристика"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_Характеристика"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="Партия"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_Партия"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="ЕдиницаИзмерения"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_ЕдиницаИзмерения"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="УсловиеПредоставленияСкидки"
+						Relationship="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры_УсловиеПредоставленияСкидки"
+						FromRole="Begin"
+						ToRole="End"/>
+			</EntityType>
+			<Association Name="InformationRegister_ШтрихкодыНоменклатуры_Номенклатура">
+				<End Role="Begin"
+						Type="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_Номенклатура"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="InformationRegister_ШтрихкодыНоменклатуры_Характеристика">
+				<End Role="Begin"
+						Type="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_ХарактеристикиНоменклатуры"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="InformationRegister_ШтрихкодыНоменклатуры_Партия">
+				<End Role="Begin"
+						Type="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_ПартииНоменклатуры"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="InformationRegister_ШтрихкодыНоменклатуры_ЕдиницаИзмерения">
+				<End Role="Begin"
+						Type="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_ЕдиницыИзмерения"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="InformationRegister_ШтрихкодыНоменклатуры_УсловиеПредоставленияСкидки">
+				<End Role="Begin"
+						Type="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_УсловияПредоставленияСкидокНаценок"
+						Multiplicity="0..1"/>
+			</Association>
 			<EntityContainer Name="EnterpriseV8"
 					m:IsDefaultEntityContainer="true">
+				<EntitySet Name="InformationRegister_ШтрихкодыНоменклатуры"
+						EntityType="StandardODATA.InformationRegister_ШтрихкодыНоменклатуры"/>
 				<EntitySet Name="AccountingRegister_Управленческий"
 						EntityType="StandardODATA.AccountingRegister_Управленческий"/>
 				<EntitySet Name="AccountingRegister_Управленческий_RecordType"
