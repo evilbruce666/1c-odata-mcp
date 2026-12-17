@@ -36,6 +36,11 @@ const ARGS: Record<string, Record<string, unknown>> = {
   },
   "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
   "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
+  "write.money.create_debt_adjustment": {
+    operation: "offset",
+    debtor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
+    creditor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
+  },
   "write.warehouse.create_assembly": {
     warehouse: id,
     kitRef: id,
@@ -124,6 +129,11 @@ const ARGS: Record<string, Record<string, unknown>> = {
 /** Инструменты Управления торговлей: в Бухгалтерии они законно отказывают, их журнал проверяется на снимке УТ. */
 /** Пишут только в Рознице (в Бухгалтерии и УТ — отказ): сверка после таймаута — в test/supplier-catalogs.test.ts. */
 const RETAIL_ONLY = new Set(["write.catalog.create_characteristic"]);
+/**
+ * Свой тест сверки: корректировке долга нужны договоры с покупателем и поставщиком, а синтетика снимка отдаёт
+ * договор «Прочее» — сверка после таймаута во всех трёх конфигурациях в test/debt-adjustment.test.ts.
+ */
+const OWN_RECONCILE = new Set(["write.money.create_debt_adjustment"]);
 const UT_TOOLS = new Set([
   "write.sales.create_customer_order",
   "write.purchase.create_supplier_order",
@@ -229,30 +239,33 @@ describe("сверка записи после потерянного ответ
     expect(journaled.filter((name) => !ARGS[name])).toEqual([]);
   });
 
-  it.each(journaled.filter((name) => ARGS[name] && !RETAIL_ONLY.has(name)))("%s", async (name) => {
-    const { conn, tools } = setup(UT_TOOLS.has(name) ? "ut11" : "bp30");
-    const args = ARGS[name]!;
-    const preview = await tools[name]!.handler({ ...args, confirm: false }, {});
-    expect(preview.isError, preview.content?.[0]?.text).not.toBe(true);
-    const operationId = preview.structuredContent?.["operationId"];
-    expect(typeof operationId).toBe("string");
+  it.each(journaled.filter((name) => ARGS[name] && !RETAIL_ONLY.has(name) && !OWN_RECONCILE.has(name)))(
+    "%s",
+    async (name) => {
+      const { conn, tools } = setup(UT_TOOLS.has(name) ? "ut11" : "bp30");
+      const args = ARGS[name]!;
+      const preview = await tools[name]!.handler({ ...args, confirm: false }, {});
+      expect(preview.isError, preview.content?.[0]?.text).not.toBe(true);
+      const operationId = preview.structuredContent?.["operationId"];
+      expect(typeof operationId).toBe("string");
 
-    const confirmed = await tools[name]!.handler({ ...args, confirm: true, operationId }, {});
-    expect(confirmed.isError).toBe(true);
+      const confirmed = await tools[name]!.handler({ ...args, confirm: true, operationId }, {});
+      expect(confirmed.isError).toBe(true);
 
-    const entry = await conn.client.operationEntry(String(operationId));
-    expect(entry?.state).toBe("outcome_unknown");
-    expect(
-      entry?.refKey !== undefined || entry?.check !== undefined,
-      "в журнале нет ни назначенного Ref_Key, ни проверки — после таймаута операцию не сверить",
-    ).toBe(true);
+      const entry = await conn.client.operationEntry(String(operationId));
+      expect(entry?.state).toBe("outcome_unknown");
+      expect(
+        entry?.refKey !== undefined || entry?.check !== undefined,
+        "в журнале нет ни назначенного Ref_Key, ни проверки — после таймаута операцию не сверить",
+      ).toBe(true);
 
-    // Объект в 1С есть (GET отвечает): созданное по назначенному Ref_Key статус должен найти.
-    const status = await tools["write.operation.status"]!.handler({ operationId }, {});
-    const state = status.structuredContent?.["status"];
-    if (entry?.refKey) expect(state).toBe("found_reconciled");
-    else expect(["found_reconciled", "not_found", "unverifiable"]).toContain(state);
-  });
+      // Объект в 1С есть (GET отвечает): созданное по назначенному Ref_Key статус должен найти.
+      const status = await tools["write.operation.status"]!.handler({ operationId }, {});
+      const state = status.structuredContent?.["status"];
+      if (entry?.refKey) expect(state).toBe("found_reconciled");
+      else expect(["found_reconciled", "not_found", "unverifiable"]).toContain(state);
+    },
+  );
 
   it("самопроверка: запись без назначенного Ref_Key и без проверки видна как несверяемая", async () => {
     const { conn, tools } = setup();

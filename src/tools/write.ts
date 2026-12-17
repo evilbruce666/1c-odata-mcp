@@ -79,6 +79,7 @@ import {
 } from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
 import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
+import { verifyDebtAdjustmentMovements } from "./debt-adjustment.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
 import { createUnfMoney, type UnfMoneyKind, verifyUnfMoneyMovements } from "./unf-money.js";
 import {
@@ -1499,7 +1500,7 @@ async function mainOrgBankAccount(conn: Connection, orgKey: string): Promise<str
 }
 
 /** Валюта документа по умолчанию: код 643 (рубль), иначе — единственная в справочнике. */
-async function resolveDefaultCurrency(conn: Connection): Promise<string | undefined> {
+export async function resolveDefaultCurrency(conn: Connection): Promise<string | undefined> {
   const set = resolveEntity(CATALOGS.currencies, await conn.available());
   if (!set) return undefined;
   try {
@@ -4054,6 +4055,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfAssemblyMovements(conn, entitySet, guid, post)) ??
           (await verifyTradeAssemblyMovements(conn, entitySet, guid, post)) ??
+          (await verifyDebtAdjustmentMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfDocMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.

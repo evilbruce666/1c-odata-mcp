@@ -169,6 +169,11 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
   },
   "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
   "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
+  "write.money.create_debt_adjustment": {
+    operation: "offset",
+    debtor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
+    creditor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
+  },
   "write.warehouse.create_inventory": {
     lines: [{ nomenclatureRef: id, accountingQuantity: 0, factQuantity: 1, price: 100 }],
   },
@@ -267,6 +272,9 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.catalog.create_characteristic": "характеристик номенклатуры нет",
   // Синтетика отвечает строкой на любой отбор: номер «уже есть». Тело — test/supplier-catalogs.test.ts.
   "write.catalog.create_customs_declaration": "уже есть в справочнике",
+  // Синтетический договор — без вида: зачёт только по договорам с покупателем и поставщиком. Тело —
+  // test/debt-adjustment.test.ts.
+  "write.money.create_debt_adjustment": "нужен договор с покупателем или с поставщиком",
 };
 
 afterEach(() => {
@@ -457,6 +465,7 @@ const TRADE_REGISTERS = [
 /** Запись, проверенная для Управления торговлей (TRADE_WRITE в src/mcp/server.ts): её допуск — отдельным тестом ниже. */
 const TRADE_WRITE_TOOLS = new Set([
   "write.warehouse.create_assembly",
+  "write.money.create_debt_adjustment",
   "write.catalog.create_customs_declaration",
   "write.catalog.create_characteristic",
   "write.pricing.create_price_setting",
@@ -766,6 +775,8 @@ const TRADE_MONEY_FIELDS = [
 const OPTIONAL_OMIT: Record<string, string[]> = {
   "read.analytics.get_deal_history": ["dealKey"], // взаимоисключающий с contractRef
   // Штрихкод: регистр есть не во всех снимках, синтетика не проходит формат — свои тесты в barcode-write.test.ts.
+  // Корректировка долга: стороны зависят от операции (offset — debtor и creditor из ARGS), прочие — отказ формы.
+  "write.money.create_debt_adjustment": ["balance", "from", "to", "advance", "debt"],
   "write.catalog.create_nomenclature": ["barcode"],
   "write.catalog.update_nomenclature": ["barcode"],
   "write.document.copy_document": ["lines"], // правки строк по номеру, не новые строки

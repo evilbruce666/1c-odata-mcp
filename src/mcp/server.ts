@@ -2,6 +2,7 @@ import { registerExistingBankSettlementTools } from "../tools/existing-bank-sett
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerSupplierCatalogTools } from "../tools/supplier-catalogs.js";
+import { registerDebtAdjustmentTools } from "../tools/debt-adjustment.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
 import { UNF_MONEY_SETS } from "../tools/unf-money.js";
 import { UNF_DOC_SETS } from "../tools/unf-docs.js";
@@ -542,24 +543,29 @@ const sales = (kind: SalesKind) => async (conn: Connection) =>
   (await tradeSalesSet(conn, kind)) !== undefined;
 const salesOf = (conn: Connection, a: Record<string, unknown>) =>
   sales(SALES_SETS.get(String(a.entitySet))!)(conn);
+/** Взаимозачёт задолженности УТ: проведение и пометка (создание — write.money.create_debt_adjustment). */
+const TRADE_DEBT = "Document_ВзаимозачетЗадолженности";
 const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.pricing.create_price_setting": { applies: () => true, ready: prices },
   "write.warehouse.create_assembly": {
     applies: () => true,
     ready: async (conn) => (await conn.available()).has("Document_СборкаТоваров"),
   },
+  // Взаимозачёт задолженности: публикацию документа и объектов расчётов проверяет сам инструмент.
+  "write.money.create_debt_adjustment": { applies: () => true, ready: async () => true },
   "write.document.post_document": {
     applies: (a) =>
       a.entitySet === PRICE_DOC ||
       a.entitySet === "Document_СборкаТоваров" ||
+      a.entitySet === TRADE_DEBT ||
       STOCK_SETS.has(String(a.entitySet)) ||
       MONEY_SETS.has(String(a.entitySet)) ||
       SALES_SETS.has(String(a.entitySet)),
     ready: (conn, a) =>
       a.entitySet === PRICE_DOC
         ? prices(conn)
-        : a.entitySet === "Document_СборкаТоваров"
-          ? published("Document_СборкаТоваров")(conn)
+        : a.entitySet === "Document_СборкаТоваров" || a.entitySet === TRADE_DEBT
+          ? published(String(a.entitySet))(conn)
           : MONEY_SETS.has(String(a.entitySet))
             ? moneyOf(conn, a)
             : SALES_SETS.has(String(a.entitySet))
@@ -571,6 +577,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
     applies: (a) =>
       a.entitySet === PRICE_DOC ||
       a.entitySet === "Document_СборкаТоваров" ||
+      a.entitySet === TRADE_DEBT ||
       TRADE_CATALOGS.has(String(a.entitySet)) ||
       STOCK_SETS.has(String(a.entitySet)) ||
       MONEY_SETS.has(String(a.entitySet)) ||
@@ -586,7 +593,9 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
               ? stock(String(a.entitySet))(conn)
               : a.entitySet === NOMENCLATURE
                 ? nomenclature(conn)
-                : a.entitySet === "Catalog_НомераГТД" || a.entitySet === "Document_СборкаТоваров"
+                : a.entitySet === "Catalog_НомераГТД" ||
+                    a.entitySet === "Document_СборкаТоваров" ||
+                    a.entitySet === TRADE_DEBT
                   ? published(String(a.entitySet))(conn)
                   : partners(conn),
   },
@@ -767,6 +776,8 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   },
   "write.sales.create_issued_invoice": { applies: () => true, ready: published("Document_СчетФактура") },
   "write.money.create_advance_report": { applies: () => true, ready: published("Document_АвансовыйОтчет") },
+  // Корректировка долга: какие операции поддержаны и публикацию документа решает сам инструмент.
+  "write.money.create_debt_adjustment": { applies: () => true, ready: async () => true },
   // Правка строк — накладных, заказов, счетов и складских документов; копия и поля шапки — ещё денег (unf-edit).
   ...Object.fromEntries(
     ["write.document.add_document_line", "write.document.remove_document_line"].map((name) => [
@@ -801,6 +812,7 @@ const UNF_WRITE: Record<string, TradeWrite> = {
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
       UNF_STOCK_SETS.has(String(a.entitySet)) ||
       a.entitySet === "Document_КомплектацияЗапасов" ||
+      a.entitySet === "Document_Взаимозачет" ||
       UNF_DOC_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
@@ -812,6 +824,7 @@ const UNF_WRITE: Record<string, TradeWrite> = {
       UNF_MONEY_SETS.has(String(a.entitySet)) ||
       UNF_STOCK_SETS.has(String(a.entitySet)) ||
       a.entitySet === "Document_КомплектацияЗапасов" ||
+      a.entitySet === "Document_Взаимозачет" ||
       UNF_DOC_SETS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
   },
@@ -1258,6 +1271,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerCounterpartyGroupTools(server, ctx);
   registerAssemblyTools(server, ctx);
   registerSupplierCatalogTools(server, ctx);
+  registerDebtAdjustmentTools(server, ctx);
   registerPrompts(server, listed);
   registerApps(server);
 

@@ -123,10 +123,14 @@ const operationKinds = (): Set<string> =>
  * строже общего множества БП. undefined — у документа своего перечисления в снимке нет.
  */
 const docKindCache = new Map<string, Set<string> | null>();
+const ENUM_OF: Record<string, string> = {
+  Document_ВзаимозачетЗадолженности: "ВидыОперацийВзаимозачетаЗадолженности",
+};
 function documentKinds(schema: FakeSchema, base: string): Set<string> | undefined {
   const key = `${schema}:${base}`;
   if (!docKindCache.has(key)) {
-    const name = `ВидыОпераций${base.replace(/^Document_/, "")}`;
+    // Имя перечисления не всегда повторяет имя документа (УТ: «ВзаимозачетЗадолженности» → «…Взаимозачета…»).
+    const name = ENUM_OF[base] ?? `ВидыОпераций${base.replace(/^Document_/, "")}`;
     const m = new RegExp(`<EnumType Name="${name}"[\\s\\S]*?<\\/EnumType>`).exec(SCHEMAS[schema].xml);
     docKindCache.set(
       key,

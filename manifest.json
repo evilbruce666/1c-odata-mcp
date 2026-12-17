@@ -4,7 +4,7 @@
   "display_name": "1С через OData: Бухгалтерия и Торговля",
   "version": "1.4.0",
   "description": "MCP-сервер для 1С:Предприятие через OData: Бухгалтерия 3.0 и Управление торговлей 11 — чтение и запись документов с предпросмотром (склад, деньги, продажи и закупки, цены, справочники) на естественном языке; запись и в режиме сервера (HTTP).",
-  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — чтение и запись цен, справочников, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур и авансовых отчётов (проверено на демо-базе), КА 2 и ERP 2 — по тем же регистрам, без проверки на живой базе. По умолчанию только чтение — 101 инструмент и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
+  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — чтение и запись цен, справочников, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), КА 2 и ERP 2 — по тем же регистрам, без проверки на живой базе. По умолчанию только чтение — 102 инструмента и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
   "author": {
     "name": "evilbruce666",
     "url": "https://github.com/evilbruce666"
@@ -18103,6 +18103,533 @@
         "required": [
           "nomenclatureRef",
           "name"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.money.create_debt_adjustment",
+      "title": "Создать корректировку долга",
+      "description": "Взаимозачёт, перенос (переуступка) долга или аванса, зачёт аванса, списание задолженности — один документ корректировки долга: в Бухгалтерии «Корректировка долга», в Управлении торговлей «Взаимозачёт задолженности», в Рознице и УНФ «Корректировка долга». operation: offset — долг покупателя (debtor) против нашего долга поставщику (creditor), суммы равны; advance_offset — аванс (advance) против долга (debt) одного контрагента, balance customer_advance или supplier_advance; transfer — перенос остатка balance со строк from на контрагента to (договор получателя — toContractRef в строке); writeoff — списание остатка balance (Бухгалтерия: в дебет 91.02 или кредит 91.01, другой счёт — corrAccount, статья — otherItemRef); other — Бухгалтерия «Прочее» с corrAccount у каждой стороны, Управление торговлей — «произвольный» зачёт любых сторон. Строки: Бухгалтерия — contractRef (документы расчётов 1С подбирает сама); Управление торговлей — contractRef или documentRef (заказ, накладная); Розница — documentRef (накладная или платёж с остатком). Договор чужого контрагента или организации — отказ. Не поддержано (отказ с причиной): Управление торговлей — advance_offset, writeoff и перенос между организациями; Розница — writeoff, other и перенос аванса. Документ НЕПРОВЕДЁННЫЙ; провести — post_document (Бухгалтерия — проводки, УТ и Розница — сверка движений по расчётам). dry-run/confirm.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "organization": {
+            "description": "Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы.",
+            "type": "string"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "offset",
+              "advance_offset",
+              "transfer",
+              "writeoff",
+              "other"
+            ],
+            "description": "offset, advance_offset, transfer, writeoff, other"
+          },
+          "balance": {
+            "description": "transfer, writeoff, advance_offset: какой остаток — долг или аванс покупателя или поставщика",
+            "type": "string",
+            "enum": [
+              "customer_debt",
+              "customer_advance",
+              "supplier_debt",
+              "supplier_advance"
+            ]
+          },
+          "debtor": {
+            "description": "offset, other: дебиторская сторона — долг перед нами",
+            "type": "object",
+            "properties": {
+              "counterpartyRef": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Ref_Key контрагента"
+              },
+              "lines": {
+                "minItems": 1,
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "contractRef": {
+                      "description": "Ref_Key договора контрагента",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "documentRef": {
+                      "description": "Документ расчётов: Розница — обязательно (накладная или платёж), Управление торговлей — документ или заказ вместо договора; Бухгалтерия — не задаётся (1С подбирает документы сама)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "amount": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Сумма строки, руб."
+                    },
+                    "toContractRef": {
+                      "description": "Перенос: договор получателя (Бухгалтерия, Управление торговлей)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "toDocumentRef": {
+                      "description": "Перенос, Управление торговлей: документ или заказ получателя вместо договора",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "amount"
+                  ]
+                },
+                "description": "Строки задолженности"
+              },
+              "corrAccount": {
+                "description": "Бухгалтерия, writeoff и other: корреспондирующий счёт (91.02, 91.01, 76.09…)",
+                "type": "string",
+                "minLength": 1
+              },
+              "otherItemRef": {
+                "description": "Бухгалтерия: статья прочих доходов и расходов — субконто счёта 91",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrCounterpartyRef": {
+                "description": "Бухгалтерия: контрагент — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrContractRef": {
+                "description": "Бухгалтерия: договор — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "counterpartyRef",
+              "lines"
+            ]
+          },
+          "creditor": {
+            "description": "offset, other: кредиторская сторона — наш долг",
+            "type": "object",
+            "properties": {
+              "counterpartyRef": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Ref_Key контрагента"
+              },
+              "lines": {
+                "minItems": 1,
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "contractRef": {
+                      "description": "Ref_Key договора контрагента",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "documentRef": {
+                      "description": "Документ расчётов: Розница — обязательно (накладная или платёж), Управление торговлей — документ или заказ вместо договора; Бухгалтерия — не задаётся (1С подбирает документы сама)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "amount": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Сумма строки, руб."
+                    },
+                    "toContractRef": {
+                      "description": "Перенос: договор получателя (Бухгалтерия, Управление торговлей)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "toDocumentRef": {
+                      "description": "Перенос, Управление торговлей: документ или заказ получателя вместо договора",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "amount"
+                  ]
+                },
+                "description": "Строки задолженности"
+              },
+              "corrAccount": {
+                "description": "Бухгалтерия, writeoff и other: корреспондирующий счёт (91.02, 91.01, 76.09…)",
+                "type": "string",
+                "minLength": 1
+              },
+              "otherItemRef": {
+                "description": "Бухгалтерия: статья прочих доходов и расходов — субконто счёта 91",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrCounterpartyRef": {
+                "description": "Бухгалтерия: контрагент — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrContractRef": {
+                "description": "Бухгалтерия: договор — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "counterpartyRef",
+              "lines"
+            ]
+          },
+          "from": {
+            "description": "transfer, writeoff: чей остаток переносится или списывается",
+            "type": "object",
+            "properties": {
+              "counterpartyRef": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Ref_Key контрагента"
+              },
+              "lines": {
+                "minItems": 1,
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "contractRef": {
+                      "description": "Ref_Key договора контрагента",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "documentRef": {
+                      "description": "Документ расчётов: Розница — обязательно (накладная или платёж), Управление торговлей — документ или заказ вместо договора; Бухгалтерия — не задаётся (1С подбирает документы сама)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "amount": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Сумма строки, руб."
+                    },
+                    "toContractRef": {
+                      "description": "Перенос: договор получателя (Бухгалтерия, Управление торговлей)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "toDocumentRef": {
+                      "description": "Перенос, Управление торговлей: документ или заказ получателя вместо договора",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "amount"
+                  ]
+                },
+                "description": "Строки задолженности"
+              },
+              "corrAccount": {
+                "description": "Бухгалтерия, writeoff и other: корреспондирующий счёт (91.02, 91.01, 76.09…)",
+                "type": "string",
+                "minLength": 1
+              },
+              "otherItemRef": {
+                "description": "Бухгалтерия: статья прочих доходов и расходов — субконто счёта 91",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrCounterpartyRef": {
+                "description": "Бухгалтерия: контрагент — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrContractRef": {
+                "description": "Бухгалтерия: договор — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "counterpartyRef",
+              "lines"
+            ]
+          },
+          "to": {
+            "description": "transfer: новый контрагент (тот же — перенос между договорами)",
+            "type": "object",
+            "properties": {
+              "counterpartyRef": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Ref_Key контрагента-получателя"
+              }
+            },
+            "required": [
+              "counterpartyRef"
+            ]
+          },
+          "advance": {
+            "description": "advance_offset: где аванс (договор или платёж)",
+            "type": "object",
+            "properties": {
+              "counterpartyRef": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Ref_Key контрагента"
+              },
+              "lines": {
+                "minItems": 1,
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "contractRef": {
+                      "description": "Ref_Key договора контрагента",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "documentRef": {
+                      "description": "Документ расчётов: Розница — обязательно (накладная или платёж), Управление торговлей — документ или заказ вместо договора; Бухгалтерия — не задаётся (1С подбирает документы сама)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "amount": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Сумма строки, руб."
+                    },
+                    "toContractRef": {
+                      "description": "Перенос: договор получателя (Бухгалтерия, Управление торговлей)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "toDocumentRef": {
+                      "description": "Перенос, Управление торговлей: документ или заказ получателя вместо договора",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "amount"
+                  ]
+                },
+                "description": "Строки задолженности"
+              },
+              "corrAccount": {
+                "description": "Бухгалтерия, writeoff и other: корреспондирующий счёт (91.02, 91.01, 76.09…)",
+                "type": "string",
+                "minLength": 1
+              },
+              "otherItemRef": {
+                "description": "Бухгалтерия: статья прочих доходов и расходов — субконто счёта 91",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrCounterpartyRef": {
+                "description": "Бухгалтерия: контрагент — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrContractRef": {
+                "description": "Бухгалтерия: договор — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "counterpartyRef",
+              "lines"
+            ]
+          },
+          "debt": {
+            "description": "advance_offset: какой долг закрывается",
+            "type": "object",
+            "properties": {
+              "counterpartyRef": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Ref_Key контрагента"
+              },
+              "lines": {
+                "minItems": 1,
+                "maxItems": 50,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "contractRef": {
+                      "description": "Ref_Key договора контрагента",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "documentRef": {
+                      "description": "Документ расчётов: Розница — обязательно (накладная или платёж), Управление торговлей — документ или заказ вместо договора; Бухгалтерия — не задаётся (1С подбирает документы сама)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "amount": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "description": "Сумма строки, руб."
+                    },
+                    "toContractRef": {
+                      "description": "Перенос: договор получателя (Бухгалтерия, Управление торговлей)",
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "toDocumentRef": {
+                      "description": "Перенос, Управление торговлей: документ или заказ получателя вместо договора",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "amount"
+                  ]
+                },
+                "description": "Строки задолженности"
+              },
+              "corrAccount": {
+                "description": "Бухгалтерия, writeoff и other: корреспондирующий счёт (91.02, 91.01, 76.09…)",
+                "type": "string",
+                "minLength": 1
+              },
+              "otherItemRef": {
+                "description": "Бухгалтерия: статья прочих доходов и расходов — субконто счёта 91",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrCounterpartyRef": {
+                "description": "Бухгалтерия: контрагент — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              },
+              "corrContractRef": {
+                "description": "Бухгалтерия: договор — субконто счёта",
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "counterpartyRef",
+              "lines"
+            ]
+          },
+          "date": {
+            "description": "Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра)",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "comment": {
+            "description": "Комментарий",
+            "type": "string",
+            "maxLength": 500
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "responsibleRef": {
+            "description": "Ответственный документа — Ref_Key пользователя 1С (read.catalog.list_users): ставится в «Ответственный» или, где его нет (продажи и закупки УТ), в «Менеджер». Помеченный, недействительный и служебный — отказ; у документов без обоих полей (ПКО, РКО и заявка на расходование УТ) — отказ. Заменяет ответственного из fields",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
         ],
         "$schema": "https://json-schema.org/draft/2020-12/schema"
       },

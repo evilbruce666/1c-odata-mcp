@@ -120,7 +120,23 @@ export async function otherOperationFields(
         : `otherItemRef для «${operationKind}» — вместе с corrAccount (счёт, к субконто которого относится статья). Ничего не записано.`,
     );
   }
-  const code = a.corrAccount.trim();
+  const r = await accountWithSubconto(conn, a.corrAccount, side, a, inHeader);
+  return { fields: { СчетУчетаРасчетовСКонтрагентом_Key: r.ref, ...r.fields }, notes: r.notes };
+}
+
+/**
+ * Счёт плана «Хозрасчётный» по коду и его субконто 1–3 из аргументов: поля Субконто{Дт|Кт}{1..3} и _Type. Общая часть
+ * прочих операций денежных документов и корректировки долга. Отказ: счёт не найден или группа, у субконто нет
+ * значения в аргументах.
+ */
+export async function accountWithSubconto(
+  conn: Connection,
+  account: string,
+  side: "Дт" | "Кт",
+  a: OtherArgs,
+  inHeader: ReadonlyArray<keyof OtherArgs> = [],
+): Promise<{ ref: string; fields: Record<string, unknown>; notes: string[] }> {
+  const code = account.trim();
   const ref = (await accountsByCode(conn, [code])).get(code);
   if (!ref) throw new InputError(`Счёт «${code}» не найден в плане счетов. Ничего не записано.`);
   const chart = accountingChart(conn.cfg)[0]!;
@@ -134,7 +150,7 @@ export async function otherOperationFields(
   const kinds = ((acc["ExtDimensionTypes"] as ODataEntity[] | undefined) ?? [])
     .slice()
     .sort((x, y) => Number(x["LineNumber"]) - Number(y["LineNumber"]));
-  const fields: Record<string, unknown> = { СчетУчетаРасчетовСКонтрагентом_Key: ref };
+  const fields: Record<string, unknown> = {};
   const notes: string[] = [];
   const missing: string[] = [];
   for (const [i, k] of kinds.slice(0, 3).entries()) {
@@ -179,5 +195,5 @@ export async function otherOperationFields(
     throw new InputError(
       `Счёт ${code} ведётся по субконто: укажите ${missing.join(", ")}. Ничего не записано.`,
     );
-  return { fields, notes };
+  return { ref, fields, notes };
 }

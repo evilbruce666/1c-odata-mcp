@@ -4,7 +4,7 @@
 
 Собирается из кода (`npm run manifest`) — тот же список, что видит MCP-клиент. Не правьте вручную: тест сверяет файл с кодом. Обзор инструментов по конфигурациям — [TOOLS.md](TOOLS.md).
 
-Всего 101. У инструментов записи `confirm` и `operationId` — см. [WRITE.md](WRITE.md).
+Всего 102. У инструментов записи `confirm` и `operationId` — см. [WRITE.md](WRITE.md).
 
 ## read.accounting
 
@@ -1227,6 +1227,28 @@
 | `fromBankAccount` | string |  | Управление торговлей: счёт-отправитель организации (с другого счёта) |
 | `partyText` | string |  | Управление торговлей: «Принято от» / «Выдать» в ордере (по умолчанию — контрагент или лицо) |
 | `budget` | объект: kbk, oktmo, payerStatus, kind, basis, period, number, date |  | Управление торговлей, перечисление в бюджет: реквизиты платежа |
+| `confirm` | boolean |  | false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.. по умолчанию `false` |
+| `operationId` | string |  | UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат. |
+| `responsibleRef` | string |  | Ответственный документа — Ref_Key пользователя 1С (read.catalog.list_users): ставится в «Ответственный» или, где его нет (продажи и закупки УТ), в «Менеджер». Помеченный, недействительный и служебный — отказ; у документов без обоих полей (ПКО, РКО и заявка на расходование УТ) — отказ. Заменяет ответственного из fields |
+
+### `write.money.create_debt_adjustment` — Создать корректировку долга
+
+Взаимозачёт, перенос (переуступка) долга или аванса, зачёт аванса, списание задолженности — один документ корректировки долга: в Бухгалтерии «Корректировка долга», в Управлении торговлей «Взаимозачёт задолженности», в Рознице и УНФ «Корректировка долга». operation: offset — долг покупателя (debtor) против нашего долга поставщику (creditor), суммы равны; advance_offset — аванс (advance) против долга (debt) одного контрагента, balance customer_advance или supplier_advance; transfer — перенос остатка balance со строк from на контрагента to (договор получателя — toContractRef в строке); writeoff — списание остатка balance (Бухгалтерия: в дебет 91.02 или кредит 91.01, другой счёт — corrAccount, статья — otherItemRef); other — Бухгалтерия «Прочее» с corrAccount у каждой стороны, Управление торговлей — «произвольный» зачёт любых сторон. Строки: Бухгалтерия — contractRef (документы расчётов 1С подбирает сама); Управление торговлей — contractRef или documentRef (заказ, накладная); Розница — documentRef (накладная или платёж с остатком). Договор чужого контрагента или организации — отказ. Не поддержано (отказ с причиной): Управление торговлей — advance_offset, writeoff и перенос между организациями; Розница — writeoff, other и перенос аванса. Документ НЕПРОВЕДЁННЫЙ; провести — post_document (Бухгалтерия — проводки, УТ и Розница — сверка движений по расчётам). dry-run/confirm.
+
+| Параметр | Тип | Обязательный | Описание |
+|---|---|---|---|
+| `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
+| `organization` | string |  | Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы. |
+| `operation` | `offset`, `advance_offset`, `transfer`, `writeoff`, `other` | да | offset, advance_offset, transfer, writeoff, other |
+| `balance` | `customer_debt`, `customer_advance`, `supplier_debt`, `supplier_advance` |  | transfer, writeoff, advance_offset: какой остаток — долг или аванс покупателя или поставщика |
+| `debtor` | объект: counterpartyRef, lines, corrAccount, otherItemRef, corrCounterpartyRef, corrContractRef |  | offset, other: дебиторская сторона — долг перед нами |
+| `creditor` | объект: counterpartyRef, lines, corrAccount, otherItemRef, corrCounterpartyRef, corrContractRef |  | offset, other: кредиторская сторона — наш долг |
+| `from` | объект: counterpartyRef, lines, corrAccount, otherItemRef, corrCounterpartyRef, corrContractRef |  | transfer, writeoff: чей остаток переносится или списывается |
+| `to` | объект: counterpartyRef |  | transfer: новый контрагент (тот же — перенос между договорами) |
+| `advance` | объект: counterpartyRef, lines, corrAccount, otherItemRef, corrCounterpartyRef, corrContractRef |  | advance_offset: где аванс (договор или платёж) |
+| `debt` | объект: counterpartyRef, lines, corrAccount, otherItemRef, corrCounterpartyRef, corrContractRef |  | advance_offset: какой долг закрывается |
+| `date` | string |  | Дата документа YYYY-MM-DD (по умолчанию — момент предпросмотра) |
+| `comment` | string |  | Комментарий |
 | `confirm` | boolean |  | false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.. по умолчанию `false` |
 | `operationId` | string |  | UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат. |
 | `responsibleRef` | string |  | Ответственный документа — Ref_Key пользователя 1С (read.catalog.list_users): ставится в «Ответственный» или, где его нет (продажи и закупки УТ), в «Менеджер». Помеченный, недействительный и служебный — отказ; у документов без обоих полей (ПКО, РКО и заявка на расходование УТ) — отказ. Заменяет ответственного из fields |
