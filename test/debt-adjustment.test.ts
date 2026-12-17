@@ -34,6 +34,19 @@ const USD = "aaaaaaaa-0000-4000-8000-00000000cc01";
 const OBJ_A2 = "aaaaaaaa-0000-4000-8000-00000000d0a3";
 const A2 = "aaaaaaaa-0000-4000-8000-00000000da03";
 const SALE_USD = "aaaaaaaa-0000-4000-8000-00000000dd04";
+/** Приходная накладная — возврат от покупателя A: движение в расчётах с покупателями, а не с поставщиками. */
+const RETURN = "aaaaaaaa-0000-4000-8000-00000000dd05";
+/**
+ * Движения документов Розницы в регистрах расчётов: [регистр, документ, контрагент, договор, вид]. По ним инструмент
+ * определяет сторону и вид остатка строки (ревью 1.5.0, раунд 2: по типу документа сторону не узнать).
+ */
+const SETTLEMENTS: Array<[string, string, string, string, "Долг" | "Аванс"]> = [
+  ["РасчетыСПокупателями", SALE, A, A_BUY, "Долг"],
+  ["РасчетыСПокупателями", SALE_USD, A, A_USD, "Долг"],
+  ["РасчетыСПокупателями", CASH_IN, A, A_BUY, "Аванс"],
+  ["РасчетыСПокупателями", RETURN, A, A_BUY, "Долг"],
+  ["РасчетыСПоставщиками", PURCHASE, B, B_SUP, "Долг"],
+];
 const TOOL = "write.money.create_debt_adjustment";
 
 const contract = (Ref_Key: string, owner: string, kind: string) => ({
@@ -87,15 +100,35 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(schema: FakeSchema, o: { movements?: number[]; timeout?: boolean } = {}) {
+const ACC = "aaaaaaaa-0000-4000-8000-00000000ac01";
+const KIND = "aaaaaaaa-0000-4000-8000-00000000ac02";
+
+function setup(
+  schema: FakeSchema,
+  o: { movements?: number[]; timeout?: boolean; hidden?: string[]; chart76?: boolean } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "1c-odata-debt-"));
   dirs.push(dir);
   const fake = fake1C(
     { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_WRITE_JOURNAL_DIR: dir },
     {
       schema,
+      ...(o.hidden ? { hidden: o.hidden } : {}),
       data: (q) => {
         if (q.fn) return undefined;
+        // Счёт 76.09 с субконто «Контрагенты»: отказ по субконто называет параметр инструмента.
+        if (q.base === "ChartOfAccounts_Хозрасчетный" && o.chart76)
+          return [
+            {
+              Ref_Key: ACC,
+              Code: "76.09",
+              Description: "76.09",
+              ЗапретитьИспользоватьВПроводках: false,
+              ExtDimensionTypes: [{ LineNumber: "1", ExtDimensionType_Key: KIND }],
+            },
+          ];
+        if (q.base === "ChartOfCharacteristicTypes_ВидыСубконтоХозрасчетные")
+          return [{ Ref_Key: KIND, PredefinedDataName: "Контрагенты", Description: "Контрагенты" }];
         if (q.base === "Catalog_ДоговорыКонтрагентов") return CONTRACTS;
         if (q.base === "Catalog_Контрагенты" && schema === "ut11")
           return [
@@ -116,7 +149,8 @@ function setup(schema: FakeSchema, o: { movements?: number[]; timeout?: boolean 
         }
         if (q.base === "Document_РасходнаяНакладная")
           return [unfDoc(SALE, A, A_BUY), unfDoc(SALE_USD, A, A_USD)];
-        if (q.base === "Document_ПриходнаяНакладная") return [unfDoc(PURCHASE, B, B_SUP)];
+        if (q.base === "Document_ПриходнаяНакладная")
+          return [unfDoc(PURCHASE, B, B_SUP), unfDoc(RETURN, A, A_BUY)];
         if (q.base === "Document_ПоступлениеВКассу") return [unfDoc(CASH_IN, A, A_BUY, true)];
         if (
           ["Document_РасходИзКассы", "Document_ПоступлениеНаСчет", "Document_РасходСоСчета"].includes(q.base)
@@ -126,6 +160,21 @@ function setup(schema: FakeSchema, o: { movements?: number[]; timeout?: boolean 
         if (q.base === "Document_ВзаимозачетЗадолженности" && q.params.get("$select") === "СуммаДокумента")
           return [{ Ref_Key: DOC, СуммаДокумента: 15 }];
         // Движения — только в расчётах с клиентами (перенос долга клиента), в других регистрах пусто.
+        // Проверка строки Розницы: есть ли у документа движение этой стороны, контрагента, договора и вида.
+        const filter = q.params.get("$filter") ?? "";
+        if (q.base.endsWith("_RecordType") && filter.includes("ТипРасчетов")) {
+          const doc = /Recorder eq cast\(guid'([0-9a-f-]{36})'/.exec(filter)?.[1];
+          const kind = /ТипРасчетов eq '([^']+)'/.exec(filter)?.[1];
+          const hit = SETTLEMENTS.some(
+            ([reg, d, cp, ct, k]) =>
+              q.base === `AccumulationRegister_${reg}_RecordType` &&
+              d === doc &&
+              filter.includes(cp) &&
+              filter.includes(ct) &&
+              k === kind,
+          );
+          return hit ? [{ Сумма: 1 }] : [];
+        }
         if (q.base.endsWith("_RecordType") && o.movements)
           return q.base === "AccumulationRegister_РасчетыСКлиентами_RecordType"
             ? o.movements.map((Сумма) => ({ Сумма, Active: true }))
@@ -359,7 +408,7 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
     expect(r.text).toContain("другого контрагента");
   });
 
-  it("Розница: документ не той стороны — отказ; валюту без справочника «Валюты» — заметка", async () => {
+  it("Розница: документ не той стороны — отказ по его движениям, не по типу; валюта без «Валют» — заметка", async () => {
     const s = setup("rtl30");
     const side1 = await s.call(TOOL, {
       operation: "offset",
@@ -367,7 +416,25 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
       creditor: side(B, [{ documentRef: PURCHASE, amount: 1 }]),
     });
     expect(side1.isError).toBe(true);
-    expect(side1.text).toContain("расчёты поставщика");
+    expect(side1.text).toContain("нет долга в расчётах покупателя");
+    // Возврат от покупателя — приходная накладная, но расчёты у неё с покупателем: в строке поставщика — отказ
+    // (раунд 2: 1С такой взаимозачёт проводила, у покупателя появлялся остаток в расчётах с поставщиками).
+    const ret = await s.call(TOOL, {
+      operation: "offset",
+      debtor: side(A, [{ documentRef: SALE, amount: 1 }]),
+      creditor: side(A, [{ documentRef: RETURN, amount: 1 }]),
+    });
+    expect(ret.isError).toBe(true);
+    expect(ret.text).toContain("нет долга в расчётах поставщика");
+    // Платёж, закрывший долг, — не аванс.
+    const adv = await s.call(TOOL, {
+      operation: "advance_offset",
+      balance: "customer_advance",
+      advance: side(A, [{ documentRef: SALE, amount: 1 }]),
+      debt: side(A, [{ documentRef: SALE, amount: 1 }]),
+    });
+    expect(adv.isError).toBe(true);
+    expect(adv.text).toContain("нет аванса");
     // Справочник «Валюты» в Рознице не опубликован (живая rtl и снимок): валюту не с чем сравнить — заметка, не отказ.
     const usd = await s.call(TOOL, {
       operation: "offset",
@@ -377,6 +444,29 @@ describe("ревью 1.5.0: атрибуты объекта строки све�
     expect(usd.isError, usd.text.slice(0, 300)).toBeFalsy();
     expect(JSON.stringify(usd.sc["notes"])).toContain("Валюта договоров не проверена");
     expect(s.posts).toEqual([]);
+  });
+});
+
+describe("ревью 1.5.0, раунд 2: мелочи", () => {
+  it("отказ по субконто называет corrCounterpartyRef, а не параметр денежных документов", async () => {
+    const s = setup("bp30", { chart76: true });
+    const r = await s.call(TOOL, {
+      operation: "other",
+      debtor: { ...side(A, [{ contractRef: A_BUY, amount: 1 }]), corrAccount: "76.09" },
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("corrCounterpartyRef");
+  });
+
+  it("регистр расчётов не опубликован — проведённый документ не превращается в ошибку", async () => {
+    const s = setup("ut11", { hidden: ["AccumulationRegister_РасчетыСКлиентами_RecordType"] });
+    const r = await s.call("write.document.post_document", {
+      entitySet: "Document_ВзаимозачетЗадолженности",
+      ref: DOC,
+      confirm: true,
+    });
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect(String(r.sc["movementsNote"]), r.text.slice(0, 400)).toContain("прочитать не удалось");
   });
 });
 
@@ -540,7 +630,7 @@ describe("Розница: Корректировка долга", () => {
       debt: side(A, [{ documentRef: SALE, amount: 12 }]),
     });
     expect(swapped.isError).toBe(true);
-    expect(swapped.text).toContain("платёж");
+    expect(swapped.text).toContain("нет аванса");
   });
 
   it("без документа, чужой документ, списание, перенос аванса — отказ", async () => {
