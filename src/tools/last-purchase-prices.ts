@@ -18,9 +18,10 @@ export function registerLastPurchasePricesTools(server: McpServer, ctx: ServerCo
   server.registerTool(
     "read.analytics.get_last_purchase_prices",
     {
-      title: "Последняя цена закупки по позициям (УТ 11)",
+      title: "Последняя цена закупки по позициям (УТ 11, Розница 3.0)",
       description:
-        "По какой цене, когда и у кого последний раз покупали товар (Управление торговлей 11; проверено на УТ 11.5): " +
+        "По какой цене, когда и у кого последний раз покупали товар (Управление торговлей 11; в Рознице 3.0 и УНФ — регистр " +
+        "«Закупки», поставщик — контрагент документа поступления; проверено на УТ 11.5): " +
         "по каждой позиции из items — последняя закупка по регистру «Закупки». Поля: price — цена за единицу с НДС " +
         "(сумма записи / количество), priceExVat — без НДС, quantity — количество в этой записи, date — день закупки, " +
         "partner — поставщик (партнёр), documentRef и documentType — документ-основание, operation — хозяйственная " +
@@ -72,7 +73,8 @@ export function registerLastPurchasePricesTools(server: McpServer, ctx: ServerCo
 
         const available = await conn.available();
         const nomSet = resolveEntity(CATALOGS.nomenclature, available);
-        const partnerSet = resolveEntity([PARTNERS_CATALOG], available);
+        // Поставщик: в УТ — партнёр, в Рознице и УНФ — контрагент документа поступления.
+        const partnerSet = resolveEntity([PARTNERS_CATALOG, CATALOGS.counterparties[0]], available);
         const itemNames = nomSet
           ? await resolveNames(
               conn,

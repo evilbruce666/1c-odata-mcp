@@ -1,10 +1,10 @@
 import type { Connection } from "../context.js";
 import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
-import { nextDay, num } from "./accounting.js";
+import { nextDay, num, readByRefs } from "./accounting.js";
 import { fetchAllForAggregation } from "./aggregate.js";
-import { tradeWithoutAccounting } from "./configuration.js";
-import { NotPublishedError, refuseOnUnfPending, requireEntity } from "./publication.js";
+import { tradeWithoutAccounting, unfRetail } from "./configuration.js";
+import { NotPublishedError, requireEntity } from "./publication.js";
 import { and, cmp, odataGuid, or } from "./query.js";
 import { KEY_ITEM, PURCHASES_REGISTER, PURCHASES_SPEC } from "./sales-report.js";
 import { refOf } from "./settlements-aging.js";
@@ -37,6 +37,19 @@ const SELECT = [
   "Сумма",
   "СуммаБезНДС",
   "Сторно",
+];
+
+/** Розница и УНФ: поля записи «Закупок» (номенклатура напрямую, НДС отдельно). */
+const UNF_SELECT = [
+  "Period",
+  "Recorder",
+  "Recorder_Type",
+  "LineNumber",
+  "Номенклатура_Key",
+  "Характеристика_Key",
+  "Количество",
+  "Сумма",
+  "СуммаНДС",
 ];
 
 export interface LastPurchase {
@@ -91,7 +104,6 @@ export function resolvePeriod(
 
 /** Регистр «Закупки» — только Управление торговлей: в Бухгалтерии отказ с адресом замены, иначе — «не опубликован». */
 async function requirePurchaseRecords(conn: Connection): Promise<string> {
-  await refuseOnUnfPending(conn, PURCHASES_SPEC.label);
   try {
     return await requireEntity(conn, [PURCHASE_RECORDS], PURCHASES_SPEC.label);
   } catch (e) {
@@ -134,7 +146,12 @@ export async function readLastPurchases(
   items: readonly string[],
   period: { from: string; before?: string | undefined },
 ): Promise<LastPurchasePrices> {
-  const set = await requirePurchaseRecords(conn);
+  // Розница и УНФ: записи «Закупок» с номенклатурой напрямую, без поставщика и сторно — приводятся к виду строк УТ,
+  // поставщик — из шапки документа-регистратора последней записи (живая rtl, 17.12.2026).
+  const unf = await unfRetail(conn);
+  const set = unf
+    ? await requireEntity(conn, [PURCHASE_RECORDS], PURCHASES_SPEC.label)
+    : await requirePurchaseRecords(conn);
   const wanted = new Set(items.map(normRef));
   const best = new Map<string, ODataEntity>();
   let skipped = 0;
@@ -142,16 +159,34 @@ export async function readLastPurchases(
   for (let i = 0; i < items.length; i += LAST_PRICE_BATCH) {
     const batch = items.slice(i, i + LAST_PRICE_BATCH);
     const filter = and(
-      or(...batch.map((ref) => cmp(`${KEY_ITEM}/Номенклатура_Key`, "eq", odataGuid(ref)))),
+      or(
+        ...batch.map((ref) =>
+          cmp(unf ? "Номенклатура_Key" : `${KEY_ITEM}/Номенклатура_Key`, "eq", odataGuid(ref)),
+        ),
+      ),
       cmp("Period", "ge", `datetime'${period.from}T00:00:00'`),
       period.before ? cmp("Period", "lt", `datetime'${period.before}T00:00:00'`) : undefined,
     );
-    const { rows } = await fetchAllForAggregation(
+    const { rows: read } = await fetchAllForAggregation(
       conn,
       set,
-      { filter, select: SELECT, expand: [KEY_ITEM], orderby: "Period desc" },
+      unf
+        ? { filter, select: UNF_SELECT, orderby: "Period desc" }
+        : { filter, select: SELECT, expand: [KEY_ITEM], orderby: "Period desc" },
       `${period.from}…${period.before ?? "сегодня"}`,
     );
+    const rows = unf
+      ? read.map((r) => ({
+          ...r,
+          [KEY_ITEM]: {
+            Номенклатура_Key: r["Номенклатура_Key"],
+            Характеристика_Key: r["Характеристика_Key"],
+          },
+          СуммаБезНДС: num(r["Сумма"]) - num(r["СуммаНДС"]),
+          Сторно: false,
+          ХозяйственнаяОперация: "",
+        }))
+      : read;
     rowsScanned += rows.length;
     for (const r of rows) {
       const nav = (r[KEY_ITEM] ?? {}) as ODataEntity;
@@ -165,6 +200,28 @@ export async function readLastPurchases(
       const key = normRef(ref);
       const cur = best.get(key);
       if (!cur || better(r, cur)) best.set(key, r);
+    }
+  }
+  // Поставщик в УНФ — контрагент документа-регистратора.
+  if (unf) {
+    const byType = new Map<string, Set<string>>();
+    for (const r of best.values()) {
+      const type = String(r["Recorder_Type"] ?? "").replace(/^StandardODATA\./, "");
+      const ref = refOf(r["Recorder"]);
+      if (type && ref) byType.set(type, (byType.get(type) ?? new Set()).add(ref));
+    }
+    const available = await conn.available();
+    const supplier = new Map<string, string>();
+    for (const [type, refs] of byType) {
+      if (!available.has(type)) continue;
+      for (const [ref, doc] of await readByRefs(conn, type, refs, ["Ref_Key", "Контрагент_Key"])) {
+        const cp = refOf(doc["Контрагент_Key"]);
+        if (cp) supplier.set(ref.toLowerCase(), cp);
+      }
+    }
+    for (const r of best.values()) {
+      const cp = supplier.get(String(r["Recorder"] ?? "").toLowerCase());
+      if (cp) r["Партнер_Key"] = cp;
     }
   }
   const found = new Map<string, LastPurchase>();

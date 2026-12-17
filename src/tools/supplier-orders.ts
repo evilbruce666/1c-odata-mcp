@@ -30,9 +30,10 @@ export function registerSupplierOrdersTools(server: McpServer, ctx: ServerContex
   server.registerTool(
     "read.analytics.get_open_supplier_orders",
     {
-      title: "Незакрытые заказы поставщикам (УТ 11)",
+      title: "Незакрытые заказы поставщикам (УТ 11, Розница 3.0)",
       description:
-        "Что заказано у поставщиков и ещё не поступило, по строкам заказов (Управление торговлей 11; проверено на " +
+        "Что заказано у поставщиков и ещё не поступило, по строкам заказов (Управление торговлей 11; в Рознице 3.0 и УНФ — " +
+        "остаток регистра «Заказы поставщикам», заказано и сумма — из строк заказа, partner — контрагент; проверено на " +
         "УТ 11.5): остатки регистра «Заказы поставщикам» плюс шапки документов «Заказ поставщику». Поля строки: " +
         "ordered — остаток заказанного по незакрытому заказу, notReceived — сколько ещё должно поступить (заказано и " +
         "не оформлено поступлением), amount — сумма незакрытого остатка; orderNumber, orderDate, partner (партнёр " +
@@ -85,7 +86,8 @@ export function registerSupplierOrdersTools(server: McpServer, ctx: ServerContex
         const available = await conn.available();
         const namesOf = async (set: string | undefined, found: Iterable<string | undefined>) =>
           set ? await resolveNames(conn, set, [...new Set([...found].flatMap((r) => r ?? []))]) : new Map();
-        const partnerSet1 = resolveEntity([PARTNERS_CATALOG], available);
+        // Поставщик: в УТ — партнёр, в Рознице и УНФ — контрагент заказа.
+        const partnerSet1 = resolveEntity([PARTNERS_CATALOG, "Catalog_Контрагенты"], available);
         const nomSet = resolveEntity(CATALOGS.nomenclature, available);
         const charSet = resolveEntity(CHARACTERISTICS, available);
         const partnerNames = await namesOf(

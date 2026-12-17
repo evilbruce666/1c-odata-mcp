@@ -1,10 +1,11 @@
+import { unfRetail } from "./configuration.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { fetchAllForAggregation } from "./aggregate.js";
 import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
 import { num, readByRefs } from "./accounting.js";
-import { refuseOnUnfPending, requireEntity } from "./publication.js";
+import { requireEntity } from "./publication.js";
 import { refOf } from "./settlements-aging.js";
 import { balancePath, qty } from "./stock.js";
 
@@ -82,7 +83,7 @@ export function readSupplierOrderLines(
 ): Promise<SupplierOrderLine[]> {
   const warehouses = [...new Set((args.warehouses ?? []).map(normRef))].sort();
   return pageCached(conn, `supplier-orders:${warehouses.join(",")}`, callPageStart() === 0, async () => {
-    await refuseOnUnfPending(conn, SUPPLIER_ORDERS_LABEL);
+    if (await unfRetail(conn)) return readUnfOrderLines(conn, warehouses);
     const register = await requireEntity(conn, [SUPPLIER_ORDERS_REGISTER], SUPPLIER_ORDERS_LABEL);
     const documents = await requireEntity(conn, [SUPPLIER_ORDER_DOCUMENT], DOCUMENT_LABEL);
     const { rows } = await fetchAllForAggregation(
@@ -102,6 +103,86 @@ export function readSupplierOrderLines(
     const headers = await readByRefs(conn, documents, orderRefs, HEADER_SELECT);
     const byRef = new Map([...headers].map(([ref, h]) => [normRef(ref), h] as const));
     return own.map((r) => lineOf(r, byRef.get(normRef(String(r["ЗаказПоставщику_Key"])))));
+  });
+}
+
+/**
+ * Розница и УНФ: в регистре «Заказы поставщикам» только остаток количества по заказу, складу и товару. Заказано и
+ * сумма — из строк заказа («Запасы»): сумма остатка — остаток × Всего / Количество строки; поставщик — контрагент
+ * заказа (партнёров в УНФ нет), ожидаемая дата — дата поступления строки или заказа.
+ */
+async function readUnfOrderLines(
+  conn: Connection,
+  warehouses: readonly string[],
+): Promise<SupplierOrderLine[]> {
+  const register = await requireEntity(conn, [SUPPLIER_ORDERS_REGISTER], SUPPLIER_ORDERS_LABEL);
+  const documents = await requireEntity(conn, [SUPPLIER_ORDER_DOCUMENT], DOCUMENT_LABEL);
+  const { rows } = await fetchAllForAggregation(
+    conn,
+    balancePath(register),
+    {
+      select: [
+        "ЗаказПоставщику_Key",
+        "Номенклатура_Key",
+        "Характеристика_Key",
+        "Склад_Key",
+        "КоличествоBalance",
+      ],
+      filter: "КоличествоBalance ne 0",
+    },
+    "незакрытые заказы поставщикам",
+  );
+  const allowed = warehouses.length ? new Set(warehouses) : undefined;
+  const own = rows.filter((r) => {
+    if (!refOf(r["ЗаказПоставщику_Key"])) return false;
+    if (!allowed) return true;
+    const wh = refOf(r["Склад_Key"]);
+    return !!wh && allowed.has(normRef(wh));
+  });
+  const orderRefs = [...new Set(own.flatMap((r) => refOf(r["ЗаказПоставщику_Key"]) ?? []))];
+  const headers = await readByRefs(conn, documents, orderRefs, [
+    "Ref_Key",
+    "Number",
+    "Date",
+    "Контрагент_Key",
+    "ДатаПоступления",
+    "Запасы",
+  ]);
+  const byRef = new Map([...headers].map(([ref, h]) => [normRef(ref), h] as const));
+  return own.map((r) => {
+    const header = byRef.get(normRef(String(r["ЗаказПоставщику_Key"])));
+    const itemRef = refOf(r["Номенклатура_Key"]);
+    const characteristicRef = refOf(r["Характеристика_Key"]);
+    const lines = ((header?.["Запасы"] as ODataEntity[] | undefined) ?? []).filter(
+      (l) =>
+        normRef(String(l["Номенклатура_Key"] ?? "")) === normRef(itemRef ?? "") &&
+        normRef(String(refOf(l["Характеристика_Key"]) ?? "")) === normRef(characteristicRef ?? ""),
+    );
+    const ordered = lines.reduce((t, l) => t + num(l["Количество"]), 0);
+    const total = lines.reduce((t, l) => t + num(l["Всего"]), 0);
+    const notReceived = num(r["КоличествоBalance"]);
+    const counterpartyRef = refOf(header?.["Контрагент_Key"]);
+    const orderDate = dayOf(header?.["Date"]);
+    const expectedDate =
+      lines.map((l) => dayOf(l["ДатаПоступления"])).find((d): d is string => !!d) ??
+      dayOf(header?.["ДатаПоступления"]);
+    const number = header?.["Number"];
+    const warehouseRef = refOf(r["Склад_Key"]);
+    return {
+      orderRef: String(r["ЗаказПоставщику_Key"]),
+      ...(typeof number === "string" && number ? { orderNumber: number } : {}),
+      ...(orderDate ? { orderDate } : {}),
+      ...(counterpartyRef ? { partnerRef: counterpartyRef, counterpartyRef } : {}),
+      ...(itemRef ? { itemRef } : {}),
+      ...(characteristicRef ? { characteristicRef } : {}),
+      ...(warehouseRef ? { warehouseRef } : {}),
+      lineCode: 0,
+      ordered: qty(ordered),
+      notReceived: qty(notReceived),
+      amount: money(ordered ? (total / ordered) * notReceived : 0),
+      ...(expectedDate ? { expectedDate } : {}),
+      noHeader: !header,
+    };
   });
 }
 

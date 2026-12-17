@@ -711,3 +711,102 @@ describe("Розница: цены", () => {
     expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });
+
+describe("Розница: закупки — последние цены и заказы поставщикам", () => {
+  const ORDER = "ffffffff-0000-4000-8000-00000000000b";
+  const REC = "ffffffff-0000-4000-8000-00000000000c";
+  const SUP = "eeeeeeee-0000-4000-8000-00000000000d";
+  const setupPurchases = () => {
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.base === "AccumulationRegister_ЗаказыПоставщикам" && q.fn === "Balance")
+            return [
+              { ЗаказПоставщику_Key: ORDER, Номенклатура_Key: id, Склад_Key: id, КоличествоBalance: 2 },
+            ];
+          if (q.base === "AccumulationRegister_Закупки_RecordType")
+            return [
+              {
+                Period: "2022-02-09T00:00:00",
+                Recorder: REC,
+                Recorder_Type: "StandardODATA.Document_ПриходнаяНакладная",
+                LineNumber: "1",
+                Номенклатура_Key: id,
+                Количество: 10,
+                Сумма: 120,
+                СуммаНДС: 20,
+              },
+              {
+                Period: "2022-03-01T00:00:00",
+                Recorder: REC,
+                Recorder_Type: "StandardODATA.Document_ПриходнаяНакладная",
+                LineNumber: "2",
+                Номенклатура_Key: id,
+                Количество: -1,
+                Сумма: -12,
+                СуммаНДС: -2,
+              },
+            ];
+          if (q.fn) return undefined;
+          if (q.base === "Document_ЗаказПоставщику")
+            return [
+              {
+                Ref_Key: ORDER,
+                Number: "З-1",
+                Date: "2022-01-10T00:00:00",
+                Контрагент_Key: SUP,
+                ДатаПоступления: "2022-01-20T00:00:00",
+                Запасы: [
+                  {
+                    Номенклатура_Key: id,
+                    Характеристика_Key: "00000000-0000-0000-0000-000000000000",
+                    Количество: 5,
+                    Всего: 600,
+                  },
+                ],
+              },
+            ];
+          if (q.base === "Document_ПриходнаяНакладная") return [{ Ref_Key: REC, Контрагент_Key: SUP }];
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const t = tools[name]!;
+      const r = await t.handler(t.inputSchema ? t.inputSchema.parse(args) : args, {});
+      return { r, text: r.content?.map((c) => c.text).join("") ?? "" };
+    };
+    return { fake, call };
+  };
+
+  it("get_last_purchase_prices — цена из записи «Закупок», возврат не цена, поставщик из документа", async () => {
+    const { fake, call } = setupPurchases();
+    const { r, text } = await call("read.analytics.get_last_purchase_prices", {
+      items: [id],
+      from: "2022-01-01",
+    });
+    expect(r.isError, text).toBeFalsy();
+    const item = (JSON.parse(text) as { items: Array<Record<string, unknown>> }).items[0]!;
+    expect(item).toMatchObject({ price: 12, priceExVat: 10, quantity: 10, partnerRef: SUP });
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_open_supplier_orders — остаток из регистра, заказано и сумма из строк заказа", async () => {
+    const { fake, call } = setupPurchases();
+    const { r, text } = await call("read.analytics.get_open_supplier_orders", {});
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as { items: Array<Record<string, unknown>> };
+    expect(out.items[0]).toMatchObject({
+      orderNumber: "З-1",
+      partnerRef: SUP,
+      ordered: 5,
+      notReceived: 2,
+      amount: 240,
+      expectedDate: "2022-01-20",
+    });
+    expect(fake.violations).toEqual([]);
+  });
+});
