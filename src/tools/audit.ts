@@ -1,3 +1,4 @@
+import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { RESPONSIBLE_FIELDS } from "../odata/responsible-context.js";
 import { z } from "zod";
@@ -125,7 +126,10 @@ export async function checkAccountingMovements(
     if (e instanceof ODataError) return { result: { status: "error", detail: errText(e) }, rowsScanned: 0 };
     const detail =
       e instanceof NotPublishedError
-        ? "Регистр бухгалтерии «Хозрасчётный» не опубликован в OData."
+        ? (await unfRetail(conn))
+          ? "В Рознице и УНФ регламентированного бухучёта нет — проводок у документа нет; движения по регистрам " +
+            "накопления — read.schema.read_register."
+          : "Регистр бухгалтерии «Хозрасчётный» не опубликован в OData."
         : errText(e);
     return { result: { status: "unsupported", detail }, rowsScanned: 0 };
   }
@@ -197,7 +201,10 @@ export async function resolveResponsible(
   field: string = RESPONSIBLE_FIELD,
 ): Promise<Responsible> {
   const source = `Document.${field}`;
-  const users = resolveEntity(USERS_CATALOG, await conn.available());
+  // Розница и УНФ: ответственный документа — сотрудник (справочник «Сотрудники»), а не пользователь.
+  const users = (await unfRetail(conn))
+    ? resolveEntity(["Catalog_Сотрудники"], await conn.available())
+    : resolveEntity(USERS_CATALOG, await conn.available());
   if (!users) {
     return {
       ref,
@@ -225,7 +232,7 @@ export async function resolveResponsible(
         ref,
         resolution: "not_found",
         source: src,
-        detail: `Пользователь с Ref_Key ${ref} не найден.`,
+        detail: `${users === "Catalog_Сотрудники" ? "Сотрудник" : "Пользователь"} с Ref_Key ${ref} не найден.`,
       };
     }
     return { ref, resolution: "lookup_failed", source: src, detail: errText(e) };

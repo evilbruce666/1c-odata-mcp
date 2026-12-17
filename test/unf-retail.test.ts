@@ -910,3 +910,37 @@ describe("Розница: расчёты и неоплаченные счета"
     expect(text).toContain("get_partner_settlements");
   });
 });
+
+describe("Розница: история документа", () => {
+  it("ответственный — из «Сотрудников», про проводки — что бухучёта нет", async () => {
+    const EMP = "eeeeeeee-0000-4000-8000-000000000012";
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.fn) return undefined;
+          if (q.base === "Document_РасходнаяНакладная")
+            return [{ Ref_Key: id, Number: "1", Posted: true, Ответственный_Key: EMP }];
+          if (q.base === "Catalog_Сотрудники") return [{ Ref_Key: EMP, Description: "Кассир" }];
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const t = tools["read.audit.get_document_history"]!;
+    const r = await t.handler(
+      t.inputSchema!.parse({ documentEntity: "Document_РасходнаяНакладная", documentRef: id }),
+      {},
+    );
+    const text = r.content?.map((c) => c.text).join("") ?? "";
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as {
+      responsible: { name?: string };
+      accountingMovements: { detail: string };
+    };
+    expect(out.responsible.name).toBe("Кассир");
+    expect(out.accountingMovements.detail).toContain("Рознице");
+    expect(fake.violations).toEqual([]);
+  });
+});
