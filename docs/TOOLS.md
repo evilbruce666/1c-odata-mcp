@@ -83,7 +83,7 @@
 | `write.warehouse.create_return_from_customer` / `write.warehouse.create_return_to_supplier` | Возврат товаров от покупателя / поставщику |
 | `write.warehouse.create_transfer` | Перемещение товаров между складами |
 | `write.warehouse.create_surplus` / `write.warehouse.create_writeoff` | Оприходование / списание товаров |
-| `write.warehouse.create_assembly` | Комплектация (сборка комплекта из комплектующих) и разукомплектация: Бухгалтерия и Розница |
+| `write.warehouse.create_assembly` | Комплектация (сборка комплекта из комплектующих) и разукомплектация: Бухгалтерия и Розница; в Управлении торговлей — сборка |
 | `write.warehouse.create_requisition` | Бухгалтерия: требование-накладная — материалы со склада на затраты (счёт затрат и статья на документ) |
 | `write.warehouse.create_inventory` | Инвентаризация товаров на складе |
 | `write.sales.create_act` | Реализация услуг (акт) |

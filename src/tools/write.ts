@@ -85,7 +85,7 @@ import {
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
 import { unfRetail } from "../odata/configuration.js";
-import { verifyUnfAssemblyMovements } from "./assembly.js";
+import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
 import { createUnfMoney, type UnfMoneyKind, verifyUnfMoneyMovements } from "./unf-money.js";
 import {
@@ -4060,6 +4060,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfAssemblyMovements(conn, entitySet, guid, post)) ??
+          (await verifyTradeAssemblyMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfDocMovements(conn, entitySet, guid, post));
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.

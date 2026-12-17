@@ -456,6 +456,7 @@ const TRADE_REGISTERS = [
 
 /** Запись, проверенная для Управления торговлей (TRADE_WRITE в src/mcp/server.ts): её допуск — отдельным тестом ниже. */
 const TRADE_WRITE_TOOLS = new Set([
+  "write.warehouse.create_assembly",
   "write.catalog.create_customs_declaration",
   "write.catalog.create_characteristic",
   "write.pricing.create_price_setting",

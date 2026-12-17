@@ -200,6 +200,136 @@ async function createBpAssembly(
   ]);
 }
 
+const TRADE_SET = "Document_СборкаТоваров";
+const TRADE_ACTIVITY = "СборкаПодДеятельность";
+
+/**
+ * Управление торговлей — «Сборка товаров» (копия рабочей базы, 17.12.2026: 230 проведённых сборок, ни одной разборки
+ * — разборка пока отказ). Хозяйственная операция «Сборка товаров», статус «Собрано», комплект в шапке, комплектующие —
+ * «Товары». Виды запасов и аналитику учёта 1С заполняет при проведении. Налогообложение НДС («Сборка под
+ * деятельность») у организации одно — из её последней проведённой сборки; нет такой — пусто, с заметкой.
+ */
+async function createTradeAssembly(
+  conn: Connection,
+  input: AssemblyInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  if (input.disassembly)
+    return fail(
+      "Разборку в Управлении торговлей коннектор пока не создаёт: в проверочной базе нет ни одной проведённой " +
+        "разборки, по которой сверить документ. Оформите её в 1С. Ничего не записано.",
+    );
+  const set = await requireEntity(conn, [TRADE_SET], "Документ «Сборка товаров»");
+  const org = await resolveOrgRef(conn, input.organization);
+  const warehouseKey = await resolveWarehouse(conn, input.warehouse);
+  if (!warehouseKey)
+    return fail("Укажите warehouse — склад сборки: в базе их несколько. Ничего не записано.");
+  const items = await checkItems(conn, "Catalog_Номенклатура", input, "ТипНоменклатуры", "Товар");
+  if (typeof items === "string") return fail(items);
+  const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
+  let activity: string | undefined;
+  let activityNote: string;
+  if (props.has(TRADE_ACTIVITY)) {
+    const last = (
+      await conn.client.getCollection<ODataEntity>(
+        `${set}?$format=json&$top=1&$orderby=Date desc&$select=Number,Date,${TRADE_ACTIVITY}` +
+          `&$filter=Организация_Key eq guid'${guid(org)}' and Posted eq true and DeletionMark eq false`,
+      )
+    ).value[0];
+    activity = last?.[TRADE_ACTIVITY] ? String(last[TRADE_ACTIVITY]) : undefined;
+    activityNote = activity
+      ? `Налогообложение НДС «${activity}» — как в последней проведённой сборке организации № ${String(last!["Number"])}.`
+      : "Налогообложение НДС сборки не заполнено: у организации нет проведённых сборок, откуда его взять. Проверьте документ в 1С.";
+  } else activityNote = "Налогообложение НДС сборки в этой схеме не опубликовано — не заполняется.";
+  const payload = Object.fromEntries(
+    Object.entries({
+      Date: await docDate(conn, input.date),
+      Posted: false,
+      ХозяйственнаяОперация: "СборкаТоваров",
+      Статус: "СобраноРазобрано",
+      Организация_Key: org,
+      Склад_Key: warehouseKey,
+      Номенклатура_Key: guid(input.kitRef),
+      Количество: input.quantity,
+      КоличествоУпаковок: input.quantity,
+      ...(activity ? { [TRADE_ACTIVITY]: activity } : {}),
+      Комментарий: input.comment,
+      Товары: input.components.map((c, i) => ({
+        LineNumber: i + 1,
+        Номенклатура_Key: guid(c.nomenclatureRef),
+        Количество: c.quantity,
+        КоличествоУпаковок: c.quantity,
+      })),
+    }).filter(([, v]) => v !== undefined),
+  );
+  return createCore(conn, set, payload, confirm, [
+    activityNote,
+    "Виды запасов и аналитику учёта 1С заполняет при проведении; серии коннектор в сборку не пишет. Документ " +
+      "создаётся непроведённым — провести: write.document.post_document.",
+  ]);
+}
+
+/** Сверка сборки УТ: комплект пришёл, комплектующие ушли — «Товары на складах» (В наличии) с нужным знаком. */
+export async function verifyTradeAssemblyMovements(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+  post: boolean,
+): Promise<Record<string, unknown> | undefined> {
+  if (entitySet !== TRADE_SET || (await unfRetail(conn))) return undefined;
+  const id = guid(ref);
+  const register = "AccumulationRegister_ТоварыНаСкладах";
+  const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(guid'${id}')?$format=json`);
+  let rows: ODataEntity[] = [];
+  try {
+    const s = await conn.client.getEntity<ODataEntity>(
+      `${register}(Recorder='${id}', Recorder_Type='StandardODATA.${entitySet}')?$format=json`,
+    );
+    rows = ((s["RecordSet"] as ODataEntity[] | undefined) ?? []).filter((r) => r["Active"] !== false);
+  } catch (e) {
+    if (!(e instanceof Error && /404|not_found|не найден/i.test(e.message))) throw e;
+  }
+  const qty = (n: unknown) => Math.round(Number(n ?? 0) * 1000);
+  const mismatches: string[] = [];
+  if (!post) {
+    if (rows.length)
+      mismatches.push(`после отмены проведения в ${register} осталось записей: ${rows.length}`);
+  } else {
+    const want = new Map<string, number>();
+    const add = (item: unknown, n: number) => {
+      const k = String(item).toLowerCase();
+      want.set(k, (want.get(k) ?? 0) + n);
+    };
+    add(doc["Номенклатура_Key"], qty(doc["Количество"]));
+    for (const l of (doc["Товары"] as ODataEntity[] | undefined) ?? [])
+      add(l["Номенклатура_Key"], -qty(l["Количество"]));
+    const got = new Map<string, number>();
+    for (const r of rows) {
+      const k = String(r["Номенклатура_Key"]).toLowerCase();
+      got.set(k, (got.get(k) ?? 0) + (r["RecordType"] === "Receipt" ? 1 : -1) * qty(r["ВНаличии"]));
+    }
+    for (const [k, n] of want) {
+      if ((got.get(k) ?? 0) !== n)
+        mismatches.push(`${k}: в регистре ${(got.get(k) ?? 0) / 1000}, в документе ${n / 1000}`);
+      got.delete(k);
+    }
+    for (const [k, n] of got) if (n) mismatches.push(`${k}: лишнее движение ${n / 1000}`);
+  }
+  const matched = !mismatches.length;
+  return {
+    movementsVerified: matched,
+    movements: { register, found: rows.length, ...(matched ? {} : { mismatches }) },
+    ...(matched
+      ? {}
+      : {
+          verified: false,
+          note: post
+            ? "Документ проведён, но движения по складу не совпали с комплектом и комплектующими. Проверьте его в 1С."
+            : "Проведение отменено, но движения документа остались. Проверьте его в 1С.",
+        }),
+  };
+}
+
 export function registerAssemblyTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.warehouse.create_assembly",
@@ -207,8 +337,8 @@ export function registerAssemblyTools(server: McpServer, ctx: ServerContext): vo
       title: "Комплектация (сборка) и разукомплектация",
       description:
         "Собирает комплект из комплектующих на одном складе (или разбирает его — disassembly=true): Бухгалтерия — " +
-        "«Комплектация номенклатуры», Розница и УНФ — «Комплектация запасов»; в Управлении торговлей «Сборка товаров» " +
-        "пока не поддержана. Комплектующие — количество на весь документ (на quantity комплектов). Только запасы: " +
+        "«Комплектация номенклатуры», Розница и УНФ — «Комплектация запасов», Управление торговлей — «Сборка товаров» " +
+        "(только сборка: разборка там пока отказ). Комплектующие — количество на весь документ (на quantity комплектов). Только запасы: " +
         "услуга и группа — отказ. Документ НЕПРОВЕДЁННЫЙ; провести — write.document.post_document. По умолчанию " +
         "предпросмотр (dry-run); создание — при confirm=true.",
       inputSchema: z.object({
@@ -229,11 +359,7 @@ export function registerAssemblyTools(server: McpServer, ctx: ServerContext): vo
       guard("write.warehouse.create_assembly", async () => {
         const conn = ctx.db(a.database);
         if (await unfRetail(conn)) return createUnfAssembly(conn, a, a.confirm);
-        if (await tradeSalesSet(conn, "purchase"))
-          return fail(
-            "В Управлении торговлей сборка — документ «Сборка товаров» (статус, виды запасов, аналитика учёта): " +
-              "коннектор её пока не создаёт. Ничего не записано.",
-          );
+        if (await tradeSalesSet(conn, "purchase")) return createTradeAssembly(conn, a, a.confirm);
         return createBpAssembly(conn, a, a.confirm);
       }),
   );

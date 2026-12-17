@@ -9,7 +9,8 @@ import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
 /**
  * write.warehouse.create_assembly — комплектация и разукомплектация. Розница (живая rtl, 17.12.2026: сборка и
  * разборка проведены, сверка сошлась; склад материалов — явно, иначе 1С ставит основной); Бухгалтерия (живая ip:
- * создано непроведённым, тело как у образца формы); Управление торговлей — отказ.
+ * создано непроведённым, тело как у образца формы; 17.12.2026 проведено с разрешения владельца); Управление
+ * торговлей — «Сборка товаров» (копия рабочей базы: проведена со сверкой склада; разборок там нет — отказ).
  */
 
 const KIT = "aaaaaaaa-0000-4000-8000-000000000201";
@@ -124,12 +125,48 @@ describe("комплектация: Бухгалтерия и УТ", () => {
     expect(s.fake.violations).toEqual([]);
   });
 
-  it("Управление торговлей — отказ, записей нет", async () => {
-    const s = setup("ut11");
-    const r = await s.call(base);
-    expect(r.isError).toBe(true);
-    // Общий допуск записи УТ отказывает раньше инструмента: «Сборка товаров» не в списке поддержанного.
-    expect(r.text).toContain("Управлени");
+  it("Управление торговлей: «Сборка товаров», статус «Собрано», налогообложение — из последней сборки", async () => {
+    const s = setup("ut11", (q) => {
+      if (q.fn) return undefined;
+      const f = q.params.get("$filter") ?? "";
+      if (q.base === "Catalog_Номенклатура")
+        return [
+          {
+            Ref_Key: KIT,
+            Description: "Комплект",
+            ТипНоменклатуры: "Товар",
+            IsFolder: false,
+            DeletionMark: false,
+          },
+          {
+            Ref_Key: COMP,
+            Description: "Деталь",
+            ТипНоменклатуры: "Товар",
+            IsFolder: false,
+            DeletionMark: false,
+          },
+        ].filter((r) => f.includes(r.Ref_Key));
+      if (q.base === "Document_СборкаТоваров" && f.includes("Posted eq true"))
+        return [
+          { Number: "ЗВУТ-1", Date: "2026-11-12T10:00:00", СборкаПодДеятельность: "ПродажаОблагаетсяНДС" },
+        ];
+      return undefined;
+    });
+    const r = await s.call({ ...base, warehouse: undefined });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect(r.sc["payload"]).toMatchObject({
+      ХозяйственнаяОперация: "СборкаТоваров",
+      Статус: "СобраноРазобрано",
+      Номенклатура_Key: KIT,
+      Количество: 1,
+      КоличествоУпаковок: 1,
+      СборкаПодДеятельность: "ПродажаОблагаетсяНДС",
+      Товары: [{ LineNumber: 1, Номенклатура_Key: COMP, Количество: 2, КоличествоУпаковок: 2 }],
+    });
+    const dis = await s.call({ ...base, warehouse: undefined, disassembly: true });
+    expect(dis.isError).toBe(true);
+    expect(dis.text).toContain("Разборку");
     expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+    expect(s.fake.violations).toEqual([]);
   });
 });

@@ -544,25 +544,33 @@ const salesOf = (conn: Connection, a: Record<string, unknown>) =>
   sales(SALES_SETS.get(String(a.entitySet))!)(conn);
 const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.pricing.create_price_setting": { applies: () => true, ready: prices },
+  "write.warehouse.create_assembly": {
+    applies: () => true,
+    ready: async (conn) => (await conn.available()).has("Document_СборкаТоваров"),
+  },
   "write.document.post_document": {
     applies: (a) =>
       a.entitySet === PRICE_DOC ||
+      a.entitySet === "Document_СборкаТоваров" ||
       STOCK_SETS.has(String(a.entitySet)) ||
       MONEY_SETS.has(String(a.entitySet)) ||
       SALES_SETS.has(String(a.entitySet)),
     ready: (conn, a) =>
       a.entitySet === PRICE_DOC
         ? prices(conn)
-        : MONEY_SETS.has(String(a.entitySet))
-          ? moneyOf(conn, a)
-          : SALES_SETS.has(String(a.entitySet))
-            ? salesOf(conn, a)
-            : stock(String(a.entitySet))(conn),
+        : a.entitySet === "Document_СборкаТоваров"
+          ? published("Document_СборкаТоваров")(conn)
+          : MONEY_SETS.has(String(a.entitySet))
+            ? moneyOf(conn, a)
+            : SALES_SETS.has(String(a.entitySet))
+              ? salesOf(conn, a)
+              : stock(String(a.entitySet))(conn),
   },
   // Пометка — и для справочников, которые в УТ создаются (ошибочно созданного контрагента и партнёра убрать).
   "write.entity.mark_for_deletion": {
     applies: (a) =>
       a.entitySet === PRICE_DOC ||
+      a.entitySet === "Document_СборкаТоваров" ||
       TRADE_CATALOGS.has(String(a.entitySet)) ||
       STOCK_SETS.has(String(a.entitySet)) ||
       MONEY_SETS.has(String(a.entitySet)) ||
@@ -578,8 +586,8 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
               ? stock(String(a.entitySet))(conn)
               : a.entitySet === NOMENCLATURE
                 ? nomenclature(conn)
-                : a.entitySet === "Catalog_НомераГТД"
-                  ? published("Catalog_НомераГТД")(conn)
+                : a.entitySet === "Catalog_НомераГТД" || a.entitySet === "Document_СборкаТоваров"
+                  ? published(String(a.entitySet))(conn)
                   : partners(conn),
   },
   "write.counterparty.create_counterparty": { applies: () => true, ready: partners },
