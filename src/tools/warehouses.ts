@@ -11,9 +11,18 @@ import { refOf } from "../odata/settlements-aging.js";
 import { listWarehousesResultSchema } from "../schemas/output.js";
 import { databaseField, guard, ok } from "./_shared.js";
 
-/** Розничный вид цены магазина (УТ): поле склада и справочник видов цен. */
-const RETAIL_PRICE = "РозничныйВидЦены_Key";
+/** Розничный вид цены магазина: поле склада (УТ — РозничныйВидЦены_Key, Розница и УНФ — РозничныйВидЦен_Key). */
+const RETAIL_PRICE_FIELDS = ["РозничныйВидЦены_Key", "РозничныйВидЦен_Key"] as const;
 const PRICE_KINDS = "Catalog_ВидыЦен";
+/** Тип склада: УТ — ТипСклада, Розница и УНФ — ТипСтруктурнойЕдиницы. */
+const TYPE_FIELDS = ["ТипСклада", "ТипСтруктурнойЕдиницы"] as const;
+/**
+ * Розница и УНФ: склады — справочник «Структурные единицы», где рядом со складами и магазинами лежат подразделения
+ * (тип «Подразделение»): это не склад, в список складов по умолчанию не входят. Магазин — элемент
+ * «МагазинГруппаСкладов», его склады подчинены ему (Parent_Key): папок в справочнике нет, путь — по цепочке элементов.
+ */
+const UNF_WAREHOUSES = "Catalog_СтруктурныеЕдиницы";
+const UNF_NOT_WAREHOUSE = "Подразделение";
 
 /** Страница чтения справочника складов: короткие строки, обычно сотни записей — один запрос. */
 const PAGE = 5000;
@@ -29,7 +38,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
     {
       title: "Склады",
       description:
-        "Список складов справочника: ref (Ref_Key — для warehouses в get_warehouse_stock и get_sales_register), name, " +
+        "Список складов справочника (в Рознице 3.0 и УНФ — «Структурные единицы» без подразделений): ref (Ref_Key — для warehouses в get_warehouse_stock и get_sales_register), name, " +
         "type (ТипСклада: РозничныйМагазин, ОптовыйСклад… — если поле есть в базе), path — путь папки, isFolder, " +
         "deletionMark, retailPriceType и retailPriceTypeRef — розничный вид цены магазина (в УТ, если задан: по нему " +
         "магазин продаёт, цены — get_prices с этим видом). Отбор: query — часть названия (без учёта регистра, ё как е), type — точный тип, kind — " +
@@ -59,10 +68,17 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
       guard("read.catalog.list_warehouses", async () => {
         const t0 = Date.now();
         const conn = ctx.db(database);
-        const set = await requireEntity(conn, CATALOGS.warehouses, "Справочник «Склады»");
+        const set = await requireEntity(
+          conn,
+          [...CATALOGS.warehouses, UNF_WAREHOUSES],
+          "Справочник «Склады»",
+        );
         const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
-        const optional = ["ТипСклада", "IsFolder", "Parent_Key", "DeletionMark", RETAIL_PRICE].filter((f) =>
-          props.has(f),
+        const typeField = TYPE_FIELDS.find((f) => props.has(f));
+        const retailPrice = RETAIL_PRICE_FIELDS.find((f) => props.has(f));
+        const unf = set === UNF_WAREHOUSES;
+        const optional = [typeField, "IsFolder", "Parent_Key", "DeletionMark", retailPrice].filter(
+          (f): f is string => !!f && props.has(f),
         );
         const { rows } = await fetchAllForAggregation(
           conn,
@@ -73,8 +89,9 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
         );
         const all = rows.map((r) => {
           const parent = refOf(r["Parent_Key"]);
-          const typeValue = typeof r["ТипСклада"] === "string" && r["ТипСклада"] ? r["ТипСклада"] : undefined;
-          const priceType = refOf(r[RETAIL_PRICE]);
+          const rawType = typeField ? r[typeField] : undefined;
+          const typeValue = typeof rawType === "string" && rawType ? rawType : undefined;
+          const priceType = retailPrice ? refOf(r[retailPrice]) : undefined;
           return {
             ref: String(r["Ref_Key"]),
             name: String(r["Description"] ?? ""),
@@ -85,8 +102,9 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
             ...(priceType ? { retailPriceTypeRef: priceType } : {}),
           };
         });
+        // Без папок (Розница, УНФ) путь строится по цепочке элементов: склад магазина — «Магазин/Склад».
         const folders: ItemGroup[] = all
-          .filter((w) => w.isFolder)
+          .filter((w) => w.isFolder || (unf && all.some((x) => x.parent === w.ref)))
           .map((w) => ({ ref: w.ref, name: w.name, ...(w.parent ? { parent: w.parent } : {}) }));
         const folderOf = new Map(folders.map((f) => [f.ref, f]));
         const pathOf = (w: { parent?: string }) => {
@@ -96,6 +114,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
         const needle = query ? strictText(query) : undefined;
         const selected = all
           .filter((w) => kind === "all" || (kind === "folders" ? w.isFolder : !w.isFolder))
+          .filter((w) => kind === "all" || !unf || w.type !== UNF_NOT_WAREHOUSE)
           .filter((w) => includeDeleted || !w.deletionMark)
           .filter((w) => !type || w.type === type)
           .filter((w) => !needle || strictText(w.name).includes(needle))
@@ -137,9 +156,14 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
           return { ...rest, retailPriceType: name, retailPriceTypeRef };
         });
         const notes: string[] = [];
-        if (type && !props.has("ТипСклада"))
+        if (type && !typeField)
           notes.push("В справочнике складов этой базы нет поля ТипСклада: отбор по типу ничего не нашёл.");
-        if (!props.has("IsFolder")) notes.push("Справочник складов без папок.");
+        if (unf)
+          notes.push(
+            "Склады — справочник «Структурные единицы» (Розница, УНФ): type — ТипСтруктурнойЕдиницы (Склад, Розница, " +
+              "РозницаСуммовойУчет, МагазинГруппаСкладов); подразделения — только при kind=all; склад магазина — в path.",
+          );
+        else if (!props.has("IsFolder")) notes.push("Справочник складов без папок.");
         return ok({
           database: conn.cfg.name,
           // Всего, а не на странице: сколько в этом ответе — длина списка и returned.

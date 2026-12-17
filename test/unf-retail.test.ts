@@ -157,3 +157,121 @@ describe("Розница: поиск документов, свежесть, и�
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: склады и остатки", () => {
+  const W1 = "aaaaaaaa-0000-4000-8000-000000000001";
+  const W2 = "aaaaaaaa-0000-4000-8000-000000000002";
+  const DEP = "aaaaaaaa-0000-4000-8000-000000000003";
+  const ITEM = "cccccccc-0000-4000-8000-000000000001";
+  const UNITS = "StandardODATA.Catalog_СтруктурныеЕдиницы";
+  const conditions: string[] = [];
+  const stockSetup = () => {
+    conditions.length = 0;
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.base === "Catalog_СтруктурныеЕдиницы" && !q.fn)
+            return [
+              { Ref_Key: W1, Description: "Склад", ТипСтруктурнойЕдиницы: "Склад", Parent_Key: id },
+              { Ref_Key: W2, Description: "Магазин", ТипСтруктурнойЕдиницы: "Розница", Parent_Key: id },
+              { Ref_Key: DEP, Description: "Отдел", ТипСтруктурнойЕдиницы: "Подразделение", Parent_Key: id },
+            ];
+          if (q.fn !== "Balance") return undefined;
+          if (q.args["Condition"]) conditions.push(`${q.base}: ${q.args["Condition"]}`);
+          const row = { Номенклатура_Key: ITEM, Характеристика_Key: "00000000-0000-0000-0000-000000000000" };
+          if (q.base === "AccumulationRegister_ЗапасыНаСкладах")
+            return [
+              { ...row, СтруктурнаяЕдиница_Key: W1, КоличествоBalance: 10 },
+              { ...row, СтруктурнаяЕдиница_Key: W2, КоличествоBalance: 5 },
+            ];
+          if (q.base === "AccumulationRegister_ЗапасыКРасходуСоСкладов")
+            return [{ ...row, СтруктурнаяЕдиница_Key: W1, КоличествоBalance: 2 }];
+          if (q.base === "AccumulationRegister_ЗапасыКПоступлениюНаСклады")
+            return [
+              {
+                ...row,
+                СтруктурнаяЕдиница_Key: W2,
+                ДокументОснование_Type: "StandardODATA.Document_ПеремещениеЗапасов",
+                КоличествоBalance: 3,
+              },
+            ];
+          if (q.base === "AccumulationRegister_ЗаказыПоставщикам")
+            return [{ ...row, Склад_Key: W1, КоличествоBalance: 7 }];
+          if (q.base === "AccumulationRegister_Запасы")
+            return [
+              {
+                ...row,
+                СтруктурнаяЕдиница: W1,
+                СтруктурнаяЕдиница_Type: UNITS,
+                ЗаказПокупателя_Key: id,
+                КоличествоBalance: 4,
+              },
+              {
+                ...row,
+                СтруктурнаяЕдиница: DEP,
+                СтруктурнаяЕдиница_Type: "StandardODATA.Catalog_ПодразделенияОрганизаций",
+                ЗаказПокупателя_Key: id,
+                КоличествоBalance: 100,
+              },
+            ];
+          return [];
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const t = tools[name]!;
+      const r = await t.handler(t.inputSchema ? t.inputSchema.parse(args) : args, {});
+      return { r, text: r.content?.map((c) => c.text).join("") ?? "" };
+    };
+    return { fake, call };
+  };
+
+  it("list_warehouses — структурные единицы без подразделений, тип — ТипСтруктурнойЕдиницы", async () => {
+    const { fake, call } = stockSetup();
+    const { r, text } = await call("read.catalog.list_warehouses", {});
+    expect(r.isError, text).toBeFalsy();
+    const items = (JSON.parse(text) as { items: Array<{ name: string; type?: string }> }).items;
+    expect(items.map((i) => [i.name, i.type])).toEqual([
+      ["Магазин", "Розница"],
+      ["Склад", "Склад"],
+    ]);
+    const all = await call("read.catalog.list_warehouses", { kind: "all" });
+    expect((JSON.parse(all.text) as { items: unknown[] }).items).toHaveLength(3);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_warehouse_stock — в наличии, к отгрузке, поступит (в пути и заказано), резерв по складам", async () => {
+    const { fake, call } = stockSetup();
+    const { r, text } = await call("read.analytics.get_warehouse_stock", {
+      groupBy: "warehouse",
+      includeExpected: true,
+    });
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as Record<string, number>;
+    expect(out).toMatchObject({
+      totalInStock: 15,
+      totalToShip: 2,
+      totalExpected: 10,
+      totalInTransit: 3,
+      totalOnOrder: 7,
+      totalReserved: 4,
+      totalAvailable: 11,
+    });
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("get_warehouse_stock — отбор по складу через СтруктурнаяЕдиница_Key", async () => {
+    const { fake, call } = stockSetup();
+    const { r, text } = await call("read.analytics.get_warehouse_stock", { warehouses: [W2] });
+    expect(r.isError, text).toBeFalsy();
+    expect(conditions).toEqual([
+      `AccumulationRegister_ЗапасыНаСкладах: СтруктурнаяЕдиница_Key eq guid'${W2}'`,
+    ]);
+    // «К отгрузке» отбирается в коде: строка склада W1 в ответ по W2 не попадает.
+    expect(JSON.parse(text)).toMatchObject({ totalToShip: 0 });
+    expect(fake.violations).toEqual([]);
+  });
+});

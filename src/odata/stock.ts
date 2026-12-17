@@ -8,7 +8,7 @@ import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
 import { nextDay, num, readByRefs } from "./accounting.js";
 import { NotPublishedError, requireEntity } from "./publication.js";
-import { tradeRefusal, tradeWithoutAccounting } from "./configuration.js";
+import { tradeRefusal, tradeWithoutAccounting, unfRetail } from "./configuration.js";
 import { cmp, odataGuid, or } from "./query.js";
 import { refOf } from "./settlements-aging.js";
 
@@ -63,6 +63,20 @@ export function balancePath(register: string, asOf?: string, condition?: string)
 const SELECT = ["Номенклатура_Key", "Характеристика_Key", "Склад_Key", "ВНаличииBalance", "КОтгрузкеBalance"];
 
 /**
+ * Розница и УНФ: остатки — регистр «Запасы на складах», одно количество по структурной единице (склад, магазин); «к
+ * отгрузке» — «Запасы к расходу со складов». Строки приводятся к виду строк УТ (Склад_Key, ВНаличииBalance, КОтгрузкеBalance).
+ */
+export const UNF_STOCK_REGISTER = "AccumulationRegister_ЗапасыНаСкладах";
+const UNF_STOCK_LABEL = "Регистр накопления «Запасы на складах»";
+const UNF_SELECT = ["Номенклатура_Key", "Характеристика_Key", "СтруктурнаяЕдиница_Key", "КоличествоBalance"];
+export const UNF_WAREHOUSES = "Catalog_СтруктурныеЕдиницы";
+const UNF_TO_SHIP = "AccumulationRegister_ЗапасыКРасходуСоСкладов";
+const UNF_TO_SHIP_LABEL = "Регистр накопления «Запасы к расходу со складов»";
+/** Справочник складов с полем типа: УТ — Склады (ТипСклада), Розница и УНФ — Структурные единицы. */
+const WAREHOUSE_CATALOGS = [...CATALOGS.warehouses, UNF_WAREHOUSES] as const;
+const TYPE_FIELDS = ["ТипСклада", "ТипСтруктурнойЕдиницы"] as const;
+
+/**
  * Строки остатков; при складах — пачками по WAREHOUSE_BATCH. Пачки не пересекаются, строки не задваиваются. Следующие
  * страницы списка берут строки первой (pageCached), а не читают регистр заново.
  */
@@ -100,6 +114,7 @@ export function readExpectedBalance(
     `stock-expected:${args.asOf ?? ""}:${warehouses.join(",")}`,
     callPageStart() === 0,
     async () => {
+      if (await unfRetail(conn)) return readUnfExpected(conn, args.asOf, warehouses);
       const register = await requireEntity(conn, [EXPECTED_REGISTER], EXPECTED_LABEL);
       const { rows } = await fetchAllForAggregation(
         conn,
@@ -131,10 +146,96 @@ export function readExpectedBalance(
   );
 }
 
+/**
+ * «Поступит» и резерв в Рознице и УНФ — в виде строк «Запасов и потребностей» УТ (Склад_Key, Заказ_Type, ПоступитBalance,
+ * РезервироватьНаСкладеBalance). Поступит — «Запасы к поступлению на склады» (ордерная схема: перемещение в пути,
+ * накладная до приходного ордера; основание — Заказ_Type) и незакрытые заказы поставщикам («Заказы поставщикам», дата
+ * поступления в регистре не хранится); резерв — «Запасы и затраты» с заказом покупателя, структурная единица составная:
+ * строки не складов (подразделения) отсеиваются.
+ */
+const UNF_TO_RECEIVE = "AccumulationRegister_ЗапасыКПоступлениюНаСклады";
+const UNF_SUPPLIER_ORDERS = "AccumulationRegister_ЗаказыПоставщикам";
+/**
+ * Резерв в УНФ — строки «Запасов и затрат» с заказом покупателя («Запасы в резерве» в Рознице 3.0 — технический объект,
+ * не используется). Живая rtl, 17.12.2026: на всех 20 парах склад/товар резерв не больше остатка, количество «Запасов» по
+ * структурным единицам равно «Запасам на складах».
+ */
+const UNF_RESERVE = "AccumulationRegister_Запасы";
+const EMPTY_REF = "guid'00000000-0000-0000-0000-000000000000'";
+async function readUnfExpected(
+  conn: Connection,
+  asOf: string | undefined,
+  warehouses: readonly string[],
+): Promise<ODataEntity[]> {
+  const read = async (set: string, label: string, select: string[], filter?: string) =>
+    (
+      await fetchAllForAggregation(
+        conn,
+        balancePath(await requireEntity(conn, [set], label), asOf),
+        { select, ...(filter ? { filter } : {}) },
+        `поступит на ${asOf ?? "сейчас"}`,
+      )
+    ).rows;
+  const line = (
+    r: ODataEntity,
+    warehouse: unknown,
+    orderType: unknown,
+    expected: unknown,
+    reserved: unknown,
+  ) => ({
+    Номенклатура_Key: r["Номенклатура_Key"],
+    Характеристика_Key: r["Характеристика_Key"],
+    Склад_Key: warehouse,
+    Заказ_Type: orderType,
+    ДатаСобытия: undefined,
+    ПоступитBalance: num(expected),
+    РезервироватьНаСкладеBalance: num(reserved),
+  });
+  const toReceive = (
+    await read(UNF_TO_RECEIVE, "Регистр накопления «Запасы к поступлению на склады»", [
+      "Номенклатура_Key",
+      "Характеристика_Key",
+      "СтруктурнаяЕдиница_Key",
+      "ДокументОснование_Type",
+      "КоличествоBalance",
+    ])
+  ).map((r) => line(r, r["СтруктурнаяЕдиница_Key"], r["ДокументОснование_Type"], r["КоличествоBalance"], 0));
+  const ordered = (
+    await read(UNF_SUPPLIER_ORDERS, "Регистр накопления «Заказы поставщикам»", [
+      "Номенклатура_Key",
+      "Характеристика_Key",
+      "Склад_Key",
+      "КоличествоBalance",
+    ])
+  ).map((r) => line(r, r["Склад_Key"], "Document_ЗаказПоставщику", r["КоличествоBalance"], 0));
+  const reserve = (
+    await read(
+      UNF_RESERVE,
+      "Регистр накопления «Запасы и затраты»",
+      [
+        "Номенклатура_Key",
+        "Характеристика_Key",
+        "СтруктурнаяЕдиница",
+        "СтруктурнаяЕдиница_Type",
+        "КоличествоBalance",
+      ],
+      `ЗаказПокупателя_Key ne ${EMPTY_REF}`,
+    )
+  )
+    .filter((r) => String(r["СтруктурнаяЕдиница_Type"] ?? "").endsWith(UNF_WAREHOUSES))
+    .map((r) => line(r, r["СтруктурнаяЕдиница"], undefined, 0, r["КоличествоBalance"]));
+  const allowed = warehouses.length ? new Set(warehouses) : undefined;
+  return [...toReceive, ...ordered, ...reserve].filter(
+    (r) =>
+      (r.ПоступитBalance !== 0 || r.РезервироватьНаСкладеBalance !== 0) &&
+      (!allowed || allowed.has(String(r.Склад_Key ?? "").toLowerCase())),
+  );
+}
+
 /** Вид документа «Поступит»: перемещение — товар уже в пути, заказ поставщику — ещё не куплен. */
 export function expectedKind(orderType: unknown): "inTransit" | "onOrder" | "other" {
   const type = String(orderType ?? "").replace(/^StandardODATA\./, "");
-  if (type === "Document_ПеремещениеТоваров") return "inTransit";
+  if (type === "Document_ПеремещениеТоваров" || type === "Document_ПеремещениеЗапасов") return "inTransit";
   if (type === "Document_ЗаказПоставщику") return "onOrder";
   return "other";
 }
@@ -149,24 +250,50 @@ async function readStockBalanceFresh(
   conn: Connection,
   { asOf, warehouses }: { asOf?: string | undefined; warehouses?: readonly string[] | undefined },
 ): Promise<ODataEntity[]> {
-  const register = await requireEntity(conn, [STOCK_REGISTER], STOCK_LABEL);
+  const unf = await unfRetail(conn);
+  const register = unf
+    ? await requireEntity(conn, [UNF_STOCK_REGISTER], UNF_STOCK_LABEL)
+    : await requireEntity(conn, [STOCK_REGISTER], STOCK_LABEL);
+  const warehouseField = unf ? "СтруктурнаяЕдиница_Key" : "Склад_Key";
   const read = async (condition?: string) =>
     (
       await fetchAllForAggregation(
         conn,
         balancePath(register, asOf, condition),
-        { select: SELECT },
+        { select: unf ? UNF_SELECT : SELECT },
         `остатки на ${asOf ?? "сейчас"}`,
       )
     ).rows;
-  if (!warehouses?.length) return read();
-  const unique = [...new Set(warehouses.map((w) => w.toLowerCase()))];
+  const unique = [...new Set((warehouses ?? []).map((w) => w.toLowerCase()))];
   const rows: ODataEntity[] = [];
+  if (!unique.length) rows.push(...(await read()));
   for (let i = 0; i < unique.length; i += WAREHOUSE_BATCH) {
     const batch = unique.slice(i, i + WAREHOUSE_BATCH);
-    rows.push(...(await read(or(...batch.map((w) => cmp("Склад_Key", "eq", odataGuid(w)))))));
+    rows.push(...(await read(or(...batch.map((w) => cmp(warehouseField, "eq", odataGuid(w)))))));
   }
-  return rows;
+  if (!unf) return rows;
+  // «К отгрузке» — «Запасы к расходу со складов» (ордерная схема: отгрузка оформлена, товар ещё на складе), как
+  // КОтгрузке «Товаров на складах» УТ. Отбор по складам — в коде: строк обычно немного.
+  const allowed = unique.length ? new Set(unique) : undefined;
+  const toShip = (
+    await fetchAllForAggregation(
+      conn,
+      balancePath(await requireEntity(conn, [UNF_TO_SHIP], UNF_TO_SHIP_LABEL), asOf),
+      { select: UNF_SELECT },
+      `к отгрузке на ${asOf ?? "сейчас"}`,
+    )
+  ).rows.filter((r) => !allowed || allowed.has(String(r["СтруктурнаяЕдиница_Key"] ?? "").toLowerCase()));
+  const shape = (r: ODataEntity, inStock: unknown, ship: unknown) => ({
+    Номенклатура_Key: r["Номенклатура_Key"],
+    Характеристика_Key: r["Характеристика_Key"],
+    Склад_Key: r["СтруктурнаяЕдиница_Key"],
+    ВНаличииBalance: num(inStock),
+    КОтгрузкеBalance: num(ship),
+  });
+  return [
+    ...rows.map((r) => shape(r, r["КоличествоBalance"], 0)),
+    ...toShip.map((r) => shape(r, 0, r["КоличествоBalance"])),
+  ];
 }
 
 export interface WarehouseStockLine {
@@ -275,9 +402,14 @@ export async function readWarehouses(conn: Connection, given: readonly string[])
   // Ref_Key в фигурных скобках и разным регистром — тот же склад: без нормализации «{…}» не находился, а повтор
   // попадал в ответ дважды.
   const refs = [...new Set(given.map((r) => r.trim().replace(/[{}]/g, "").toLowerCase()))];
-  const set = await requireEntity(conn, CATALOGS.warehouses, "Справочник «Склады»");
+  const set = await requireEntity(conn, WAREHOUSE_CATALOGS, "Справочник «Склады»");
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
-  const select = ["Ref_Key", "Description", ...["ТипСклада", "IsFolder"].filter((f) => props.has(f))];
+  const typeField = TYPE_FIELDS.find((f) => props.has(f));
+  const select = [
+    "Ref_Key",
+    "Description",
+    ...[typeField, "IsFolder"].filter((f): f is string => !!f && props.has(f)),
+  ];
   const found = await readByRefs(conn, set, refs, select);
   const byLower = new Map([...found].map(([ref, row]) => [ref.toLowerCase(), row]));
   const missing = refs.filter((r) => !byLower.has(r.toLowerCase()));
@@ -294,7 +426,8 @@ export async function readWarehouses(conn: Connection, given: readonly string[])
   }
   return refs.map((ref) => {
     const row = byLower.get(ref.toLowerCase())!;
-    const type = typeof row["ТипСклада"] === "string" && row["ТипСклада"] ? row["ТипСклада"] : undefined;
+    const raw = typeField ? row[typeField] : undefined;
+    const type = typeof raw === "string" && raw ? raw : undefined;
     return {
       ref: String(row["Ref_Key"]),
       name: String(row["Description"] ?? ref),
@@ -308,18 +441,19 @@ export async function describeWarehouses(
   conn: Connection,
   refs: Iterable<string>,
 ): Promise<Map<string, Omit<Warehouse, "ref">>> {
-  const set = resolveEntity(CATALOGS.warehouses, await conn.available());
+  const set = resolveEntity(WAREHOUSE_CATALOGS, await conn.available());
   if (!set) return new Map();
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
-  const select = ["Ref_Key", "Description", ...(props.has("ТипСклада") ? ["ТипСклада"] : [])];
+  const typeField = TYPE_FIELDS.find((f) => props.has(f));
+  const select = ["Ref_Key", "Description", ...(typeField ? [typeField] : [])];
   const rows = await readByRefs(conn, set, refs, select);
   return new Map(
-    [...rows].map(([ref, r]) => [
-      ref,
-      {
-        name: String(r["Description"] ?? ref),
-        ...(typeof r["ТипСклада"] === "string" && r["ТипСклада"] ? { type: r["ТипСклада"] } : {}),
-      },
-    ]),
+    [...rows].map(([ref, r]) => {
+      const raw = typeField ? r[typeField] : undefined;
+      return [
+        ref,
+        { name: String(r["Description"] ?? ref), ...(typeof raw === "string" && raw ? { type: raw } : {}) },
+      ];
+    }),
   );
 }
