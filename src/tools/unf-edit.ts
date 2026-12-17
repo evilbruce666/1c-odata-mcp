@@ -130,10 +130,47 @@ export async function replaceUnfLines(
   if (doc["Posted"] === true) return fail(POSTED);
   const opRefusal = operationRefusal(entitySet, target, doc);
   if (opRefusal) return fail(opRefusal);
-  const rows = await buildRows(conn, target, doc, lines);
+  const built = await buildRows(conn, target, doc, lines);
+  if (typeof built === "string") return fail(built);
+  const rows = inheritRowFields(rowsOf(doc, "Запасы"), built);
   if (typeof rows === "string") return fail(rows);
   const result = await patchOrPreview(conn, entitySet, ref, { Запасы: rows }, confirm);
   return rowsCheck(conn, entitySet, ref, rows, result, "Запасы");
+}
+
+/** Поля строки, которых нет у общих инструментов правки: при замене строк они не должны теряться молча. */
+const KEPT_ROW_FIELDS = [
+  "Характеристика_Key",
+  "НомерГТД_Key",
+  "СтранаПроисхождения_Key",
+  "Партия_Key",
+] as const;
+const itemOf = (r: Row) => String(r["Номенклатура_Key"] ?? r["Номенклатура"] ?? "").toLowerCase();
+const filled = (v: unknown) => typeof v === "string" && v !== "" && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(v);
+
+/**
+ * Замена строк сохраняет характеристику, ГТД, страну и партию прежней строки, если позиция была в документе одной
+ * строкой и в новом наборе тоже одна (как в Бухгалтерии — по однозначной позиции). Иначе — отказ: чью
+ * характеристику взять, не определить (ревью 17.12.2026: замена теряла их без предупреждения).
+ */
+function inheritRowFields(before: readonly Row[], built: Row[]): Row[] | string {
+  const count = (rows: readonly Row[], item: string) => rows.filter((r) => itemOf(r) === item).length;
+  const out = built.map((r) => ({ ...r }));
+  for (const old of before) {
+    const kept = KEPT_ROW_FIELDS.filter((k) => filled(old[k]));
+    if (!kept.length) continue;
+    const item = itemOf(old);
+    const fresh = out.filter((r) => itemOf(r) === item);
+    if (!fresh.length) continue;
+    if (count(before, item) !== 1 || fresh.length !== 1)
+      return (
+        `У позиции в строке ${String(old["LineNumber"])} заданы ${kept.join(", ")}, а сама позиция встречается в ` +
+        "документе или в новом наборе несколько раз: какой строке их передать, не определить. Меняйте строки " +
+        "по одной (write.document.add_document_line, remove_document_line). Ничего не записано."
+      );
+    for (const k of kept) if (!filled(fresh[0]![k])) fresh[0]![k] = old[k];
+  }
+  return out;
 }
 
 /** Добавление строки: прежние строки остаются со всеми полями, которые заполнила 1С. */

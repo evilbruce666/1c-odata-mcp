@@ -29,7 +29,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-function setup(o: { posted?: boolean } = {}) {
+function setup(o: { posted?: boolean; rows?: Array<Record<string, unknown>> } = {}) {
   const doc: Record<string, unknown> = {
     Ref_Key: DOC,
     Number: "АСФР-1",
@@ -40,7 +40,7 @@ function setup(o: { posted?: boolean } = {}) {
     ДокументОснование: ORDER,
     ДокументОснование_Type: "StandardODATA.Document_ЗаказПоставщику",
     Комментарий: "образец",
-    Запасы: [
+    Запасы: o.rows ?? [
       {
         LineNumber: "1",
         Номенклатура_Key: ITEM,
@@ -206,6 +206,41 @@ describe("правка строк документа Розницы", () => {
     });
     expect(r.isError).toBe(true);
     expect(s.patches).toEqual([]);
+  });
+});
+
+describe("замена строк Розницы не теряет характеристику, ГТД и страну (ревью 17.12.2026)", () => {
+  const CHAR = "aaaaaaaa-0000-4000-8000-000000000c01";
+  const GTD = "aaaaaaaa-0000-4000-8000-000000000c02";
+  const marked = {
+    LineNumber: "1",
+    Номенклатура_Key: ITEM,
+    Количество: 1,
+    Цена: 10,
+    Характеристика_Key: CHAR,
+    НомерГТД_Key: GTD,
+  };
+
+  it("позиция одной строкой — поля переходят в новую строку", async () => {
+    const s = setup({ rows: [marked] });
+    const r = await s.run("write.document.update_document_lines", { ...base, lines: [line] });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    expect((s.patches[0]!["Запасы"] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      Количество: 3,
+      Характеристика_Key: CHAR,
+      НомерГТД_Key: GTD,
+    });
+  });
+
+  it("позиция несколькими строками — отказ без записи", async () => {
+    const s = setup({ rows: [marked, { ...marked, LineNumber: "2", Характеристика_Key: undefined }] });
+    const r = await s.call("write.document.update_document_lines", { ...base, lines: [line] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("Характеристика_Key");
+    const twice = setup({ rows: [marked] });
+    const r2 = await twice.call("write.document.update_document_lines", { ...base, lines: [line, line] });
+    expect(r2.isError).toBe(true);
+    expect([...s.patches, ...twice.patches]).toEqual([]);
   });
 });
 

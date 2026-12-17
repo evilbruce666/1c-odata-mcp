@@ -4538,7 +4538,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "статьи — отказ). При проведении: Дт счёт затрат Кт 71.01 по физическому лицу. Чек с тем же номером и датой уже " +
         "в другом отчёте этого лица — предупреждение. Документ НЕПРОВЕДЁННЫЙ; провести — post_document. Правка строк " +
         "не поддерживается: ошибочный отчёт пометьте на удаление и создайте заново. Возместить расходы — " +
-        "create_bank_writeoff, create_payout_order или create_cash_payment с operationKind подотчётного лица. dry-run/confirm.",
+        "create_bank_writeoff, create_payout_order или create_cash_payment с operationKind подотчётного лица. Розница и УНФ: " +
+        "person — сотрудник (справочник «Сотрудники»), строка — номенклатура-услуга nomenclatureRef, сумма и НДС; счетов, " +
+        "статей, подразделения и склада там нет (их параметры — отказ); после проведения сверяются расчёты с подотчётником. " +
+        "dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
@@ -7336,7 +7339,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Создаёт «Счёт-фактура выданный» НА ОСНОВАНИИ реализации (или иного документа отгрузки). " +
         "Реквизиты (организация, контрагент, договор, суммы, НДС) наследуются от документа-основания. " +
-        "НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
+        "Розница и УНФ: основание — проведённая расходная накладная продажи; второй счёт-фактура на ту же накладную — " +
+        "отказ (1С его не запишет). НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
         baseDocumentRef: z.string().describe("Ref_Key документа-основания (реализация товаров и услуг)"),
@@ -7424,7 +7428,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Создаёт «Счёт-фактура полученный» НА ОСНОВАНИИ поступления товаров и услуг. " +
         "Реквизиты наследуются от основания; дату входящего счёта-фактуры продавца указывают вручную " +
-        "(в поступлении её нет). НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
+        "(в поступлении её нет). Розница и УНФ: основание — проведённая приходная накладная поступления, сумма — без НДС, " +
+        "как в форме. НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
         baseDocumentRef: z.string().describe("Ref_Key документа-основания (поступление товаров и услуг)"),
