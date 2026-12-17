@@ -33,7 +33,9 @@ you don't read Russian, your assistant can read it for you.
   not part of the full-support claim.
 - **1C:Retail 3.0** (UNF family) — read: stock with reserve and incoming, inventory value, sales by store and item with
   margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
-  orders, prices; every answer checked against the 1C registers on the Retail demo base. Write is refused for now.
+  orders, prices; write: catalogs, receipts, shipments and returns, orders and invoices, cash and bank, stock
+  documents, assembly and prices, each posted and checked against the registers on the Retail demo base. POS
+  receipts and shifts are not created.
 - **Other and customised configurations** (UNF, ZUP and others) — documents, catalogs and the schema; no
   dedicated analytics for them.
 
