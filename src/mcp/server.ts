@@ -769,11 +769,7 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   "write.money.create_advance_report": { applies: () => true, ready: published("Document_АвансовыйОтчет") },
   // Правка строк — накладных, заказов, счетов и складских документов; копия и поля шапки — ещё денег (unf-edit).
   ...Object.fromEntries(
-    [
-      "write.document.update_document_lines",
-      "write.document.add_document_line",
-      "write.document.remove_document_line",
-    ].map((name) => [
+    ["write.document.add_document_line", "write.document.remove_document_line"].map((name) => [
       name,
       {
         applies: (a: Record<string, unknown>) =>
@@ -829,6 +825,13 @@ const NO_ACCOUNTING_SETTINGS =
   "В Рознице и УНФ бухгалтерского учёта нет: счета расчётов 1С ставит сама в карточке контрагента и договора, " +
   "настраивать нечего. Ничего не записано.";
 const UNF_BY_DESIGN: Record<string, string> = {
+  // Замена всех строк собирала строки заново и теряла то, чего нет у общей строки (упаковку, характеристику, ГТД,
+  // связь с сериями) — ревью 17.12.2026, два дефекта одного класса. Добавление и удаление строки прежние строки не
+  // трогают.
+  "write.document.update_document_lines":
+    "В Рознице и УНФ строки меняют по одной: write.document.remove_document_line и add_document_line (прежние строки " +
+    "остаются как в 1С — с упаковкой, характеристикой, ГТД). Замена всех строк собрала бы их заново и потеряла эти " +
+    "поля. Ничего не записано.",
   "write.accounting.set_settlement_settings": NO_ACCOUNTING_SETTINGS,
   "write.accounting.set_contract_settlement_settings": NO_ACCOUNTING_SETTINGS,
   "write.document.apply_bank_settlement_settings": NO_ACCOUNTING_SETTINGS,

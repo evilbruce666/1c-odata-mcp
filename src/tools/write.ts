@@ -1,13 +1,6 @@
 import { createUnfAdvanceReport, createUnfInvoice, verifyUnfDocMovements } from "./unf-docs.js";
 import { BARCODE_RE, barcodeOwners, barcodeRefusal, writeBarcode } from "./barcode-write.js";
-import {
-  addUnfLine,
-  copyUnfDocument,
-  removeUnfLine,
-  replaceUnfLines,
-  unfEditTarget,
-  updateUnfFields,
-} from "./unf-edit.js";
+import { addUnfLine, copyUnfDocument, removeUnfLine, unfEditTarget, updateUnfFields } from "./unf-edit.js";
 import {
   ACQUIRING_KIND,
   NO_SETTLEMENT_KINDS,
@@ -4290,7 +4283,17 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               ref: refGuid(ref),
             });
         if (patched.isError) return patched;
-        if (confirm && !had) await writeBarcode(conn, barcode, refGuid(ref));
+        if (confirm && !had)
+          try {
+            await writeBarcode(conn, barcode, refGuid(ref));
+          } catch (e) {
+            throw new ODataError({
+              kind: e instanceof ODataError ? e.kind : "unknown",
+              message:
+                `${Object.keys(fields).length ? "Поля позиции изменены, но ш" : "Ш"}трихкод ${barcode} не записан: ` +
+                `${e instanceof Error ? e.message : String(e)}. Повторите тот же вызов — изменённые поля останутся, штрихкод запишется.`,
+            });
+          }
         const sc = patched.structuredContent as Record<string, unknown>;
         return withContent(patched, {
           ...sc,
@@ -5244,6 +5247,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       title: "Изменить строки документа",
       description:
         "Заменяет табличную часть «Товары» существующего документа новым набором строк и пересчитывает сумму. " +
+        "В Рознице и УНФ — отказ: строки меняют по одной (remove_document_line, add_document_line). " +
         "Поддержаны: счёт покупателю, поступление, реализация (и товарами, и услугами), акт об оказании услуг. " +
         "Строки пишутся в ту табличную часть, которая у документа заполнена («Товары» или «Услуги»). " +
         "Документ должен быть НЕПРОВЕДЁННЫМ " +
@@ -5270,8 +5274,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         await requirePublished(conn, entitySet);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);
         if (ka) return fail(ka);
-        const unfEdit = await unfEditTarget(conn, entitySet);
-        if (unfEdit) return replaceUnfLines(conn, entitySet, unfEdit, ref, lines, confirm);
         const trade = await tradeEditKind(conn, entitySet);
         if (trade) return replaceTradeLines(conn, entitySet, trade, ref, lines, confirm);
         const salesKind = await tradeSalesEditKind(conn, entitySet);

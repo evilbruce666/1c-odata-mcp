@@ -138,6 +138,10 @@ describe("номер ГТД по конфигурациям", () => {
     const twin = await s.call(GTD, { number: NUMBER });
     expect(twin.isError).toBe(true);
     expect(twin.text).toContain(TWIN);
+    // Буква в порядковом номере — настоящий формат (23% номеров 2025 года в копии УТ).
+    const letter = await s.call(GTD, { number: "10005030/060625/В501446" });
+    expect(letter.isError, letter.text.slice(0, 300)).toBeFalsy();
+    expect(letter.sc["payload"]).toMatchObject({ РегистрационныйНомер: "10005030/060625/В501446" });
     const junk = await s.call(GTD, { number: "ГТД-1" });
     expect(junk.isError).toBe(true);
     expect(s.posts).toEqual([]);

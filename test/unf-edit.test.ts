@@ -40,6 +40,8 @@ function setup(o: { posted?: boolean; rows?: Array<Record<string, unknown>> } = 
     ДокументОснование: ORDER,
     ДокументОснование_Type: "StandardODATA.Document_ЗаказПоставщику",
     Комментарий: "образец",
+    Предоплата: [{ LineNumber: "1", Документ: PAY, СуммаРасчетов: 100 }],
+    ПлатежныйКалендарь: [{ LineNumber: "1", ДатаОплаты: "2021-01-01T00:00:00", СуммаОплаты: 250 }],
     Запасы: o.rows ?? [
       {
         LineNumber: "1",
@@ -172,12 +174,14 @@ describe("правка строк документа Розницы", () => {
     expect(s.fake.violations).toEqual([]);
   });
 
-  it("замена и удаление строк; последнюю строку не удаляет", async () => {
+  it("замена всех строк — отказ с заменой (теряла упаковку и характеристику); последнюю строку не удаляет", async () => {
     const s = setup();
-    const rep = await s.run("write.document.update_document_lines", { ...base, lines: [line] });
-    expect(rep.isError, rep.text.slice(0, 400)).toBeFalsy();
-    expect((s.patches[0]!["Запасы"] as unknown[]).length).toBe(1);
-    const last = await s.call("write.document.remove_document_line", { ...base, lineNumber: 1 });
+    const rep = await s.call("write.document.update_document_lines", { ...base, lines: [line] });
+    expect(rep.isError).toBe(true);
+    expect(rep.text).toContain("remove_document_line");
+    expect(s.patches).toEqual([]);
+    const one = setup({ rows: [{ LineNumber: "1", Номенклатура_Key: ITEM, Количество: 1, Цена: 10 }] });
+    const last = await one.call("write.document.remove_document_line", { ...base, lineNumber: 1 });
     expect(last.isError).toBe(true);
     expect(last.text).toContain("последнюю строку");
   });
@@ -206,41 +210,6 @@ describe("правка строк документа Розницы", () => {
     });
     expect(r.isError).toBe(true);
     expect(s.patches).toEqual([]);
-  });
-});
-
-describe("замена строк Розницы не теряет характеристику, ГТД и страну (ревью 17.12.2026)", () => {
-  const CHAR = "aaaaaaaa-0000-4000-8000-000000000c01";
-  const GTD = "aaaaaaaa-0000-4000-8000-000000000c02";
-  const marked = {
-    LineNumber: "1",
-    Номенклатура_Key: ITEM,
-    Количество: 1,
-    Цена: 10,
-    Характеристика_Key: CHAR,
-    НомерГТД_Key: GTD,
-  };
-
-  it("позиция одной строкой — поля переходят в новую строку", async () => {
-    const s = setup({ rows: [marked] });
-    const r = await s.run("write.document.update_document_lines", { ...base, lines: [line] });
-    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
-    expect((s.patches[0]!["Запасы"] as Array<Record<string, unknown>>)[0]).toMatchObject({
-      Количество: 3,
-      Характеристика_Key: CHAR,
-      НомерГТД_Key: GTD,
-    });
-  });
-
-  it("позиция несколькими строками — отказ без записи", async () => {
-    const s = setup({ rows: [marked, { ...marked, LineNumber: "2", Характеристика_Key: undefined }] });
-    const r = await s.call("write.document.update_document_lines", { ...base, lines: [line] });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain("Характеристика_Key");
-    const twice = setup({ rows: [marked] });
-    const r2 = await twice.call("write.document.update_document_lines", { ...base, lines: [line, line] });
-    expect(r2.isError).toBe(true);
-    expect([...s.patches, ...twice.patches]).toEqual([]);
   });
 });
 
@@ -278,6 +247,10 @@ describe("копия документа Розницы", () => {
     expect(String(body["Комментарий"])).toContain("копия");
     const rows = body["Запасы"] as Array<Record<string, unknown>>;
     expect(rows[0]!["Заказ"]).toBeUndefined();
+    // Табличные части — только строки товаров: предоплата и платёжный календарь образца ссылаются на его платежи и
+    // даты (ревью 17.12.2026: копия продажи с предоплатой 1С не записала).
+    expect(body).not.toHaveProperty("Предоплата");
+    expect(body).not.toHaveProperty("ПлатежныйКалендарь");
     expect(rows[0]).toMatchObject({ Количество: 4, Сумма: 400, СуммаНДС: 66.67, Всего: 400 });
     expect(rows[1]).toMatchObject({ Количество: 1, Сумма: 50 });
     expect(s.fake.violations).toEqual([]);

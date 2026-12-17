@@ -116,63 +116,6 @@ async function buildRows(
   return unfGoodsRows(conn, target.spec, lines as UnfGoodsLine[], doc["СуммаВключаетНДС"] === true);
 }
 
-/** Замена всех строк «Запасы». */
-export async function replaceUnfLines(
-  conn: Connection,
-  entitySet: string,
-  target: UnfEditTarget,
-  ref: string,
-  lines: readonly UnfEditLine[],
-  confirm: boolean,
-): Promise<CallToolResult> {
-  if (target.kind === "money") return fail(NO_LINES_MONEY);
-  const doc = await readDoc(conn, entitySet, ref);
-  if (doc["Posted"] === true) return fail(POSTED);
-  const opRefusal = operationRefusal(entitySet, target, doc);
-  if (opRefusal) return fail(opRefusal);
-  const built = await buildRows(conn, target, doc, lines);
-  if (typeof built === "string") return fail(built);
-  const rows = inheritRowFields(rowsOf(doc, "Запасы"), built);
-  if (typeof rows === "string") return fail(rows);
-  const result = await patchOrPreview(conn, entitySet, ref, { Запасы: rows }, confirm);
-  return rowsCheck(conn, entitySet, ref, rows, result, "Запасы");
-}
-
-/** Поля строки, которых нет у общих инструментов правки: при замене строк они не должны теряться молча. */
-const KEPT_ROW_FIELDS = [
-  "Характеристика_Key",
-  "НомерГТД_Key",
-  "СтранаПроисхождения_Key",
-  "Партия_Key",
-] as const;
-const itemOf = (r: Row) => String(r["Номенклатура_Key"] ?? r["Номенклатура"] ?? "").toLowerCase();
-const filled = (v: unknown) => typeof v === "string" && v !== "" && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(v);
-
-/**
- * Замена строк сохраняет характеристику, ГТД, страну и партию прежней строки, если позиция была в документе одной
- * строкой и в новом наборе тоже одна (как в Бухгалтерии — по однозначной позиции). Иначе — отказ: чью
- * характеристику взять, не определить (ревью 17.12.2026: замена теряла их без предупреждения).
- */
-function inheritRowFields(before: readonly Row[], built: Row[]): Row[] | string {
-  const count = (rows: readonly Row[], item: string) => rows.filter((r) => itemOf(r) === item).length;
-  const out = built.map((r) => ({ ...r }));
-  for (const old of before) {
-    const kept = KEPT_ROW_FIELDS.filter((k) => filled(old[k]));
-    if (!kept.length) continue;
-    const item = itemOf(old);
-    const fresh = out.filter((r) => itemOf(r) === item);
-    if (!fresh.length) continue;
-    if (count(before, item) !== 1 || fresh.length !== 1)
-      return (
-        `У позиции в строке ${String(old["LineNumber"])} заданы ${kept.join(", ")}, а сама позиция встречается в ` +
-        "документе или в новом наборе несколько раз: какой строке их передать, не определить. Меняйте строки " +
-        "по одной (write.document.add_document_line, remove_document_line). Ничего не записано."
-      );
-    for (const k of kept) if (!filled(fresh[0]![k])) fresh[0]![k] = old[k];
-  }
-  return out;
-}
-
 /** Добавление строки: прежние строки остаются со всеми полями, которые заполнила 1С. */
 export async function addUnfLine(
   conn: Connection,
@@ -313,7 +256,16 @@ const NOT_COPIED = new Set([
   "НомерЧекаККМ",
   "НомерСменыККМ",
 ]);
-const NOT_COPIED_ROW = new Set(["Заказ", "Заказ_Type", "ДокументПоступления", "ДокументПоступления_Type"]);
+/** Поля строки, которые копия не берёт: связь с заказом и поступлением образца, автоматическая скидка (таблица
+ * скидок не копируется — 1С рассчитает их при записи). */
+const NOT_COPIED_ROW = new Set([
+  "Заказ",
+  "Заказ_Type",
+  "ДокументПоступления",
+  "ДокументПоступления_Type",
+  "ПроцентАвтоматическойСкидки",
+  "СуммаАвтоматическойСкидки",
+]);
 const ROW_EDITABLE = new Set(["Количество", "Цена"]);
 
 export interface UnfCopyInput {
@@ -363,7 +315,12 @@ export async function copyUnfDocument(
   if (opRefusal) return fail(opRefusal);
   const source = stripForCopy(original);
   const payload: Row = {};
-  for (const [k, v] of Object.entries(source)) if (!NOT_COPIED.has(k)) payload[k] = v;
+  // Табличные части — только строки товаров (у денег — расшифровка платежа): остальные (предоплата, платёжный
+  // календарь, штрихкоды упаковок, скидки) ссылаются на документы и даты образца. Копия продажи с «Предоплатой» 1С не
+  // записала (ревью 17.12.2026), копия поступления сохраняла чужой зачёт аванса.
+  const table = target.kind === "money" ? "РасшифровкаПлатежа" : "Запасы";
+  for (const [k, v] of Object.entries(source))
+    if (!NOT_COPIED.has(k) && (!Array.isArray(v) || k === table)) payload[k] = v;
   const date = await docDate(conn, input.date);
   const day = `${date.slice(0, 10)}T00:00:00`;
   const notes: string[] = [];
@@ -403,7 +360,8 @@ export async function copyUnfDocument(
   payload["Posted"] = false;
   Object.assign(payload, input.fields ?? {});
   notes.push(
-    "Копия — без основания и заказа образца; сумму документа, скидки и хозяйственную операцию 1С заполнит при записи; " +
+    "Копия — без основания, заказа, предоплаты и платёжного календаря образца; сумму документа, скидки и хозяйственную " +
+      "операцию 1С заполнит при записи; " +
       "копия непроведённая — провести: write.document.post_document.",
   );
   return createCore(conn, entitySet, payload, confirm, notes);
