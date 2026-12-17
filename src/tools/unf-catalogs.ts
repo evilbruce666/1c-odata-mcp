@@ -8,6 +8,7 @@ import { EMPTY_REF } from "../odata/pricing.js";
 import { fail } from "./_shared.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import type { LegalType, Relation } from "./trade-counterparty.js";
+import { resolveUnit } from "./trade-nomenclature.js";
 
 /**
  * Справочники 1С:Розница 3.0 и УНФ. Контрагент — сам себе партнёр: роли покупателя, поставщика и прочих отношений —
@@ -181,4 +182,78 @@ export async function unfOwnerCurrency(
         "«Валюты») или заполните валюту в карточке контрагента. Ничего не создано.",
     );
   return { ref: cur };
+}
+
+/** Ставка НДС номенклатуры Розницы — перечисление «Виды ставок НДС»: ходовые названия и сами значения. */
+const VAT_KIND: Record<string, string> = {
+  общая: "Общая",
+  "20%": "Общая",
+  "22%": "Общая",
+  пониженная: "Пониженная",
+  "10%": "Пониженная",
+  нулевая: "Нулевая",
+  "0%": "Нулевая",
+  безндс: "БезНДС",
+  "без ндс": "БезНДС",
+};
+
+export interface UnfNomenclatureInput {
+  name: string;
+  fullName?: string | undefined;
+  article?: string | undefined;
+  parentRef?: string | undefined;
+  isService: boolean;
+  kind?: string | undefined;
+  unit?: string | undefined;
+  vatRate?: string | undefined;
+}
+
+/**
+ * Номенклатура Розницы и УНФ: тип — перечисление (Запас или Услуга), признак предмета расчёта для чека — Товар или
+ * Услуга, ставка — вид ставки НДС. Единицу («шт»), категорию, счета доходов и НДС 1С заполняет сама (живая rtl,
+ * 17.12.2026); kind — категория номенклатуры по названию.
+ */
+export async function createUnfNomenclature(
+  conn: Connection,
+  set: string,
+  input: UnfNomenclatureInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  const notes: string[] = [];
+  const vat = VAT_KIND[(input.vatRate ?? "Общая").trim().toLowerCase()] ?? undefined;
+  if (!vat)
+    return fail(
+      `Ставка НДС «${input.vatRate}» в Рознице не распознана: укажите «Общая» (20 или 22 %), «Пониженная» (10 %), ` +
+        "«Нулевая» или «Без НДС». Ничего не создано.",
+    );
+  let unitRef: string | undefined;
+  if (input.unit) {
+    const unit = await resolveUnit(conn, set, input.unit, notes, "Catalog_КлассификаторЕдиницИзмерения");
+    if (typeof unit === "string") return fail(unit);
+    unitRef = String(unit["Ref_Key"]);
+  }
+  const category = input.kind
+    ? await resolveCatalogItem(
+        conn,
+        ["Catalog_КатегорииНоменклатуры"],
+        "Справочник «Категории номенклатуры»",
+        input.kind,
+      )
+    : undefined;
+  const payload = Object.fromEntries(
+    Object.entries({
+      Description: input.name,
+      НаименованиеПолное: input.fullName ?? input.name,
+      Артикул: input.article,
+      Parent_Key: input.parentRef,
+      ТипНоменклатуры: input.isService ? "Услуга" : "Запас",
+      ПризнакПредметаРасчета: input.isService ? "Услуга" : "Товар",
+      ВидСтавкиНДС: vat,
+      ЕдиницаИзмерения_Key: unitRef,
+      КатегорияНоменклатуры_Key: category?.ref,
+    }).filter(([, v]) => v !== undefined && v !== ""),
+  );
+  if (!input.unit) notes.push("Единица не указана — 1С ставит «шт».");
+  if (!input.vatRate) notes.push("Ставка НДС не указана — «Общая».");
+  return createCore(conn, set, payload, confirm, notes);
 }

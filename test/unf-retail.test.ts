@@ -60,8 +60,11 @@ describe("Розница: бухгалтерские инструменты — 
 
 describe("Розница: запись без ветки УНФ — отказ до предпросмотра", () => {
   it.each([
-    ["write.catalog.update_nomenclature", { ref: id, name: "ZZ-TEST" }],
-    ["write.entity.mark_for_deletion", { entitySet: "Catalog_Номенклатура", ref: id }],
+    [
+      "write.warehouse.create_transfer",
+      { fromWarehouse: "Склад", toWarehouse: "Магазин", lines: [{ nomenclatureRef: id, quantity: 1 }] },
+    ],
+    ["write.entity.mark_for_deletion", { entitySet: "Document_РасходнаяНакладная", ref: id }],
     [
       "write.money.create_cash_receipt",
       { operationKind: "ОплатаПокупателя", amount: 1, counterpartyRef: id },

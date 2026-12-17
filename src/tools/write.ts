@@ -69,6 +69,7 @@ import { createAgreement, createTradeContract } from "./trade-contracts.js";
 import {
   createUnfContract,
   createUnfCounterparty,
+  createUnfNomenclature,
   unfOwnerCurrency,
   UNF_NO_AGREEMENT,
   UNF_NO_PARTNER,
@@ -3261,6 +3262,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         const set = await resolveSet(conn, CATALOGS.nomenclature, "Номенклатура");
         const parentRef = await folderRefOf(conn, set, folder);
+        if (await unfRetail(conn))
+          return createUnfNomenclature(
+            conn,
+            set,
+            { name, fullName, article, parentRef, isService, kind, unit, vatRate },
+            confirm,
+          );
         if (await tradeNomenclatureSchema(conn, set))
           return createTradeNomenclature(
             conn,

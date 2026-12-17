@@ -518,3 +518,44 @@ describe("банковский счёт и контактное лицо в Ро
     expect(s.fake.violations).toEqual([]);
   });
 });
+
+describe("номенклатура в Рознице и УНФ", () => {
+  it("товар: тип Запас, признак Товар, ставка «20%» → Общая; запись = предпросмотр", async () => {
+    const s = setup({ schema: "rtl30" });
+    const args = { name: "ZZ-TEST фурнитура", article: "ZZ-1", vatRate: "20%" };
+    const preview = await s.call(args, "write.catalog.create_nomenclature");
+    expect(preview.isError, preview.text.slice(0, 400)).toBeFalsy();
+    expect(preview.sc["payload"]).toMatchObject({
+      Description: "ZZ-TEST фурнитура",
+      Артикул: "ZZ-1",
+      ТипНоменклатуры: "Запас",
+      ПризнакПредметаРасчета: "Товар",
+      ВидСтавкиНДС: "Общая",
+    });
+    expect(preview.sc["payload"]).not.toHaveProperty("Услуга");
+    const done = await s.call(
+      { ...args, confirm: true, operationId: preview.sc["operationId"] },
+      "write.catalog.create_nomenclature",
+    );
+    expect(done.isError, done.text.slice(0, 300)).toBeFalsy();
+    expect(s.posts.map((p) => p.set)).toEqual(["Catalog_Номенклатура"]);
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("услуга без НДС; неизвестная ставка — отказ без записи", async () => {
+    const s = setup({ schema: "rtl30" });
+    const svc = await s.call(
+      { name: "ZZ-TEST услуга", isService: true, vatRate: "Без НДС" },
+      "write.catalog.create_nomenclature",
+    );
+    expect(svc.sc["payload"]).toMatchObject({
+      ТипНоменклатуры: "Услуга",
+      ПризнакПредметаРасчета: "Услуга",
+      ВидСтавкиНДС: "БезНДС",
+    });
+    const bad = await s.call({ name: "ZZ", vatRate: "18%" }, "write.catalog.create_nomenclature");
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("не распознана");
+    expect(s.posts).toEqual([]);
+  });
+});

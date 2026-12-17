@@ -95,16 +95,17 @@ async function one(
  * заведённая позже «796 » у двух): тогда берётся та, у которой позиций хотя бы вдвое больше, чем у следующей; иначе —
  * отказ со ссылками и числами.
  */
-async function resolveUnit(
+export async function resolveUnit(
   conn: Connection,
   set: string,
   query: string,
   notes: string[],
+  units = UNITS,
 ): Promise<ODataEntity | string> {
   const q = query.trim();
-  if (GUID.test(q)) return one(conn, UNITS, q, "Единица измерения");
+  if (GUID.test(q)) return one(conn, units, q, "Единица измерения");
   const { value } = await conn.client.getCollection<ODataEntity>(
-    `${UNITS}${buildQuery({
+    `${units}${buildQuery({
       filter: and(
         "DeletionMark eq false",
         or(

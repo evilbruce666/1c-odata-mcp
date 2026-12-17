@@ -658,6 +658,7 @@ const UNF_CATALOGS = new Set([
   "Catalog_ДоговорыКонтрагентов",
   "Catalog_БанковскиеСчета",
   "Catalog_КонтактныеЛица",
+  "Catalog_Номенклатура",
 ]);
 const published = (set: string) => async (conn: Connection) => (await conn.available()).has(set);
 const UNF_WRITE: Record<string, TradeWrite> = {
@@ -675,6 +676,25 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     ready: published("Catalog_КонтактныеЛица"),
   },
   "write.catalog.create_agreement": { applies: () => true, ready: async () => true },
+  "write.catalog.create_nomenclature": { applies: () => true, ready: published("Catalog_Номенклатура") },
+  // Наименование, полное наименование, артикул — те же поля, что в Бухгалтерии: общая ветка.
+  "write.catalog.update_nomenclature": { applies: () => true, ready: published("Catalog_Номенклатура") },
+  // Группы контрагентов и папки — иерархия справочников та же, что в Бухгалтерии: общие ветки.
+  "write.counterparty.create_group": { applies: () => true, ready: published("Catalog_Контрагенты") },
+  "write.counterparty.set_group": { applies: () => true, ready: published("Catalog_Контрагенты") },
+  ...Object.fromEntries(
+    ["write.entity.create_folder", "write.entity.move_to_folder"].map((name) => [
+      name,
+      {
+        applies: (a: Record<string, unknown>) =>
+          ["Catalog_Номенклатура", "Catalog_Контрагенты"].includes(
+            String(a.entitySet ?? "Catalog_Контрагенты"),
+          ),
+        ready: (conn: Connection, a: Record<string, unknown>) =>
+          published(String(a.entitySet ?? "Catalog_Контрагенты"))(conn),
+      },
+    ]),
+  ),
   "write.entity.mark_for_deletion": {
     applies: (a) => UNF_CATALOGS.has(String(a.entitySet)),
     ready: (conn, a) => published(String(a.entitySet))(conn),
@@ -685,7 +705,9 @@ const UNF_WRITE: Record<string, TradeWrite> = {
 const UNF_WRITE_HINT =
   "В Рознице и УНФ поддержаны контрагенты (write.counterparty.create_counterparty с relations, " +
   "update_counterparty, create_bank_account, create_contact_person с makeMain), договоры " +
-  "(write.catalog.create_contract) и пометка на удаление этих справочников (write.entity.mark_for_deletion).";
+  "(write.catalog.create_contract), номенклатура (create_nomenclature, update_nomenclature), группы и папки " +
+  "(write.counterparty.create_group, set_group; write.entity.create_folder, move_to_folder для контрагентов и " +
+  "номенклатуры) и пометка на удаление этих справочников (write.entity.mark_for_deletion).";
 
 /** Что в торговой базе можно записать: подсказка в отказе. */
 const TRADE_WRITE_HINT =
