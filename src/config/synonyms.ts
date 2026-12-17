@@ -33,6 +33,8 @@ export const SYNONYMS: Readonly<Record<string, { bp?: string; ut?: string; unf?:
   AccumulationRegister_ДенежныеСредстваКПоступлению: { unf: "Денежные средства к поступлению" },
   AccumulationRegister_РасчетыПоЭквайрингу: { unf: "Расчеты по эквайрингу" },
   Catalog_СпособыОплаты: { unf: "Способы оплаты" },
+  AccumulationRegister_Продажи: { unf: "Продажи" },
+  Catalog_Сотрудники: { unf: "Сотрудники" },
   AccountingRegister_Хозрасчетный: { bp: "Журнал проводок (бухгалтерский и налоговый учет)" },
   AccumulationRegister_ВыручкаИСебестоимостьПродаж: { ut: "Выручка и себестоимость продаж" },
   AccumulationRegister_ДвиженияСерийТоваров: { ut: "Движения серий товаров" },

@@ -182,6 +182,14 @@ export async function readUnfCost(
   };
 }
 
+/** Розница и УНФ: дата последнего проведённого закрытия месяца не позже даты — когда себестоимость окончательная. */
+export async function lastMonthClose(
+  conn: Connection,
+  asOf: string | undefined,
+): Promise<string | undefined> {
+  return (await conn.available()).has(UNF_CLOSING) ? lastPosted(conn, UNF_CLOSING, asOf) : undefined;
+}
+
 /** Дата последнего проведённого документа вида не позже даты (без неё — сегодня). */
 async function lastPosted(
   conn: Connection,

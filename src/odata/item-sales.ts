@@ -1,3 +1,4 @@
+import { unfRetail } from "./configuration.js";
 import type { Connection } from "../context.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
@@ -5,7 +6,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { AggregateOverflowError, fetchAllForAggregation } from "./aggregate.js";
 import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
-import { nextDay, num } from "./accounting.js";
+import { nextDay, num, readByRefs } from "./accounting.js";
 import { requireEntity } from "./publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or } from "./query.js";
 import { entitySetOfType, localToday, refOf } from "./settlements-aging.js";
@@ -95,6 +96,76 @@ interface ItemSalesRead {
   withDepartment?: boolean;
 }
 
+/**
+ * Розница 3.0 и УНФ: продажи — регистр «Продажи» (отчёты о розничных продажах после закрытия смены, расходные
+ * накладные, возвраты приходной накладной, корректировки закрытия месяца; сами чеки движений не дают — живая rtl,
+ * 17.12.2026). Сумма — с НДС, без НДС — минус СуммаНДС; себестоимость с НДС и без. Строки приводятся к виду строк
+ * регистра УТ: ключ аналитики — номенклатура и характеристика, склад — структурная единица, менеджер — ответственный
+ * сотрудник, покупатель — контрагент. Вида операции в оборотах нет (реквизит, не измерение), а измерение «Документ»
+ * умножает строки (на rtl в 9 раз) — операция у всех строк одна, розница узнаётся по типу склада.
+ */
+export const UNF_SALES_REGISTER = "AccumulationRegister_Продажи";
+export const UNF_SALES_OPERATION = "Продажи";
+const UNF_WAREHOUSES = "Catalog_СтруктурныеЕдиницы";
+
+async function readUnfSales(
+  conn: Connection,
+  { from, to, warehouses, withBuyer = false, withManager = false, withDepartment = false }: ItemSalesRead,
+): Promise<ODataEntity[]> {
+  const register = await requireEntity(conn, [UNF_SALES_REGISTER], "Регистр накопления «Продажи»");
+  const read = async (condition?: string) =>
+    (
+      await fetchAllForAggregation(
+        conn,
+        turnoversPath(register, from, to, condition),
+        {
+          select: [
+            "Номенклатура_Key",
+            "Характеристика_Key",
+            "Склад_Key",
+            "КоличествоTurnover",
+            "СуммаTurnover",
+            "СуммаНДСTurnover",
+            "СебестоимостьTurnover",
+            "СебестоимостьБезНДСTurnover",
+            ...(withBuyer ? ["Контрагент_Key"] : []),
+            ...(withManager ? ["Ответственный_Key"] : []),
+            ...(withDepartment ? ["Подразделение_Key"] : []),
+          ],
+        },
+        `${from}…${to}`,
+      )
+    ).rows;
+  const unique = [...new Set((warehouses ?? []).map((w) => w.toLowerCase()))];
+  const rows: ODataEntity[] = [];
+  if (!unique.length) rows.push(...(await read()));
+  for (let i = 0; i < unique.length; i += WAREHOUSE_BATCH) {
+    const batch = unique.slice(i, i + WAREHOUSE_BATCH);
+    rows.push(...(await read(or(...batch.map((w) => cmp("Склад_Key", "eq", odataGuid(w)))))));
+  }
+  return rows.map((r) => ({
+    [KEY_NAV]: { Номенклатура_Key: r["Номенклатура_Key"], Характеристика_Key: r["Характеристика_Key"] },
+    Склад: r["Склад_Key"],
+    Склад_Type: `StandardODATA.${UNF_WAREHOUSES}`,
+    ХозяйственнаяОперация: UNF_SALES_OPERATION,
+    КоличествоTurnover: r["КоличествоTurnover"],
+    СуммаВыручкиTurnover: r["СуммаTurnover"],
+    СуммаВыручкиБезНДСTurnover: num(r["СуммаTurnover"]) - num(r["СуммаНДСTurnover"]),
+    СтоимостьTurnover: r["СебестоимостьTurnover"],
+    СтоимостьБезНДСTurnover: r["СебестоимостьБезНДСTurnover"],
+    ...(withManager ? { Менеджер_Key: r["Ответственный_Key"] } : {}),
+    ...(withDepartment ? { Подразделение_Key: r["Подразделение_Key"] } : {}),
+    ...(withBuyer
+      ? {
+          [PARTNER_NAV]: {
+            Контрагент: r["Контрагент_Key"],
+            Контрагент_Type: "StandardODATA.Catalog_Контрагенты",
+          },
+        }
+      : {}),
+  }));
+}
+
 async function readItemSalesFresh(
   conn: Connection,
   {
@@ -107,6 +178,8 @@ async function readItemSalesFresh(
     withDepartment = false,
   }: ItemSalesRead,
 ): Promise<ODataEntity[]> {
+  if (await unfRetail(conn))
+    return readUnfSales(conn, { from, to, warehouses, withBuyer, withManager, withDepartment });
   const register = await requireEntity(conn, [SALES_REGISTER], SALES_LABEL);
   const read = async (condition?: string) =>
     (
@@ -290,10 +363,12 @@ export async function lastRetailReports(
   const set = resolveEntity(RETAIL_REPORTS, await conn.available());
   if (!set) return undefined;
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
-  if (!props.has("Склад_Key") || !props.has("Date") || !props.has("Posted")) return undefined;
+  // Склад отчёта: УТ — Склад_Key, Розница и УНФ — СтруктурнаяЕдиница_Key.
+  const whField = ["Склад_Key", "СтруктурнаяЕдиница_Key"].find((f) => props.has(f));
+  if (!whField || !props.has("Date") || !props.has("Posted")) return undefined;
   const last = new Map<string, string>();
   const note = (r: ODataEntity) => {
-    const wh = refOf(r["Склад_Key"]);
+    const wh = refOf(r[whField]);
     const date = typeof r["Date"] === "string" ? r["Date"].slice(0, 10) : undefined;
     if (wh && date && scope.has(wh) && (last.get(wh) ?? "") < date) last.set(wh, date);
   };
@@ -311,7 +386,7 @@ export async function lastRetailReports(
         cmp("Date", "ge", `datetime'${windowStart}T00:00:00'`),
         cmp("Date", "le", `datetime'${end}T23:59:59'`),
       ),
-      select: ["Ref_Key", "Склад_Key", "Date"],
+      select: ["Ref_Key", whField, "Date"],
     },
     `${windowStart}…${end}`,
     REPORTS_PAGE,
@@ -328,11 +403,11 @@ export async function lastRetailReports(
         `${set}${buildQuery({
           filter: and(
             cmp("Posted", "eq", "true"),
-            cmp("Склад_Key", "eq", odataGuid(wh)),
+            cmp(whField, "eq", odataGuid(wh)),
             cmp("Date", "ge", `datetime'${from}T00:00:00'`),
             cmp("Date", "le", `datetime'${to}T23:59:59'`),
           ),
-          select: ["Ref_Key", "Склад_Key", "Date"],
+          select: ["Ref_Key", whField, "Date"],
           orderby: "Date desc",
           top: 1,
         })}`,
@@ -414,4 +489,39 @@ export function marginOf(c: {
     margin: (c.revenueCents - c.costCents) / 100,
     marginExVat: (c.revenueExVatCents - c.costExVatCents) / 100,
   };
+}
+
+/**
+ * Розница и УНФ: менеджер продажи — сотрудник (Ответственный_Key), а инструменты принимают и показывают пользователей
+ * 1С (list_users). Сотрудник → пользователь через физическое лицо (у сотрудника Физлицо_Key, у пользователя
+ * ФизическоеЛицо_Key). Без пары — сотрудник остаётся, с названием из справочника сотрудников.
+ */
+export async function unfEmployeeUsers(
+  conn: Connection,
+  employees: Iterable<string>,
+): Promise<{ users: Map<string, string>; names: Map<string, string> }> {
+  const refs = [...new Set([...employees].filter(Boolean).map((e) => e.toLowerCase()))];
+  const available = await conn.available();
+  if (!refs.length || !available.has("Catalog_Сотрудники")) return { users: new Map(), names: new Map() };
+  const staff = await readByRefs(conn, "Catalog_Сотрудники", refs, ["Ref_Key", "Description", "Физлицо_Key"]);
+  const names = new Map([...staff].map(([ref, r]) => [ref.toLowerCase(), String(r["Description"] ?? ref)]));
+  const persons = new Map<string, string>();
+  for (const [ref, r] of staff) {
+    const person = refOf(r["Физлицо_Key"]);
+    if (person) persons.set(person.toLowerCase(), ref.toLowerCase());
+  }
+  const users = new Map<string, string>();
+  if (persons.size && available.has("Catalog_Пользователи")) {
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      "Catalog_Пользователи",
+      { select: ["Ref_Key", "ФизическоеЛицо_Key"] },
+      "пользователи",
+    );
+    for (const u of rows) {
+      const employee = persons.get(String(u["ФизическоеЛицо_Key"] ?? "").toLowerCase());
+      if (employee && !users.has(employee)) users.set(employee, String(u["Ref_Key"]).toLowerCase());
+    }
+  }
+  return { users, names };
 }

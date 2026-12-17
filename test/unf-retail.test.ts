@@ -456,3 +456,73 @@ describe("Розница: движение денег, платежи, сдел�
     expect(fake.violations).toEqual([]);
   });
 });
+
+describe("Розница: регистр продаж", () => {
+  it("get_sales_register — выручка с НДС и без, менеджер — пользователь по физлицу, подразделение — структурная единица", async () => {
+    const ITEM = "cccccccc-0000-4000-8000-000000000001";
+    const SHOP = "aaaaaaaa-0000-4000-8000-000000000002";
+    const DEP = "aaaaaaaa-0000-4000-8000-000000000003";
+    const EMP = "eeeeeeee-0000-4000-8000-000000000001";
+    const USER = "eeeeeeee-0000-4000-8000-000000000002";
+    const PERSON = "eeeeeeee-0000-4000-8000-000000000003";
+    const fake = fake1C(
+      {},
+      {
+        schema: "rtl30",
+        data: (q) => {
+          if (q.base === "AccumulationRegister_Продажи" && q.fn === "Turnovers")
+            return [
+              {
+                Номенклатура_Key: ITEM,
+                Характеристика_Key: "00000000-0000-0000-0000-000000000000",
+                Склад_Key: SHOP,
+                Ответственный_Key: EMP,
+                Подразделение_Key: DEP,
+                КоличествоTurnover: 2,
+                СуммаTurnover: 120,
+                СуммаНДСTurnover: 20,
+                СебестоимостьTurnover: 60,
+                СебестоимостьБезНДСTurnover: 50,
+              },
+            ];
+          if (q.fn) return undefined;
+          if (q.base === "Catalog_Сотрудники")
+            return [{ Ref_Key: EMP, Description: "Сотрудник", Физлицо_Key: PERSON }];
+          if (q.base === "Catalog_Пользователи")
+            return [{ Ref_Key: USER, Description: "Пользователь", ФизическоеЛицо_Key: PERSON }];
+          if (q.base === "Catalog_КассыККМ") return [{ Ref_Key: id, СтруктурнаяЕдиница_Key: SHOP }];
+          if (q.base === "Catalog_СтруктурныеЕдиницы")
+            return [
+              { Ref_Key: SHOP, Description: "Магазин", ТипСтруктурнойЕдиницы: "Склад" },
+              { Ref_Key: DEP, Description: "Отдел", ТипСтруктурнойЕдиницы: "Подразделение" },
+            ];
+          return undefined;
+        },
+      },
+    );
+    const tools = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools;
+    const t = tools["read.analytics.get_sales_register"]!;
+    const r = await t.handler(
+      t.inputSchema!.parse({
+        from: "2022-01-01",
+        to: "2022-06-30",
+        byManager: true,
+        byDepartment: true,
+        managers: [USER],
+      }),
+      {},
+    );
+    const text = r.content?.map((c) => c.text).join("") ?? "";
+    expect(r.isError, text).toBeFalsy();
+    const out = JSON.parse(text) as Record<string, unknown> & {
+      byManager: Array<{ manager: string; managerRef: string }>;
+      byDepartment: Array<{ department: string }>;
+      retailReports?: { warehouses: number };
+    };
+    expect(out).toMatchObject({ revenue: 120, revenueExVat: 100, cost: 60, costExVat: 50, sold: 2 });
+    expect(out.byManager).toEqual([expect.objectContaining({ manager: "Пользователь", managerRef: USER })]);
+    expect(out.byDepartment).toEqual([expect.objectContaining({ department: "Отдел" })]);
+    expect(out.retailReports?.warehouses).toBe(1);
+    expect(fake.violations).toEqual([]);
+  });
+});

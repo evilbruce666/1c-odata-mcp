@@ -1,8 +1,21 @@
+import { fetchAllForAggregation } from "../odata/aggregate.js";
+import type { Connection } from "../context.js";
+import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { USERS } from "../odata/users.js";
-import { lastCostCalculation } from "../odata/trade-cost.js";
+import { lastCostCalculation, lastMonthClose } from "../odata/trade-cost.js";
 /** Подразделение строки продаж: в УТ — структура предприятия. */
-const DEPARTMENT_SETS = ["Catalog_СтруктураПредприятия", "Catalog_ПодразделенияОрганизаций"] as const;
+const DEPARTMENT_SETS = [
+  "Catalog_СтруктураПредприятия",
+  "Catalog_ПодразделенияОрганизаций",
+  // Розница и УНФ: подразделение продажи — структурная единица типа «Подразделение».
+  "Catalog_СтруктурныеЕдиницы",
+] as const;
+/** Склады продаж: УТ — «Склады», Розница и УНФ — «Структурные единицы». */
+const SALES_WAREHOUSE_SETS = [...CATALOGS.warehouses, "Catalog_СтруктурныеЕдиницы"] as const;
+const POS_REGISTERS = "Catalog_КассыККМ";
+/** Розничные структурные единицы УНФ: их продажи — отчёты о розничных продажах после закрытия смены. */
+const UNF_RETAIL_TYPES: ReadonlySet<string> = new Set(["Розница", "РозницаСуммовойУчет"]);
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
@@ -22,6 +35,7 @@ import {
   checkPeriod,
   isOwnBuyer,
   lastRetailReports,
+  unfEmployeeUsers,
   ownBuyers,
   readItemSales,
   toSalesRows,
@@ -54,9 +68,11 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
   server.registerTool(
     "read.analytics.get_sales_register",
     {
-      title: "Продажи по номенклатуре (УТ 11, КА 2, ERP 2)",
+      title: "Продажи по номенклатуре (УТ 11, КА 2, ERP 2, Розница 3.0)",
       description:
-        "Продажи товаров в штуках за период по регистру «Выручка и себестоимость продаж» (УТ 11, КА 2, ERP 2; проверено " +
+        "Продажи товаров в штуках за период по регистру «Выручка и себестоимость продаж» (УТ 11, КА 2, ERP 2; в Рознице " +
+        "3.0 и УНФ — регистр «Продажи»: отчёты о розничных продажах, накладные, возвраты; склады — структурные единицы, " +
+        "менеджер — пользователь, сопоставленный с ответственным сотрудником по физлицу; byOperation — одна строка; проверено " +
         "на УТ 11.5), включая розницу (в Бухгалтерии продажи по документам — get_sales_breakdown). quantity — нетто: sold (продано) минус returns (возвраты и сторно " +
         "продаж, в регистре они с минусом); byOperation — то же по хозяйственным операциям (РеализацияВРозницу, " +
         "РеализацияКлиенту, ВозвратТоваровОтКлиентаПрошлыхПериодов, СторноРеализации…). Розница попадает в регистр только " +
@@ -174,7 +190,8 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         const filter: Warehouse[] | undefined = warehouses
           ? await readWarehouses(conn, warehouses)
           : undefined;
-        const warehouseSet = resolveEntity(CATALOGS.warehouses, await conn.available());
+        const unf = await unfRetail(conn);
+        const warehouseSet = resolveEntity(SALES_WAREHOUSE_SETS, await conn.available());
         const raw = await readItemSales(conn, {
           from,
           to,
@@ -192,7 +209,19 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         const wantedDeps = departments?.length
           ? new Set(departments.map((d) => d.replace(/[{}]/g, "").toLowerCase()))
           : undefined;
-        const salesRows = toSalesRows(raw, CATALOGS.warehouses).filter(
+        const converted = toSalesRows(raw, SALES_WAREHOUSE_SETS);
+        // Розница и УНФ: менеджер в регистре — сотрудник; отбор и итоги — по пользователям 1С, как в УТ.
+        const staff =
+          unf && (byManager || managers?.length)
+            ? await unfEmployeeUsers(
+                conn,
+                converted.flatMap((r) => r.managerRef ?? []),
+              )
+            : undefined;
+        if (staff)
+          for (const r of converted)
+            if (r.managerRef) r.managerRef = staff.users.get(r.managerRef.toLowerCase()) ?? r.managerRef;
+        const salesRows = converted.filter(
           (r) =>
             (!wanted || (!!r.managerRef && wanted.has(r.managerRef.toLowerCase()))) &&
             (!wantedDeps || (!!r.departmentRef && wantedDeps.has(r.departmentRef.toLowerCase()))),
@@ -244,7 +273,11 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         // Сводки — на первой странице, по всем строкам отбора; на остальных они вытесняли бы сами строки.
         const first = pageStart === 0;
         const retailWarehouses = new Set(
-          kept.filter((r) => r.operation === RETAIL_OPERATION && r.warehouseRef).map((r) => r.warehouseRef!),
+          unf
+            ? await unfRetailWarehouses(conn, kept)
+            : kept
+                .filter((r) => r.operation === RETAIL_OPERATION && r.warehouseRef)
+                .map((r) => r.warehouseRef!),
         );
         // Отчёты о рознице — только по складам с розничными продажами: розница в регистре и есть их отчёты.
         const reports =
@@ -333,13 +366,20 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
           "продаж за период",
         );
         // Себестоимость точна по расчёт себестоимости: продажи после него оценены предварительно (как остатки в УТ).
-        const calc = first ? await lastCostCalculation(conn, to) : undefined;
+        const calc = first
+          ? await (unf ? lastMonthClose(conn, to) : lastCostCalculation(conn, to))
+          : undefined;
         if (first)
           notes.push(
-            "cost и margin — себестоимость и валовая прибыль по регистру продаж (стоимость и доп. расходы, в той же валюте, что выручка; marginExVat — без НДС). " +
+            (unf
+              ? "Розница/УНФ: продажи — регистр «Продажи»: отчёты о розничных продажах (чеки попадают после закрытия смены), " +
+                "накладные и возвраты; cost и margin — себестоимость и валовая прибыль по нему (marginExVat — без НДС). "
+              : "cost и margin — себестоимость и валовая прибыль по регистру продаж (стоимость и доп. расходы, в той же валюте, что выручка; marginExVat — без НДС). ") +
               (calc
-                ? `Последний расчёт себестоимости — ${calc}; продажи после него оценены предварительно.`
-                : "Расчёт себестоимости не найден: себестоимость предварительная."),
+                ? `${unf ? "Последнее закрытие месяца" : "Последний расчёт себестоимости"} — ${calc}; продажи после него оценены предварительно.`
+                : unf
+                  ? "Закрытие месяца не найдено: себестоимость предварительная."
+                  : "Расчёт себестоимости не найден: себестоимость предварительная."),
           );
         if (!charSet && page.some((l) => l.characteristicRef)) {
           notes.push(
@@ -472,7 +512,11 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
             t.costExVatCents += r.costExVatCents;
             departmentTotals.set(r.departmentRef ?? "", t);
           }
-        const depSet = resolveEntity(DEPARTMENT_SETS, await conn.available());
+        // Розница и УНФ: подразделение продажи — структурная единица (справочник «Подразделения организаций» там тоже
+        // есть, но регистр на него не ссылается).
+        const depSet = unf
+          ? resolveEntity(["Catalog_СтруктурныеЕдиницы"], await conn.available())
+          : resolveEntity(DEPARTMENT_SETS, await conn.available());
         const depRefs = [
           ...departmentTotals.keys(),
           ...(departments ?? []).map((d) => d.replace(/[{}]/g, "").toLowerCase()),
@@ -488,6 +532,8 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         const managerNames = managerRefs.length
           ? await resolveNames(conn, USERS, managerRefs).catch(() => new Map<string, string>())
           : new Map<string, string>();
+        // Сотрудник без пользователя — название из справочника сотрудников.
+        for (const [ref, name] of staff?.names ?? []) if (!managerNames.has(ref)) managerNames.set(ref, name);
 
         return ok({
           database: conn.cfg.name,
@@ -651,4 +697,26 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         });
       }),
   );
+}
+
+/**
+ * Розничные склады строк продаж (Розница и УНФ): структурные единицы, к которым привязана касса ККМ, — их продажи
+ * приходят отчётами о розничных продажах после закрытия смены. Тип единицы не годится: на rtl склад «Хозяйственные
+ * товары» с типом «Склад» торгует через свою кассу ККМ. Справочник касс ККМ не опубликован — по типу единицы.
+ */
+async function unfRetailWarehouses(conn: Connection, rows: readonly SalesRow[]): Promise<string[]> {
+  const refs = [...new Set(rows.flatMap((r) => r.warehouseRef ?? []))];
+  if (!refs.length) return [];
+  if ((await conn.available()).has(POS_REGISTERS)) {
+    const { rows: pos } = await fetchAllForAggregation(
+      conn,
+      POS_REGISTERS,
+      { select: ["Ref_Key", "СтруктурнаяЕдиница_Key"] },
+      "кассы ККМ",
+    );
+    const units = new Set(pos.map((p) => String(p["СтруктурнаяЕдиница_Key"] ?? "").toLowerCase()));
+    return refs.filter((ref) => units.has(ref.toLowerCase()));
+  }
+  const described = await describeWarehouses(conn, refs);
+  return refs.filter((ref) => UNF_RETAIL_TYPES.has(described.get(ref)?.type ?? ""));
 }
