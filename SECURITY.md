@@ -74,6 +74,16 @@
   ```
 
   `heads/main` — у релизов, подписанных вручную после выхода (1.3.0), `tags/v…` — у подписанных при выпуске.
+- К релизу приложена и SLSA provenance пакета (`1c-odata-mcp-<версия>.tgz.intoto.jsonl`) — та же, что npm выдал при
+  публикации: из какого коммита и каким workflow собран архив. К релизам до 1.5.0 включительно она приложена после
+  выхода. Проверка, например для 1.5.0:
+
+  ```bash
+  cosign verify-blob-attestation 1c-odata-mcp-1.5.0.tgz --bundle 1c-odata-mcp-1.5.0.tgz.intoto.jsonl \
+    --type slsaprovenance1 \
+    --certificate-identity-regexp '^https://github\.com/evilbruce666/1c-odata-mcp/\.github/workflows/publish\.yml@refs/tags/v[0-9.]+$' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
 - Код, который попадает в пакет, проверяется CodeQL при каждом изменении и раз в неделю; практики репозитория —
   OpenSSF Scorecard. Публикация в официальный реестр MCP идёт тем же тегом и только после того, как пакет появился
   в npm.

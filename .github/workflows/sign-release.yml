@@ -82,5 +82,20 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
           done
 
+      # SLSA provenance, которую npm выдал при публикации (publish.yml собирает пакет в Actions): берётся из npm как
+      # есть и прикладывается к релизу файлом .intoto.jsonl (одна строка — sigstore-бандл). Перед этим проверяется,
+      # что она подписана publish.yml этого репозитория по тегу и описывает именно этот архив.
+      - name: Provenance из npm
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          file="1c-odata-mcp-$version.tgz"
+          curl -fsS --retry 5 --retry-delay 15 --retry-all-errors "https://registry.npmjs.org/-/npm/v1/attestations/1c-odata-mcp@$version" |
+            jq -c '.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1") | .bundle' > "$file.intoto.jsonl"
+          [ "$(wc -l < "$file.intoto.jsonl")" -eq 1 ] || { echo "В npm не одна SLSA provenance для $version"; exit 1; }
+          cosign verify-blob-attestation "$file" --bundle "$file.intoto.jsonl" --type slsaprovenance1 \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/publish\.yml@refs/tags/v[0-9.]+$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
       - name: Приложить к релизу
-        run: gh release upload "$TAG" --clobber 1c-odata-mcp-*.tgz ./*.sigstore.json
+        run: gh release upload "$TAG" --clobber 1c-odata-mcp-*.tgz ./*.sigstore.json ./*.intoto.jsonl
