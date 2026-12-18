@@ -23,7 +23,7 @@ you don't read Russian, your assistant can read it for you.
   taxes and a tax calendar (what to pay and file); write of documents and catalogs with preview and confirmation, including payments split across contracts,
   transfers between own accounts and card acquiring receipts. Also 1C:Accounting for Belarus through the
   chart-of-accounts settings.
-- **1C:Trade Management 11** (verified on 11.5) — stock by warehouse and item group (with cost from the «Себестоимость
+- **1C:Trade Management 11** (verified on 11.5) — full support: stock by warehouse and item group (with cost from the «Себестоимость
   товаров» register) with goods in transit and on order, open supplier orders, last purchase prices, unit sales and gross margin in any breakdown (store, department, manager, customer, item group,
   period) with year-over-year comparison, including retail with revenue and returns, customer and supplier balances by
   due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs, warehouse,
