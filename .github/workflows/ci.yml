@@ -29,4 +29,8 @@ jobs:
       - run: npm run format:check
       - run: npm run typecheck
       - run: npm run build
+      # На Node 24 тесты идут с замером покрытия: ниже 80 % операторов CI падает (CONTRIBUTING, «Тесты»).
       - run: npm test
+        if: matrix.node-version != 24
+      - run: npm run coverage
+        if: matrix.node-version == 24

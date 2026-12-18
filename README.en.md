@@ -129,4 +129,6 @@ incompatibly only in a major version — [docs/VERSIONING.md](docs/VERSIONING.md
 Project website (in Russian): [1c.homeio.ru](https://1c.homeio.ru/).
 
 Issues and pull requests are welcome — [CONTRIBUTING.md](CONTRIBUTING.md); vulnerabilities — [SECURITY.md](SECURITY.md).
+Project roles and continuity — [GOVERNANCE.md](GOVERNANCE.md), code of conduct — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md),
+security assurance case (in Russian) — [docs/ASSURANCE.md](docs/ASSURANCE.md).
 License: [MIT](LICENSE).

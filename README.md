@@ -226,6 +226,8 @@ MCP-клиент (Claude, Codex, Cursor…) ⇄ stdio ⇄ 1c-odata-mcp на ва
 - Сайт проекта [1c.homeio.ru](https://1c.homeio.ru/): простыми словами о возможностях, безопасности и подключении; там же — помощь,
   если не хочется разбираться самим.
 - Совместимость версий — [docs/VERSIONING.md](docs/VERSIONING.md), история изменений — [CHANGELOG.md](CHANGELOG.md).
+- Как устроен проект — [GOVERNANCE.md](GOVERNANCE.md), правила поведения — [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md),
+  безопасность — [SECURITY.md](SECURITY.md) и [docs/ASSURANCE.md](docs/ASSURANCE.md).
 
 **Благодарности.** [@Alexsab](https://github.com/Alexsab) — работа с документами в 0.4.0 (`copy_document`,
 содержание строк, счета доходов и расходов, банковский счёт организации) и баги, найденные на живой базе.
