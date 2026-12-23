@@ -107,7 +107,7 @@ import {
   salesWhitelistRefusal,
   tradeSalesEditKind,
   createTradeSales,
-  orderPostingBlocker,
+  orderPostingReason,
   tradeSalesSet,
   verifySalesMovements,
   type SalesInput,
@@ -4008,8 +4008,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (post) {
           const blocker = await bankPostingBlocker(conn, entitySet, ref.replace(/[{}']/g, ""));
           if (blocker) return fail(blocker);
-          const order = await orderPostingBlocker(conn, entitySet, ref.replace(/[{}']/g, ""));
-          if (order) return fail(order);
         }
         if (expectedDataVersion !== undefined) {
           if (post && confirm) {
@@ -4051,7 +4049,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const statePath = `${entitySet}(guid'${guid}')?$format=json&$select=Posted,DataVersion`;
         const state = () => conn.client.getEntity<{ Posted?: boolean; DataVersion?: string }>(statePath);
         const before = await state();
-        const response = await conn.client.action(path);
+        let response: unknown;
+        try {
+          response = await conn.client.action(path);
+        } catch (e) {
+          // 1С отказала без причины («не удалось провести») — причину, которую знаем, дописываем.
+          const why = post ? await orderPostingReason(conn, entitySet, guid) : undefined;
+          if (why) return fail(`${e instanceof Error ? e.message : String(e)} ${why}`);
+          throw e;
+        }
         let after: Awaited<ReturnType<typeof state>>;
         try {
           after = await state();

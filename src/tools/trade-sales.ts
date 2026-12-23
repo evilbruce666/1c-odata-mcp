@@ -707,25 +707,30 @@ const AS_INVOICE =
   "В этой базе заказы ведутся в режиме «заказ как счёт»: 1С проводит их только со статусом «Не согласован»";
 
 /**
- * Почему 1С не проведёт заказ клиента: «заказ как счёт» с другим статусом. Проверка — перед проведением, а не только
- * при создании: ответ на создание мог потеряться, статус мог задать пользователь, заказ мог быть создан в 1С.
+ * Вероятная причина, по которой 1С не провела заказ клиента: «заказ как счёт» с другим статусом. Спрашивается только
+ * после отказа 1С и сама ничего не запрещает: правило проверено на КА 2.6, в других базах оно может быть иным. Нужна и
+ * тогда, когда ответ на создание потерялся, статус задал пользователь или заказ создан в 1С.
  */
-export async function orderPostingBlocker(
+export async function orderPostingReason(
   conn: Connection,
   entitySet: string,
   ref: string,
 ): Promise<string | undefined> {
-  if (entitySet !== SALES_DOCS.customerOrder || !(await tradeSalesSet(conn, "customerOrder")))
+  try {
+    if (entitySet !== SALES_DOCS.customerOrder || !(await tradeSalesSet(conn, "customerOrder")))
+      return undefined;
+    const fields = (await conn.getMetadata()).entities.get(entitySet)?.properties ?? [];
+    if (!fields.some((p) => p.name === "ЭтоЗаказКакСчет")) return undefined;
+    const order = await conn.client.getEntity(
+      `${entitySet}(${odataGuid(ref)})?$format=json&$select=ЭтоЗаказКакСчет,Статус`,
+    );
+    return order["ЭтоЗаказКакСчет"] === true && order["Статус"] !== "НеСогласован"
+      ? `Вероятная причина: ${AS_INVOICE}, а у этого заказа статус «${String(order["Статус"])}». Поменяйте его ` +
+          '(write.entity.update_entity, fields: {"Статус": "НеСогласован"}) или режим в настройках продаж 1С.'
+      : undefined;
+  } catch {
     return undefined;
-  const fields = (await conn.getMetadata()).entities.get(entitySet)?.properties ?? [];
-  if (!fields.some((p) => p.name === "ЭтоЗаказКакСчет")) return undefined;
-  const order = await conn.client.getEntity(
-    `${entitySet}(${odataGuid(ref)})?$format=json&$select=ЭтоЗаказКакСчет,Статус`,
-  );
-  return order["ЭтоЗаказКакСчет"] === true && order["Статус"] !== "НеСогласован"
-    ? `${AS_INVOICE}, а у этого заказа статус «${String(order["Статус"])}». Поменяйте его (write.entity.update_entity, ` +
-        'fields: {"Статус": "НеСогласован"}) или режим в настройках продаж 1С. Документ не проведён.'
-    : undefined;
+  }
 }
 
 /**

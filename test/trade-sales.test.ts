@@ -1042,19 +1042,25 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     }
   });
 
-  it("«заказ как счёт» с другим статусом: проведение отказывает с причиной и не доходит до 1С", async () => {
+  it("«заказ как счёт» с другим статусом: отказ 1С дополняется причиной; заранее проведение не запрещается", async () => {
     // Ответ на создание потерялся, повтор взят из журнала — статус остался прежним (ревью 1.6).
     const s = ka();
     const { ref } = await s.create("write.sales.create_customer_order", { ...base, lines: [line()] });
     s.docs.get(ref)!.body["ЭтоЗаказКакСчет"] = true;
-    const action = vi.spyOn(s.fake.conn.client, "action");
-    const post = () => s.call("write.document.post_document", { entitySet: ORDER, ref, post: true });
-    const blocked = await post();
-    expect(blocked.isError).toBe(true);
-    expect(blocked.text).toContain("НеСогласован");
-    expect(action).not.toHaveBeenCalled();
+    const action = vi
+      .spyOn(s.fake.conn.client, "action")
+      .mockRejectedValue(new ODataError({ kind: "server", status: 500, message: "Не удалось провести" }));
+    const args = { entitySet: ORDER, ref, post: true };
+    const refused = await twice(s, "write.document.post_document", args);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("Не удалось провести");
+    expect(refused.text).toContain("НеСогласован");
+    expect(action).toHaveBeenCalledTimes(1);
+    // Другая причина отказа — без выдуманного объяснения.
     s.docs.get(ref)!.body["Статус"] = "НеСогласован";
-    expect((await post()).isError).toBeFalsy();
+    const other = await twice(s, "write.document.post_document", args);
+    expect(other.isError).toBe(true);
+    expect(other.text).not.toContain("заказ как счёт");
   });
 
   it("заказ поставщику: дата поступления — в шапке и строках; «Подтвержден» без неё — заметка", async () => {
