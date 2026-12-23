@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [1.6.0] — 2026-12-23
+
 **Главное.** Комплексная автоматизация 2.6 работает теми же инструментами и проверена на живой базе: справочники, продажи, закупки, склад, деньги, отчёты. ERP 2 — так же, но только по схеме. Характеристики номенклатуры в Управлении торговлей, КА и ERP. Возвраты поставщикам больше не прибавляются к закупкам. [Подробности выпуска](docs/RELEASE-1.6.md).
 
 ### Добавлено
@@ -1219,7 +1221,8 @@ POST-тестом (create → read → mark) на реальной базе — 
   коды плана счетов); вежливый фоллбэк при отсутствии объекта в «Составе OData».
 - npm-пакет с запуском через `npx 1c-odata-mcp`.
 
-[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v1.5.0...HEAD
+[Не выпущено]: https://github.com/evilbruce666/1c-odata-mcp/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/evilbruce666/1c-odata-mcp/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/evilbruce666/1c-odata-mcp/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/evilbruce666/1c-odata-mcp/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/evilbruce666/1c-odata-mcp/compare/v1.2.0...v1.3.0

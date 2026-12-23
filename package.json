@@ -1,6 +1,6 @@
 {
   "name": "1c-odata-mcp",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "MCP server for 1C:Enterprise (1С) over standard OData: connect Claude, ChatGPT (Codex), Cursor and other AI clients to 1C:Accounting 3.0, 1C:Trade Management 11, 1C:Retail 3.0 and 1C:Integrated Automation 2.6 without changing the configuration. 102 tools, read-only by default, write with preview.",
   "mcpName": "io.github.evilbruce666/1c-odata-mcp",
   "type": "module",
