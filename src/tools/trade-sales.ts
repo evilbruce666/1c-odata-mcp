@@ -722,14 +722,45 @@ export async function orderPostingReason(
     const fields = (await conn.getMetadata()).entities.get(entitySet)?.properties ?? [];
     if (!fields.some((p) => p.name === "ЭтоЗаказКакСчет")) return undefined;
     const order = await conn.client.getEntity(
-      `${entitySet}(${odataGuid(ref)})?$format=json&$select=ЭтоЗаказКакСчет,Статус`,
+      `${entitySet}(${odataGuid(ref)})?$format=json&$select=ЭтоЗаказКакСчет,Статус,Posted`,
     );
-    return order["ЭтоЗаказКакСчет"] === true && order["Статус"] !== "НеСогласован"
+    return order["Posted"] !== true && order["ЭтоЗаказКакСчет"] === true && order["Статус"] !== "НеСогласован"
       ? `Вероятная причина: ${AS_INVOICE}, а у этого заказа статус «${String(order["Статус"])}». Поменяйте его ` +
           '(write.entity.update_entity, fields: {"Статус": "НеСогласован"}) или режим в настройках продаж 1С.'
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Проведение с пояснением отказа: вид ошибки остаётся прежним, к тексту добавляется известная причина. Таймаут и
+ * обрыв связи — не отказ: 1С могла провести документ, поэтому причину не предполагаем (в том числе когда их
+ * обернул журнал записи — исходная ошибка тогда в cause).
+ */
+export async function explainOrderRefusal<T>(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    const answered = (x: unknown) =>
+      x instanceof ODataError && ["server", "bad_request", "unknown"].includes(x.kind);
+    if (!(e instanceof ODataError) || !answered(e) || (e.cause instanceof ODataError && !answered(e.cause)))
+      throw e;
+    const why = await orderPostingReason(conn, entitySet, ref);
+    if (!why) throw e;
+    throw new ODataError({
+      kind: e.kind,
+      message: `${e.message} ${why}`,
+      status: e.status,
+      retryable: e.retryable,
+      url: e.url,
+      cause: e,
+    });
   }
 }
 

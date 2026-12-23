@@ -1063,6 +1063,43 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     expect(other.text).not.toContain("заказ как счёт");
   });
 
+  it("«заказ как счёт»: причина и с expectedDataVersion, и при ответе 200 без проведения; таймаут — не отказ", async () => {
+    const setup1 = async (reply: () => Promise<undefined>) => {
+      const s = ka();
+      const { ref } = await s.create("write.sales.create_customer_order", { ...base, lines: [line()] });
+      Object.assign(s.docs.get(ref)!.body, { ЭтоЗаказКакСчет: true, DeletionMark: false });
+      vi.spyOn(s.fake.conn.client, "action").mockImplementation(reply);
+      const doc = await s.fake.conn.client.getEntity(`${ORDER}(guid'${ref}')?$format=json`);
+      return { s, plain: { entitySet: ORDER, ref, post: true }, version: String(doc["DataVersion"]) };
+    };
+    const fails = (kind: "server" | "timeout") => () =>
+      Promise.reject(
+        new ODataError({ kind, message: kind === "server" ? "Не удалось провести" : "Таймаут" }),
+      );
+
+    for (const versioned of [false, true]) {
+      const run = async (reply: () => Promise<undefined>) => {
+        const t = await setup1(reply);
+        return twice(t.s, "write.document.post_document", {
+          ...t.plain,
+          ...(versioned ? { expectedDataVersion: t.version } : {}),
+        });
+      };
+      const refused = await run(fails("server"));
+      expect(refused.isError, refused.text).toBe(true);
+      expect(refused.text).toContain("Не удалось провести");
+      expect(refused.text).toContain("НеСогласован");
+      const silent = await run(() => Promise.resolve(undefined));
+      expect(silent.isError).toBe(true);
+      expect(silent.text).toContain("НеСогласован");
+      const lost = await run(fails("timeout"));
+      expect(lost.isError).toBe(true);
+      expect(lost.text).toContain("Таймаут");
+      expect(lost.text).not.toContain("Вероятная причина");
+      expect(lost.text).toMatch(versioned ? /^\[unknown\]/ : /^\[timeout\]/);
+    }
+  });
+
   it("заказ поставщику: дата поступления — в шапке и строках; «Подтвержден» без неё — заметка", async () => {
     const s = ka();
     const args = { ...base, status: "Подтвержден", lines: [line()] };

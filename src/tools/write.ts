@@ -107,6 +107,7 @@ import {
   salesWhitelistRefusal,
   tradeSalesEditKind,
   createTradeSales,
+  explainOrderRefusal,
   orderPostingReason,
   tradeSalesSet,
   verifySalesMovements,
@@ -4014,11 +4015,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             const missing = await missingContract(conn, entitySet, ref);
             if (missing) return fail(missing);
           }
-          const result = await guardedDocumentAction(
-            conn,
-            { entitySet, ref, post, repost, expectedDataVersion },
-            confirm,
-          );
+          const run = () =>
+            guardedDocumentAction(conn, { entitySet, ref, post, repost, expectedDataVersion }, confirm);
+          const result = await (post && confirm ? explainOrderRefusal(conn, entitySet, ref, run) : run());
           // Документ цен: проверка — по движениям регистра цен, а не только по состоянию документа.
           const movements =
             confirm && result["done"] === true
@@ -4049,15 +4048,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const statePath = `${entitySet}(guid'${guid}')?$format=json&$select=Posted,DataVersion`;
         const state = () => conn.client.getEntity<{ Posted?: boolean; DataVersion?: string }>(statePath);
         const before = await state();
-        let response: unknown;
-        try {
-          response = await conn.client.action(path);
-        } catch (e) {
-          // 1С отказала без причины («не удалось провести») — причину, которую знаем, дописываем.
-          const why = post ? await orderPostingReason(conn, entitySet, guid) : undefined;
-          if (why) return fail(`${e instanceof Error ? e.message : String(e)} ${why}`);
-          throw e;
-        }
+        const send = () => conn.client.action(path);
+        const response: unknown = await (post ? explainOrderRefusal(conn, entitySet, guid, send) : send());
         let after: Awaited<ReturnType<typeof state>>;
         try {
           after = await state();
@@ -4072,10 +4064,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           : after.Posted === false;
         if (!applied) {
           const body = response === undefined ? "" : JSON.stringify(response).slice(0, 500);
+          const why = post ? await orderPostingReason(conn, entitySet, guid) : undefined;
           return fail(
             `1С ответила на ${action} без ошибки, но документ ${post ? "не проведён" : "остался проведённым"} ` +
               `(Posted=${String(after.Posted)}${post && before.Posted === true ? ", версия не изменилась" : ""}). ` +
               "Причину покажет проведение документа в самой 1С." +
+              (why ? ` ${why}` : "") +
               (body ? ` Ответ 1С: ${body}` : ""),
           );
         }
