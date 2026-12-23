@@ -77,6 +77,23 @@ export const KA_POSTINGS_LAG =
   "регламентированном учёте, поэтому свежих документов здесь может не быть. Оперативные расчёты с клиентами и " +
   "поставщиками — read.analytics.get_partner_settlements.";
 
+const REFLECTION = "InformationRegister_ОтражениеДокументовВРеглУчете_RecordType";
+/** Приписка с числом документов, которые ждут отражения: «0» значит, что проводки полны. Не прочиталось — без числа. */
+export async function kaPostingsLag(conn: Connection): Promise<string> {
+  if (!(await conn.available()).has(REFLECTION)) return KA_POSTINGS_LAG;
+  const filter = "Active eq true and (Статус eq 'КОтражениюВРеглУчете' or Статус eq 'НеУказаныСчетаУчета')";
+  try {
+    const text = await conn.client.getText(`${REFLECTION}/$count?$filter=${encodeURIComponent(filter)}`);
+    const waiting = Number(text.replace(/^\uFEFF/, "").trim());
+    if (!text.trim() || !Number.isInteger(waiting)) return KA_POSTINGS_LAG;
+    return waiting
+      ? `Ждут отражения в регламентированном учёте: ${waiting} док. по всей базе — их проводок здесь нет. ${KA_POSTINGS_LAG}`
+      : "КА и ERP: документов, которые ждут отражения в регламентированном учёте, нет — проводки полны.";
+  } catch {
+    return KA_POSTINGS_LAG;
+  }
+}
+
 /** Отказ инструмента, построенного на объектах Бухгалтерии, которых в КА 2 и ERP 2 нет в самой конфигурации. */
 export const kaRefusal = (what: string): string =>
   `${what} В этой базе бухгалтерский учёт есть, но документы устроены как в Управлении торговлей: похоже, это ` +

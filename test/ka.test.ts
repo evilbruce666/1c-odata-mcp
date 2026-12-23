@@ -242,6 +242,20 @@ describe("чтение в КА: оперативные регистры", () => 
     expect(String(bp.structuredContent!["note"] ?? "")).not.toContain("регламентированном учёте");
   });
 
+  it.each([
+    ["3", "Ждут отражения в регламентированном учёте: 3 док."],
+    ["0", "проводки полны"],
+    ["", "свежих документов здесь может не быть"],
+  ])("число документов без проводок — из регистра отражения: «%s»", async (count, want) => {
+    const { fake, call } = base();
+    const getText = fake.conn.client.getText.bind(fake.conn.client);
+    vi.spyOn(fake.conn.client, "getText").mockImplementation(async (path: string) =>
+      path.includes("/$count") ? count : getText(path),
+    );
+    const r = await call("read.analytics.get_debtors", {});
+    expect(String(r.structuredContent!["note"])).toContain(want);
+  });
+
   it("check_month_close: закрытие не проверено — общий итог не «ok»", async () => {
     const r = await base().call("read.accounting.check_month_close", { month: "2026-12" });
     expect(r.structuredContent!["status"]).not.toBe("ok");

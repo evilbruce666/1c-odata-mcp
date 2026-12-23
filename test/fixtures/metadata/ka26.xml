@@ -1278,6 +1278,50 @@
 						FromRole="Begin"
 						ToRole="End"/>
 			</EntityType>
+			<EntityType Name="InformationRegister_ОтражениеДокументовВРеглУчете_RecordType"
+					OpenType="true">
+				<Key>
+					<PropertyRef Name="Recorder"/>
+					<PropertyRef Name="Period"/>
+					<PropertyRef Name="Организация_Key"/>
+					<PropertyRef Name="ДатаОтражения"/>
+					<PropertyRef Name="Recorder_Type"/>
+				</Key>
+				<Property Name="Recorder"
+						Type="Edm.String"
+						Nullable="false"/>
+				<Property Name="Period"
+						Type="Edm.DateTime"
+						Nullable="false"/>
+				<Property Name="LineNumber"
+						Type="Edm.Int64"
+						Nullable="true"/>
+				<Property Name="Active"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="Организация_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="ДатаОтражения"
+						Type="Edm.DateTime"
+						Nullable="false"/>
+				<Property Name="Статус"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="Комментарий"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="ИдентификаторСтатуса"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="Recorder_Type"
+						Type="Edm.String"
+						Nullable="false"/>
+				<NavigationProperty Name="Организация"
+						Relationship="StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType_Организация"
+						FromRole="Begin"
+						ToRole="End"/>
+			</EntityType>
 			<EntityType Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж"
 					OpenType="true">
 				<Key>
@@ -13686,6 +13730,74 @@
 						Nullable="true"/>
 				<Property Name="ЭтоЗалогЗаТару"
 						Type="Edm.Boolean"
+						Nullable="true"/>
+			</EntityType>
+			<EntityType Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования">
+				<Key>
+					<PropertyRef Name="Ref_Key"/>
+				</Key>
+				<Property Name="Ref_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="Predefined"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="PredefinedDataName"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="DataVersion"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="Description"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="DeletionMark"
+						Type="Edm.Boolean"
+						Nullable="true"/>
+				<Property Name="ВидНоменклатуры_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="Номенклатура_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="НаименованиеПолное"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="КоличествоРеквизитов"
+						Type="Edm.Int16"
+						Nullable="true"/>
+				<Property Name="ДополнительныеРеквизитыЦенообразования"
+						Type="Collection(StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ДополнительныеРеквизитыЦенообразования_RowType)"
+						Nullable="true"/>
+				<NavigationProperty Name="ВидНоменклатуры"
+						Relationship="StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ВидНоменклатуры"
+						FromRole="Begin"
+						ToRole="End"/>
+				<NavigationProperty Name="Номенклатура"
+						Relationship="StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования_Номенклатура"
+						FromRole="Begin"
+						ToRole="End"/>
+			</EntityType>
+			<EntityType Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ДополнительныеРеквизитыЦенообразования"
+					OpenType="true">
+				<Key>
+					<PropertyRef Name="Ref_Key"/>
+					<PropertyRef Name="LineNumber"/>
+				</Key>
+				<Property Name="Ref_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="LineNumber"
+						Type="Edm.Int64"
+						Nullable="false"/>
+				<Property Name="Свойство_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="Значение"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="Значение_Type"
+						Type="Edm.String"
 						Nullable="true"/>
 			</EntityType>
 			<EntityType Name="Catalog_ХарактеристикиНоменклатуры"
@@ -38759,6 +38871,23 @@
 						Type="Edm.Boolean"
 						Nullable="true"/>
 			</ComplexType>
+			<ComplexType Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ДополнительныеРеквизитыЦенообразования_RowType">
+				<Property Name="Ref_Key"
+						Type="Edm.Guid"
+						Nullable="false"/>
+				<Property Name="LineNumber"
+						Type="Edm.Int64"
+						Nullable="false"/>
+				<Property Name="Свойство_Key"
+						Type="Edm.Guid"
+						Nullable="true"/>
+				<Property Name="Значение"
+						Type="Edm.String"
+						Nullable="true"/>
+				<Property Name="Значение_Type"
+						Type="Edm.String"
+						Nullable="true"/>
+			</ComplexType>
 			<ComplexType Name="Catalog_ХарактеристикиНоменклатуры_ДополнительныеРеквизиты_RowType">
 				<Property Name="Ref_Key"
 						Type="Edm.Guid"
@@ -51710,6 +51839,14 @@
 						Type="StandardODATA.Catalog_СтавкиНДС"
 						Multiplicity="0..1"/>
 			</Association>
+			<Association Name="InformationRegister_ОтражениеДокументовВРеглУчете_RecordType_Организация">
+				<End Role="Begin"
+						Type="StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_Организации"
+						Multiplicity="0..1"/>
+			</Association>
 			<Association Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж_RecordType_АналитикаУчетаНоменклатуры">
 				<End Role="Begin"
 						Type="StandardODATA.AccumulationRegister_ВыручкаИСебестоимостьПродаж_RecordType"
@@ -57206,6 +57343,22 @@
 						Type="StandardODATA.Catalog_Пользователи"
 						Multiplicity="0..1"/>
 			</Association>
+			<Association Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ВидНоменклатуры">
+				<End Role="Begin"
+						Type="StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_ВидыНоменклатуры"
+						Multiplicity="0..1"/>
+			</Association>
+			<Association Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования_Номенклатура">
+				<End Role="Begin"
+						Type="StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования"
+						Multiplicity="*"/>
+				<End Role="End"
+						Type="StandardODATA.Catalog_Номенклатура"
+						Multiplicity="0..1"/>
+			</Association>
 			<Association Name="Catalog_ХарактеристикиНоменклатуры_ВидНоменклатуры">
 				<End Role="Begin"
 						Type="StandardODATA.Catalog_ХарактеристикиНоменклатуры"
@@ -61756,6 +61909,8 @@
 						EntityType="StandardODATA.InformationRegister_ЦеныНоменклатуры25"/>
 				<EntitySet Name="InformationRegister_ЦеныНоменклатуры25_RecordType"
 						EntityType="StandardODATA.InformationRegister_ЦеныНоменклатуры25_RecordType"/>
+				<EntitySet Name="InformationRegister_ОтражениеДокументовВРеглУчете_RecordType"
+						EntityType="StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType"/>
 				<EntitySet Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж"
 						EntityType="StandardODATA.AccumulationRegister_ВыручкаИСебестоимостьПродаж"/>
 				<EntitySet Name="AccumulationRegister_ВыручкаИСебестоимостьПродаж_RecordType"
@@ -62056,6 +62211,10 @@
 						EntityType="StandardODATA.Document_СчетНаОплатуКлиенту"/>
 				<EntitySet Name="Document_СчетНаОплатуКлиенту_ЭтапыГрафикаОплаты"
 						EntityType="StandardODATA.Document_СчетНаОплатуКлиенту_ЭтапыГрафикаОплаты"/>
+				<EntitySet Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования"
+						EntityType="StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования"/>
+				<EntitySet Name="Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ДополнительныеРеквизитыЦенообразования"
+						EntityType="StandardODATA.Catalog_ХарактеристикиНоменклатурыДляЦенообразования_ДополнительныеРеквизитыЦенообразования"/>
 				<EntitySet Name="Catalog_ХарактеристикиНоменклатуры"
 						EntityType="StandardODATA.Catalog_ХарактеристикиНоменклатуры"/>
 				<EntitySet Name="Catalog_ХарактеристикиНоменклатуры_ДополнительныеРеквизиты"
@@ -62708,6 +62867,28 @@
 						ReturnType="Collection(StandardODATA.InformationRegister_ЦеныНоменклатуры25_RecordType)">
 					<Parameter Name="bindingParameter"
 							Type="StandardODATA.InformationRegister_ЦеныНоменклатуры25_RecordType"/>
+					<Parameter Name="Condition"
+							Type="Edm.String"/>
+					<Parameter Name="Period"
+							Type="Edm.DateTime"/>
+				</FunctionImport>
+				<FunctionImport Name="SliceLast"
+						IsBindable="true"
+						IsSideEffecting="false"
+						ReturnType="Collection(StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType)">
+					<Parameter Name="bindingParameter"
+							Type="StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType"/>
+					<Parameter Name="Condition"
+							Type="Edm.String"/>
+					<Parameter Name="Period"
+							Type="Edm.DateTime"/>
+				</FunctionImport>
+				<FunctionImport Name="SliceFirst"
+						IsBindable="true"
+						IsSideEffecting="false"
+						ReturnType="Collection(StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType)">
+					<Parameter Name="bindingParameter"
+							Type="StandardODATA.InformationRegister_ОтражениеДокументовВРеглУчете_RecordType"/>
 					<Parameter Name="Condition"
 							Type="Edm.String"/>
 					<Parameter Name="Period"

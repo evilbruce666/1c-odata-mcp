@@ -11,6 +11,7 @@ import { describeObject, publicationHelp } from "../src/odata/publication.js";
  */
 const UNVERIFIED = new Set([
   // Документы производства ERP 2: базы нет, имена нужны только для признака ERP.
+  "InformationRegister_ОтражениеДокументовВРеглУчете",
   "Document_ЭтапПроизводства2_2",
   "Document_ЗаказНаПроизводство2_2",
   "Document_ЗаказНаПроизводство",

@@ -35,7 +35,7 @@ import { registerSalesReportTools } from "../tools/sales-report.js";
 import { registerPricingTools } from "../tools/pricing.js";
 import { registerWarehouseTools } from "../tools/warehouses.js";
 import {
-  KA_POSTINGS_LAG,
+  kaPostingsLag,
   tradeWithAccounting,
   tradeWithoutAccounting,
   unfRetail,
@@ -184,11 +184,12 @@ async function withPostingsLag(
 ): Promise<CallToolResult> {
   const data = result.structuredContent as Record<string, unknown> | undefined;
   if (!POSTINGS_READ.has(name) || result.isError || !data) return result;
-  if (!(await tradeWithAccounting(ctx.db(typeof args.database === "string" ? args.database : undefined))))
-    return result;
+  const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
+  if (!(await tradeWithAccounting(conn))) return result;
+  const lag = await kaPostingsLag(conn);
   return ok({
     ...data,
-    note: [data["note"], KA_POSTINGS_LAG].filter((t) => typeof t === "string" && t).join(" "),
+    note: [data["note"], lag].filter((t) => typeof t === "string" && t).join(" "),
   });
 }
 
