@@ -71,6 +71,16 @@ export function monthBounds(month: string): { from: string; to: string } {
 export const CLOSING_SET = ["Document_РегламентнаяОперация"];
 /** Без этой операции месяц в БП не закрыт: она формирует финансовый результат. */
 export const KEY_CLOSING_OPERATION = "ЗакрытиеСчетов90_91";
+/** По этим полям видно, что закрыто. В КА 2 у документа с тем же именем их нет — только «ТипОперации». */
+const CLOSING_FIELDS = ["ВидОперации", "Состояние"] as const;
+export const CLOSING_NOT_READABLE =
+  "В этой конфигурации у документа «Регламентная операция» нет вида и состояния операции (так в КА 2) — " +
+  "по нему не видно, закрыт ли месяц. Смотрите обработку «Закрытие месяца» в 1С.";
+/** Можно ли по регламентным операциям судить о закрытии: оба поля есть в схеме. */
+export async function closingReadable(conn: Connection, set: string): Promise<boolean> {
+  const props = (await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? [];
+  return CLOSING_FIELDS.every((f) => props.includes(f));
+}
 const DONE_STATES = new Set(["Выполнено", "Пропущено"]);
 
 export interface ClosingOp {
@@ -110,12 +120,14 @@ async function checkClosing(
   const title = "Закрытие месяца";
   const earlierTitle = "Предыдущие месяцы года";
   const set = resolveEntity(CLOSING_SET, await conn.available());
-  if (!set) {
+  if (!set || !(await closingReadable(conn, set))) {
     const skipped = (t: string, id: string): CheckResult => ({
       id,
       title: t,
       status: "skipped",
-      message: "Документ «Регламентная операция» не опубликован в OData — закрытие месяца не проверить.",
+      message: set
+        ? CLOSING_NOT_READABLE
+        : "Документ «Регламентная операция» не опубликован в OData — закрытие месяца не проверить.",
     });
     return {
       result: skipped(title, "closing"),
@@ -135,7 +147,7 @@ async function checkClosing(
     dateField: DOC_FIELDS.date,
     from: yearStart,
     to,
-    select: [DOC_FIELDS.ref, DOC_FIELDS.date, DOC_FIELDS.organization, "ВидОперации", "Состояние"],
+    select: [DOC_FIELDS.ref, DOC_FIELDS.date, DOC_FIELDS.organization, ...CLOSING_FIELDS],
   });
   const ops: ClosingOp[] = rows.map((r) => ({
     month: String(r[DOC_FIELDS.date] ?? "").slice(0, 7),

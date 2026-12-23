@@ -424,3 +424,56 @@ describe("get_open_supplier_orders: страницы", () => {
     expect(parts).toEqual(whole);
   });
 });
+
+describe("КА 2.6: измерение «ЗаказПоставщику» составное", () => {
+  it("ответ тот же, что в УТ; «_Key» не запрашивается; документ другого вида не попадает", async () => {
+    const ut = await setup();
+    const expected = (await ut.call()).structuredContent;
+
+    const { call, fake } = await setup();
+    const client = fake.conn.client;
+    const meta = await fake.conn.getMetadata();
+    const name = `${REGISTER}_RecordType`;
+    const type = meta.entities.get(name)!;
+    const order = type.properties.find((p) => p.name === "ЗаказПоставщику_Key")!;
+    const properties = [
+      ...type.properties.filter((p) => p !== order),
+      { ...order, name: "ЗаказПоставщику", type: "Edm.String" },
+      { ...order, name: "ЗаказПоставщику_Type", type: "Edm.String" },
+    ];
+    vi.spyOn(client, "getMetadata").mockResolvedValue({
+      ...meta,
+      entities: new Map([...meta.entities, [name, { ...type, properties }]]),
+    });
+    const real = client.getCollection.bind(client);
+    const asked: string[] = [];
+    vi.spyOn(client, "getCollection").mockImplementation(async (path: string) => {
+      const url = decodeURIComponent(path);
+      if (!url.startsWith(`${REGISTER}/Balance`)) return real(path);
+      asked.push(url);
+      const poly = ({ ЗаказПоставщику_Key, ...r }: ReturnType<typeof row>, doc: string) => ({
+        ...r,
+        ЗаказПоставщику: ЗаказПоставщику_Key,
+        ЗаказПоставщику_Type: `StandardODATA.${doc}`,
+      });
+      return {
+        value: [
+          ...BALANCE.filter((r) => r.КОформлениюBalance !== 0).map((r) =>
+            poly(r, "Document_ЗаказПоставщику"),
+          ),
+          poly(row(9, 1, 1, 1, 100, 100, 9999), "Document_ЗаказПереработчику"),
+        ] as never[],
+      };
+    });
+
+    const r = await call();
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent.items).toEqual(expected.items);
+    expect(r.structuredContent.totalAmount).toBe(expected.totalAmount);
+    expect(asked.length).toBeGreaterThan(0);
+    for (const url of asked) {
+      expect(url).toContain("ЗаказПоставщику,ЗаказПоставщику_Type");
+      expect(url).not.toContain("ЗаказПоставщику_Key");
+    }
+  });
+});

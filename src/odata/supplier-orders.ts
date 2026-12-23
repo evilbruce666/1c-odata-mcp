@@ -6,7 +6,7 @@ import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
 import { num, readByRefs } from "./accounting.js";
 import { requireEntity } from "./publication.js";
-import { refOf } from "./settlements-aging.js";
+import { entitySetOfType, refOf } from "./settlements-aging.js";
 import { balancePath, qty } from "./stock.js";
 
 /**
@@ -22,8 +22,10 @@ const DOCUMENT_LABEL = "Документ «Заказ поставщику»";
 /** Не больше складов и партнёров за вызов: отбор идёт в коде, но длинный список в запросе — почти всегда ошибка. */
 export const MAX_SUPPLIER_ORDER_FILTER = 100;
 
+const ORDER_KEY = "ЗаказПоставщику_Key";
+/** В КА 2.6 измерение составное: ссылка в поле без «_Key», рядом её тип. */
+const ORDER_POLY = "ЗаказПоставщику";
 const SELECT = [
-  "ЗаказПоставщику_Key",
   "Номенклатура_Key",
   "Характеристика_Key",
   "КодСтроки",
@@ -86,12 +88,23 @@ export function readSupplierOrderLines(
     if (await unfRetail(conn)) return readUnfOrderLines(conn, warehouses);
     const register = await requireEntity(conn, [SUPPLIER_ORDERS_REGISTER], SUPPLIER_ORDERS_LABEL);
     const documents = await requireEntity(conn, [SUPPLIER_ORDER_DOCUMENT], DOCUMENT_LABEL);
-    const { rows } = await fetchAllForAggregation(
+    const fields = (await conn.getMetadata()).entities.get(`${register}_RecordType`)?.properties ?? [];
+    const poly = fields.some((p) => p.name === ORDER_POLY) && !fields.some((p) => p.name === ORDER_KEY);
+    const { rows: raw } = await fetchAllForAggregation(
       conn,
       balancePath(register),
-      { select: SELECT, filter: "КОформлениюBalance ne 0" },
+      {
+        select: [...(poly ? [ORDER_POLY, `${ORDER_POLY}_Type`] : [ORDER_KEY]), ...SELECT],
+        filter: "КОформлениюBalance ne 0",
+      },
       "незакрытые заказы поставщикам",
     );
+    // Дальше строки одинаковы. Документ другого вида в этом измерении — не заказ поставщику, его шапки здесь нет.
+    const rows: ODataEntity[] = poly
+      ? raw
+          .filter((r) => entitySetOfType(r[`${ORDER_POLY}_Type`]) === documents)
+          .map((r) => ({ ...r, [ORDER_KEY]: r[ORDER_POLY] }))
+      : raw;
     const allowed = warehouses.length ? new Set(warehouses) : undefined;
     const own = rows.filter((r) => {
       if (!refOf(r["ЗаказПоставщику_Key"])) return false;

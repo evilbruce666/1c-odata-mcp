@@ -10,7 +10,13 @@ import { and, cmp, odataGuid } from "../odata/query.js";
 import { addDays, localToday, refOf } from "../odata/settlements-aging.js";
 import { dataFreshnessResultSchema } from "../schemas/output.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
-import { CLOSING_SET, evaluateClosing, type ClosingOp } from "./month-close.js";
+import {
+  CLOSING_NOT_READABLE,
+  CLOSING_SET,
+  closingReadable,
+  evaluateClosing,
+  type ClosingOp,
+} from "./month-close.js";
 
 /** Окно «что вносят сейчас». */
 export const FRESHNESS_WINDOW_DAYS = 30;
@@ -101,6 +107,7 @@ export function lastClosedMonths(ops: readonly ClosingOp[]): Map<string, string>
 async function closingStatus(conn: Connection, orgKey: string | undefined, today: string) {
   const set = resolveEntity(CLOSING_SET, await conn.available());
   if (!set) return undefined;
+  if (!(await closingReadable(conn, set))) return { months: undefined, note: CLOSING_NOT_READABLE };
   const filter = and(
     cmp(DOC_FIELDS.deletionMark, "eq", "false"),
     cmp(DOC_FIELDS.date, "le", `datetime'${today}T23:59:59'`),
@@ -126,7 +133,11 @@ async function closingStatus(conn: Connection, orgKey: string | undefined, today
       lastClosedMonth: month,
     })),
     // Операций больше окна: организация без закрытого месяца в окне могла закрыться раньше него.
-    partial: rows.length >= CLOSING_OPS_TOP,
+    ...(rows.length >= CLOSING_OPS_TOP
+      ? {
+          note: `Просмотрены последние ${CLOSING_OPS_TOP} регламентных операций: более раннее закрытие здесь не видно, точно — check_month_close.`,
+        }
+      : {}),
   };
 }
 
@@ -176,12 +187,8 @@ export function registerFreshnessTools(server: McpServer, ctx: ServerContext): v
           asOf: today,
           windowDays: FRESHNESS_WINDOW_DAYS,
           documents,
-          ...(closing ? { closing: closing.months } : {}),
-          ...(closing?.partial
-            ? {
-                closingNote: `Просмотрены последние ${CLOSING_OPS_TOP} регламентных операций: более раннее закрытие здесь не видно, точно — check_month_close.`,
-              }
-            : {}),
+          ...(closing?.months ? { closing: closing.months } : {}),
+          ...(closing?.note ? { closingNote: closing.note } : {}),
           ...(notPublished.length ? { notPublished } : {}),
           ...(failed.length ? { failed } : {}),
           scan: { elapsedMs: Date.now() - t0 },

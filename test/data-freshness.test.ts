@@ -316,3 +316,47 @@ describe("запись при нескольких базах требует dat
     expect(r.structuredContent).toMatchObject({ databaseDefaulted: true });
   });
 });
+
+describe("КА 2: у «Регламентной операции» нет вида и состояния", () => {
+  const CLOSING = "Document_РегламентнаяОперация";
+  /** Снимок БП, в котором у документа остались только поля, что есть в КА 2.6.3.50. */
+  async function ka() {
+    const f = fake1C();
+    const meta = await f.conn.getMetadata();
+    const entity = meta.entities.get(CLOSING)!;
+    const cut = {
+      ...entity,
+      properties: entity.properties.filter((p) => !["ВидОперации", "Состояние"].includes(p.name)),
+    };
+    vi.spyOn(f.conn.client, "getMetadata").mockResolvedValue({
+      ...meta,
+      entities: new Map([...meta.entities, [CLOSING, cut]]),
+    });
+    f.requests.length = 0;
+    return f;
+  }
+
+  it("data_freshness отвечает, закрытый месяц не выдумывает и полей, которых нет, не просит", async () => {
+    const f = await ka();
+    const r = (await freshness(f)) as unknown as Record<string, unknown>;
+    expect((r["documents"] as unknown[]).length).toBeGreaterThan(0);
+    expect(r["closing"]).toBeUndefined();
+    expect(String(r["closingNote"])).toContain("не видно, закрыт ли месяц");
+    expect(f.requests.filter((q) => q.resource.startsWith(CLOSING))).toEqual([]);
+  });
+
+  it("check_month_close: закрытие — «не проверено», а не «месяц не закрыт»", async () => {
+    const f = await ka();
+    const tool = toolsOf(f.ctx)["read.accounting.check_month_close"]!;
+    const r = await tool.handler(tool.inputSchema.parse({ month: "2026-09" }), {});
+    expect(r.isError).toBeFalsy();
+    const checks = (r.structuredContent as { checks: Array<{ id: string; status: string; message: string }> })
+      .checks;
+    for (const id of ["closing", "earlierMonths"]) {
+      const c = checks.find((x) => x.id === id)!;
+      expect(c.status, id).toBe("skipped");
+      expect(c.message, id).toContain("нет вида и состояния");
+    }
+    expect(f.requests.filter((q) => q.resource.startsWith(CLOSING))).toEqual([]);
+  });
+});

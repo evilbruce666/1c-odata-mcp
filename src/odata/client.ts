@@ -21,6 +21,12 @@ export const METADATA_TTL_MS = 60 * 60_000;
 /** Пауза до новой попытки, если фоновое обновление схемы не удалось. */
 const METADATA_RETRY_MS = 5 * 60_000;
 
+/**
+ * Сколько ждать тело $metadata, мс. На КА 2.6 схема — 17,8 МБ без сжатия: 1С начинает отвечать через 2–3 с, а
+ * передача по VPN занимает 33–39 с, и с общим таймаутом 30 с не работал почти ни один инструмент.
+ */
+const METADATA_BODY_TIMEOUT_MS = 180_000;
+
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
 
@@ -432,13 +438,19 @@ export class ODataClient {
     if (signal?.aborted) throw callAbortError();
     const release = await this.acquire(signal);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
+    let timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
     try {
       const res = await fetch(url, {
         method: "GET",
         headers: { Authorization: this.authHeader },
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
+      // 1С уже отвечает — дальше время уходит на передачу. Молчащая база по-прежнему отваливается по timeoutMs.
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => controller.abort(),
+        Math.max(this.behavior.timeoutMs, METADATA_BODY_TIMEOUT_MS),
+      );
       if (!res.ok) {
         const body = await res.text().catch(() => undefined);
         throw fromHttpStatus(res.status, url, body, { method: "GET", path });
