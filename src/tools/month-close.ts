@@ -130,7 +130,8 @@ async function checkClosing(
         : "Документ «Регламентная операция» не опубликован в OData — закрытие месяца не проверить.",
     });
     return {
-      result: skipped(title, "closing"),
+      // Закрытие проверить нечем, хотя документ есть (КА 2): общий итог не должен читаться как «всё в порядке».
+      result: { ...skipped(title, "closing"), ...(set ? { status: "warning" as const } : {}) },
       earlier: skipped(earlierTitle, "earlierMonths"),
       closedOrgs: new Set(),
       closedAt: new Map(),

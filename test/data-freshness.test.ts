@@ -354,7 +354,7 @@ describe("КА 2: у «Регламентной операции» нет вид
       .checks;
     for (const id of ["closing", "earlierMonths"]) {
       const c = checks.find((x) => x.id === id)!;
-      expect(c.status, id).toBe("skipped");
+      expect(c.status, id).toBe(id === "closing" ? "warning" : "skipped");
       expect(c.message, id).toContain("нет вида и состояния");
     }
     expect(f.requests.filter((q) => q.resource.startsWith(CLOSING))).toEqual([]);

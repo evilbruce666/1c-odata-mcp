@@ -115,7 +115,31 @@ export function readSupplierOrderLines(
     const orderRefs = [...new Set(own.flatMap((r) => refOf(r["ЗаказПоставщику_Key"]) ?? []))];
     const headers = await readByRefs(conn, documents, orderRefs, HEADER_SELECT);
     const byRef = new Map([...headers].map(([ref, h]) => [normRef(ref), h] as const));
-    return own.map((r) => lineOf(r, byRef.get(normRef(String(r["ЗаказПоставщику_Key"])))));
+    const lines = own.map((r) => lineOf(r, byRef.get(normRef(String(r["ЗаказПоставщику_Key"])))));
+    return poly ? withDocumentAmounts(conn, documents, lines) : lines;
+  });
+}
+
+/**
+ * В КА 2.6 регистр по товарам хранит только количество, «Сумма» в нём пустая (живая база): сумма остатка — доля
+ * строки заказа, сумма с НДС / количество × остаток.
+ */
+async function withDocumentAmounts(
+  conn: Connection,
+  documents: string,
+  lines: SupplierOrderLine[],
+): Promise<SupplierOrderLine[]> {
+  const bare = new Set(lines.filter((l) => !l.amount && l.notReceived && !l.noHeader).map((l) => l.orderRef));
+  if (!bare.size) return lines;
+  const orders = await readByRefs(conn, documents, [...bare], ["Ref_Key", "Товары"]);
+  const price = new Map<string, number>();
+  for (const [ref, order] of orders)
+    for (const row of (order["Товары"] as ODataEntity[] | undefined) ?? [])
+      if (num(row["Количество"]))
+        price.set(`${normRef(ref)}|${num(row["КодСтроки"])}`, num(row["СуммаСНДС"]) / num(row["Количество"]));
+  return lines.map((l) => {
+    const p = l.amount ? undefined : price.get(`${normRef(l.orderRef)}|${l.lineCode}`);
+    return p === undefined ? l : { ...l, amount: money(p * l.notReceived) };
   });
 }
 

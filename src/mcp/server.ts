@@ -35,6 +35,7 @@ import { registerSalesReportTools } from "../tools/sales-report.js";
 import { registerPricingTools } from "../tools/pricing.js";
 import { registerWarehouseTools } from "../tools/warehouses.js";
 import {
+  KA_POSTINGS_LAG,
   tradeWithAccounting,
   tradeWithoutAccounting,
   unfRetail,
@@ -91,6 +92,7 @@ const INSTRUCTIONS =
   "Если настроено несколько баз и из вопроса неясно какая, спросите пользователя или проверьте " +
   "read.system.data_freshness, а не полагайтесь на базу по умолчанию: при её подстановке в ответе чтения есть " +
   "databaseDefaulted, а запись без database при нескольких базах отказывает. " +
+  "Сказанное в описаниях про Управление торговлей относится и к Комплексной автоматизации 2 и ERP 2: документы там те же. " +
   "Ref_Key действуют только в своей базе: чужая ссылка даёт пустой результат, а не ошибку. " +
   "Длинный ответ приходит частями: при truncated=true и nextOffset читайте дальше с offset=nextOffset; truncated без nextOffset — читать дальше нечего, уточните отбор. " +
   "Вызывайте инструменты по одному: 1С обрабатывает запросы одной учётной записи по очереди, и при параллельных " +
@@ -160,6 +162,34 @@ function annotationsFor(name: string) {
     ...(DESTRUCTIVE_TOOLS.has(name) ? DESTRUCTIVE_HINTS : WRITE_HINTS),
     ...(IDEMPOTENT_TOOLS.has(name) ? { idempotentHint: true } : {}),
   };
+}
+
+/** Отчёты по бухгалтерским проводкам: в КА 2 и ERP 2 к ним нужна приписка об отставании. */
+const POSTINGS_READ = new Set([
+  "read.analytics.get_debtors",
+  "read.analytics.get_creditors",
+  "read.counterparty.get_reconciliation",
+  "read.accounting.get_account_turnover",
+  "read.accounting.get_account_card",
+  "read.accounting.get_balance_origin",
+  "read.accounting.get_document_postings",
+  "read.accounting.check_month_close",
+]);
+
+async function withPostingsLag(
+  ctx: ServerContext,
+  name: string,
+  args: Record<string, unknown>,
+  result: CallToolResult,
+): Promise<CallToolResult> {
+  const data = result.structuredContent as Record<string, unknown> | undefined;
+  if (!POSTINGS_READ.has(name) || result.isError || !data) return result;
+  if (!(await tradeWithAccounting(ctx.db(typeof args.database === "string" ? args.database : undefined))))
+    return result;
+  return ok({
+    ...data,
+    note: [data["note"], KA_POSTINGS_LAG].filter((t) => typeof t === "string" && t).join(" "),
+  });
 }
 
 /**
@@ -1081,7 +1111,7 @@ export function createServer(ctx: ServerContext): McpServer {
         const signal = (extra as { mcpReq?: { signal?: AbortSignal } } | undefined)?.mcpReq?.signal;
         const { toolDeadlineMs: deadlineMs = 0, maxResponseChars } = ctx.behavior;
         return withToolCall({ signal, deadlineMs, maxResponseChars, pageStart: offset }, async () => {
-          const result = await cb(toolArgs, extra);
+          const result = await withPostingsLag(ctx, name, args, await cb(toolArgs, extra));
           // Прерванный вызов не отдаёт результат: часть инструментов переживает сбой отдельного запроса
           // и показала бы неполные данные как обычный ответ.
           const aborted = callAbortError();

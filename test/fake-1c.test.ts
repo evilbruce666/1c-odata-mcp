@@ -217,7 +217,7 @@ function valueFor(name: string, s: Schema): unknown {
   if (name === "line") return line;
   if (/Ref$|^ref$/.test(name)) return id;
   if (name === "month") return "2026-09";
-  if (/^(from|date|asOf|incomingDate)$/.test(name)) return "2026-09-01";
+  if (/^(from|date|asOf|incomingDate|arrivalDate)$/.test(name)) return "2026-09-01";
   if (name === "to") return "2026-09-30";
   if (name === "accountNumber") return "40702810000000000001";
   if (name === "bik") return "044525225";

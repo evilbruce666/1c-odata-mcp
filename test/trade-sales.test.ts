@@ -1022,6 +1022,41 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     expect(s.posts).toEqual([]);
   });
 
+  it("режим «заказ как счёт»: 1С ставит признак сама — статус меняется на «Не согласован»; заданный не трогаем", async () => {
+    for (const asked of [undefined, "КОтгрузке"]) {
+      const s = ka();
+      const create = s.fake.conn.client.create.bind(s.fake.conn.client);
+      vi.spyOn(s.fake.conn.client, "create").mockImplementation(async (set: string, body: object) => ({
+        ...(await create(set, body)),
+        ЭтоЗаказКакСчет: true,
+      }));
+      const r = await twice(s, "write.sales.create_customer_order", {
+        ...base,
+        lines: [line()],
+        ...(asked ? { status: asked } : {}),
+      });
+      expect(r.isError, r.text).toBeFalsy();
+      expect(s.patches).toEqual(asked ? [] : [{ Статус: "НеСогласован" }]);
+      expect(JSON.stringify(r.sc["notes"])).toContain("заказ как счёт");
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("заказ поставщику: дата поступления — в шапке и строках; «Подтвержден» без неё — отказ", async () => {
+    const s = ka();
+    const args = { ...base, status: "Подтвержден", lines: [line()] };
+    const r = await s.call("write.purchase.create_supplier_order", { ...args, arrivalDate: "2026-12-30" });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(payloadOf(r)).toMatchObject({
+      ПоступлениеОднойДатой: true,
+      ДатаПоступления: "2026-12-30T00:00:00",
+      Товары: [{ ДатаПоступления: "2026-12-30T00:00:00" }],
+    });
+    const no = await s.call("write.purchase.create_supplier_order", args);
+    expect(no.isError).toBe(true);
+    expect(no.text).toContain("arrivalDate");
+  });
+
   it("маршрут: все документы продаж и закупок — сборщиками УТ", async () => {
     const s = ka();
     const routed: string[] = [];

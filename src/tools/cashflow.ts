@@ -1,4 +1,4 @@
-import { unfRetail } from "../odata/configuration.js";
+import { tradeWriting, unfRetail } from "../odata/configuration.js";
 import type { ODataEntity } from "../types/odata.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
@@ -97,6 +97,12 @@ interface Bucket {
   inCents: number;
   outCents: number;
 }
+
+/** УТ, КА, ERP: в обычной оплате договора нет, пустой ответ читался бы как «по договору не платили». */
+const CONTRACT_VIA_SETTLEMENT_OBJECT =
+  "В Управлении торговлей, КА и ERP обычная оплата связана с договором не напрямую, а через объект расчётов, поэтому по " +
+  "договору её здесь не видно. Оплаты контрагента — read.analytics.get_payments_breakdown с counterpartyRef, долг — " +
+  "read.analytics.get_partner_settlements.";
 
 export function registerCashflowTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
@@ -602,7 +608,11 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           ...head,
           ...page,
           items,
-          ...(note ? { note: `${note} Итоги посчитаны по всем событиям.` } : {}),
+          ...(note
+            ? { note: `${note} Итоги посчитаны по всем событиям.` }
+            : contractRef && !items.length && (await tradeWriting(conn))
+              ? { note: CONTRACT_VIA_SETTLEMENT_OBJECT }
+              : {}),
           scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
         });
       }),

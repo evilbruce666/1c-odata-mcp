@@ -151,6 +151,63 @@ describe("чтение в КА: оперативные регистры", () => 
     expect(fake.violations).toEqual([]);
   });
 
+  it("заказы поставщикам: в регистре КА нет суммы — берётся из строки заказа по остатку", async () => {
+    const { fake, call } = base("ka26", {
+      data: (q) =>
+        q.fn === "Balance" && q.base === "AccumulationRegister_ЗаказыПоставщикам"
+          ? [
+              {
+                ЗаказПоставщику: ID,
+                ЗаказПоставщику_Type: "StandardODATA.Document_ЗаказПоставщику",
+                КодСтроки: 1,
+                ЗаказаноBalance: 7,
+                КОформлениюBalance: 3,
+                СуммаBalance: 0,
+              },
+            ]
+          : q.base === "Document_ЗаказПоставщику"
+            ? [
+                {
+                  Ref_Key: ID,
+                  Number: "1",
+                  Date: "2026-12-01T00:00:00",
+                  Товары: [{ КодСтроки: "1", Количество: 7, СуммаСНДС: 854 }],
+                },
+              ]
+            : undefined,
+    });
+    const r = await call("read.analytics.get_open_supplier_orders", {});
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({ totalNotReceived: 3, totalAmount: 366 });
+    expect(fake.violations).toEqual([]);
+  });
+
+  it.each([
+    ["read.analytics.get_debtors", {}],
+    ["read.analytics.get_creditors", {}],
+    ["read.accounting.get_account_turnover", { account: "62", from: "2026-12-01", to: "2026-12-31" }],
+    ["read.accounting.check_month_close", { month: "2026-12" }],
+  ])("%s: отчёт по проводкам предупреждает, что они отстают; в БП приписки нет", async (name, args) => {
+    const ka = await base().call(name, args);
+    expect(ka.isError, ka.text).toBeFalsy();
+    expect(String(ka.structuredContent!["note"])).toContain("get_partner_settlements");
+    vi.unstubAllGlobals();
+    const bp = await base("bp30").call(name, args);
+    expect(String(bp.structuredContent!["note"] ?? "")).not.toContain("регламентированном учёте");
+  });
+
+  it("check_month_close: закрытие не проверено — общий итог не «ok»", async () => {
+    const r = await base().call("read.accounting.check_month_close", { month: "2026-12" });
+    expect(r.structuredContent!["status"]).not.toBe("ok");
+  });
+
+  it("get_deal_history по договору: пустой ответ объясняет, где искать оплаты", async () => {
+    const { call } = base("ka26", { data: () => [] });
+    const r = await call("read.analytics.get_deal_history", { contractRef: ID });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(String(r.structuredContent!["note"])).toContain("объект расчётов");
+  });
+
   it.each(["read.analytics.get_unpaid_invoices", "read.accounting.get_tax_calendar"])(
     "%s — отказ с заменой, а не совет опубликовать объекты Бухгалтерии",
     async (name) => {

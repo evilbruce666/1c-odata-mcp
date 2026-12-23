@@ -3833,6 +3833,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       vatTaxation: s("vatTaxation"),
       paymentDueDate: s("paymentDueDate"),
       status: s("status"),
+      arrivalDate: s("arrivalDate"),
       basisRef: s("basisRef") ?? s("baseDocumentRef"),
       orderRef: s("orderRef"),
       basisSet: s("baseDocumentEntity"),
@@ -5384,7 +5385,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       {
         title,
         description:
-          `Управление торговлей${kind === "customerOrder" ? " (и КА, ERP)" : ""}: создаёт «Заказ ${what}» со строками товаров, складом и соглашением. По умолчанию ` +
+          `Управление торговлей (и КА, ERP): создаёт «Заказ ${what}» со строками товаров, складом и соглашением. По умолчанию ` +
           `статус «${kind === "customerOrder" ? "К обеспечению" : "Не согласован"}» (status — иначе). Хозяйственные операции: ` +
           `${SALES_OPS[kind]!.join(", ")}. НЕПРОВЕДЁННЫЙ; провести — post_document. dry-run/confirm. В Бухгалтерии — отказ.`,
         inputSchema: z.object({
@@ -5397,6 +5398,17 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             .string()
             .optional()
             .describe("Статус заказа (значение 1С, напр. КОбеспечению, НеСогласован)"),
+          ...(kind === "supplierOrder"
+            ? {
+                arrivalDate: z
+                  .string()
+                  .regex(/^\d{4}-\d{2}-\d{2}$/, "дата — YYYY-MM-DD")
+                  .optional()
+                  .describe(
+                    "Дата поступления YYYY-MM-DD, одна на заказ; обязательна для статуса «Подтвержден»: без неё 1С заказ не проводит",
+                  ),
+              }
+            : {}),
           confirm: confirmField,
         }),
         outputSchema: createResultSchema,

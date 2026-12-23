@@ -212,6 +212,8 @@ export interface SalesInput {
   priceIncludesVat?: boolean | undefined;
   vatTaxation?: string | undefined;
   paymentDueDate?: string | undefined;
+  /** Заказ поставщику: дата поступления всех строк. */
+  arrivalDate?: string | undefined;
   status?: string | undefined;
   /** Основание: реализация для возврата клиента и счёта-фактуры, приобретение для возврата поставщику. */
   basisRef?: string | undefined;
@@ -580,7 +582,17 @@ export async function createTradeSales(
   if (kind === "customerOrder") {
     head["Статус"] = input.status ?? "КОбеспечению";
   }
-  if (kind === "supplierOrder") head["Статус"] = input.status ?? "НеСогласован";
+  if (kind === "supplierOrder") {
+    head["Статус"] = input.status ?? "НеСогласован";
+    if (input.arrivalDate) {
+      const arrival = DAY(input.arrivalDate);
+      Object.assign(head, { ПоступлениеОднойДатой: true, ДатаПоступления: arrival });
+      head["Товары"] = built.Товары.map((r) => ({ ...r, ДатаПоступления: arrival }));
+    } else if (head["Статус"] === "Подтвержден")
+      refuse(
+        "Подтверждённому заказу поставщику нужна дата поступления (arrivalDate): без неё 1С его не проводит.",
+      );
+  }
   if (kind === "returnToSupplier" || kind === "returnFromCustomer") {
     if (!input.basisRef)
       refuse(
