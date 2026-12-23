@@ -6,7 +6,7 @@ import { fetchAllForAggregation } from "./aggregate.js";
 import { tradeAccounting, unfRetail } from "./configuration.js";
 import { NotPublishedError, requireEntity } from "./publication.js";
 import { and, cmp, odataGuid, or } from "./query.js";
-import { KEY_ITEM, PURCHASES_REGISTER, PURCHASES_SPEC } from "./sales-report.js";
+import { KEY_ITEM, PURCHASE_RETURNS, PURCHASES_REGISTER, PURCHASES_SPEC } from "./sales-report.js";
 import { refOf } from "./settlements-aging.js";
 import { qty, WAREHOUSE_BATCH } from "./stock.js";
 import { normRef } from "./supplier-orders.js";
@@ -116,6 +116,7 @@ async function requirePurchaseRecords(conn: Connection): Promise<string> {
   }
 }
 
+const isReturn = (r: ODataEntity): boolean => PURCHASE_RETURNS.has(String(r["ХозяйственнаяОперация"] ?? ""));
 /** Подходит ли запись под «цену закупки». */
 const isPrice = (r: ODataEntity): boolean =>
   num(r["Количество"]) > 0 && num(r["Сумма"]) > 0 && r["Сторно"] !== true;
@@ -193,6 +194,8 @@ export async function readLastPurchases(
       const ref = refOf(nav["Номенклатура_Key"]);
       // Отбор уже сделала 1С; чужая позиция в ответе — не наша запись и не «пропущенная».
       if (!ref || !wanted.has(normRef(ref))) continue;
+      // Возврат поставщику записан с плюсом и выглядел последней закупкой.
+      if (isReturn(r)) continue;
       if (!isPrice(r)) {
         skipped += 1;
         continue;

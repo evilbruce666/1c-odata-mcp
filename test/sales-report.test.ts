@@ -510,7 +510,7 @@ describe("get_purchases_report — закупки в разрезах (УТ)", (
       [S2, 300, 5],
     ]);
     expect(r.structuredContent).not.toHaveProperty("margin");
-    expect(seen.find((q) => q.fn === "Turnovers")!.args["Dimensions"]).toBe("Партнер");
+    expect(seen.find((q) => q.fn === "Turnovers")!.args["Dimensions"]).toBe("Партнер,ХозяйственнаяОперация");
     expect(fake.violations).toEqual([]);
   });
 

@@ -211,6 +211,8 @@ export interface TradeRegisterSpec {
   cost?: readonly string[];
   costExVat?: readonly string[];
   discount?: readonly string[];
+  /** Возвраты, которые регистр хранит с плюсом: amount — вычитать ли и суммы, а не только количество. */
+  returns?: ReadonlyMap<string, { amount: boolean }>;
 }
 
 export const SALES_SPEC: TradeRegisterSpec = {
@@ -227,7 +229,16 @@ export const SALES_SPEC: TradeRegisterSpec = {
 };
 
 export const PURCHASES_REGISTER = "AccumulationRegister_Закупки";
+/**
+ * Возвраты в «Закупках» записаны положительными (живые УТ 11.5 и КА 2.6): без вычитания отчёт их прибавлял. У приёма на
+ * комиссию суммы в регистре нет, а у возврата комитенту есть — вычитать её не из чего, меняется только количество.
+ */
+export const PURCHASE_RETURNS: ReadonlyMap<string, { amount: boolean }> = new Map([
+  ["ВозвратТоваровПоставщику", { amount: true }],
+  ["ВозвратТоваровКомитенту", { amount: false }],
+]);
 export const PURCHASES_SPEC: TradeRegisterSpec = {
+  returns: PURCHASE_RETURNS,
   set: PURCHASES_REGISTER,
   label: "Регистр накопления «Закупки»",
   partner: "direct",
@@ -292,7 +303,7 @@ export async function readTradeReport(
     registerDims.add("Менеджер");
     select.push("Менеджер_Key");
   }
-  if (need.has("operation")) {
+  if (need.has("operation") || spec.returns) {
     registerDims.add("ХозяйственнаяОперация");
     select.push("ХозяйственнаяОперация");
   }
@@ -360,14 +371,19 @@ export async function readTradeReport(
       };
       if (!ok(v.warehouse, fw) || !ok(v.department, fd) || !ok(v.manager, fm) || !ok(v.partner, fp)) continue;
       if (filter.orgKey && v.organization?.toLowerCase() !== filter.orgKey.toLowerCase()) continue;
+      const back = spec.returns?.get(String(r["ХозяйственнаяОперация"] ?? ""));
+      const amountSign = !back ? 1 : back.amount ? -1 : 0;
+      // «+ 0» убирает минус ноль из ответа.
+      const signed = (cents: number | undefined) =>
+        cents === undefined ? undefined : cents * amountSign + 0;
       rows.push({
         dims: v,
-        quantity: num(r[spec.quantity]),
-        revenueCents: Math.round(num(r[spec.amount]) * 100),
-        revenueExVatCents: Math.round(num(r[spec.amountExVat]) * 100),
-        costCents: sum(r, spec.cost),
-        costExVatCents: sum(r, spec.costExVat),
-        discountCents: sum(r, spec.discount),
+        quantity: num(r[spec.quantity]) * (back ? -1 : 1) + 0,
+        revenueCents: signed(Math.round(num(r[spec.amount]) * 100))!,
+        revenueExVatCents: signed(Math.round(num(r[spec.amountExVat]) * 100))!,
+        costCents: signed(sum(r, spec.cost)),
+        costExVatCents: signed(sum(r, spec.costExVat)),
+        discountCents: signed(sum(r, spec.discount)),
       });
     }
   }

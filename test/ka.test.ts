@@ -144,6 +144,52 @@ describe("чтение в КА: оперативные регистры", () => 
     expect(fake.violations).toEqual([]);
   });
 
+  it("закупки: возврат поставщику вычитается, комитенту — только количество; последняя цена возврат не берёт", async () => {
+    const T = (op: string, n: number, sum: number) => ({
+      ХозяйственнаяОперация: op,
+      КоличествоTurnover: n,
+      СуммаTurnover: sum,
+      СуммаБезНДСTurnover: sum,
+      СуммаСкидкиTurnover: 0,
+    });
+    const rec = (op: string, day: string, sum: number) => ({
+      Period: `2026-12-${day}T00:00:00`,
+      Recorder: ID,
+      Recorder_Type: "StandardODATA.Document_ПриобретениеТоваровУслуг",
+      LineNumber: "1",
+      ХозяйственнаяОперация: op,
+      АналитикаУчетаНоменклатуры: { Номенклатура_Key: ID },
+      Количество: 1,
+      Сумма: sum,
+      СуммаБезНДС: sum,
+      Сторно: false,
+    });
+    const { fake, call } = base("ka26", {
+      data: (q) =>
+        q.base === "AccumulationRegister_Закупки" && q.fn === "Turnovers"
+          ? [
+              T("ЗакупкаУПоставщика", 10, 1000),
+              T("ВозвратТоваровПоставщику", 2, 200),
+              T("ПриемНаКомиссию", 5, 0),
+              T("ВозвратТоваровКомитенту", 1, 70),
+            ]
+          : q.base === "AccumulationRegister_Закупки_RecordType"
+            ? [rec("ВозвратТоваровПоставщику", "20", 999), rec("ЗакупкаУПоставщика", "10", 100)]
+            : undefined,
+    });
+    const r = await call("read.analytics.get_purchases_report", {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      groupBy: ["operation"],
+    });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({ quantity: 12, amount: 800 });
+    const p = await call("read.analytics.get_last_purchase_prices", { items: [ID] });
+    expect(p.isError, p.text).toBeFalsy();
+    expect((p.structuredContent!["items"] as Array<{ price: number }>)[0]!.price).toBe(100);
+    expect(fake.violations).toEqual([]);
+  });
+
   it("заказы поставщикам: составное измерение регистра на настоящей схеме", async () => {
     const { fake, call } = base();
     const r = await call("read.analytics.get_open_supplier_orders", {});
