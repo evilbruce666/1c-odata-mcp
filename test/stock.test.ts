@@ -223,7 +223,7 @@ const qtyOf = (s: Stock, ref: string, extra: Partial<StockItem> = {}) =>
 
 describe("get_warehouse_stock: итоги совпадают с ручным расчётом", () => {
   it("все склады: серии сворачиваются, характеристики раздельно, нулевые строки не показаны", async () => {
-    const { call, fake } = await setup();
+    const { call, fake } = await setup({ hidden: ["Catalog_ХарактеристикиНоменклатуры"] });
     const r = await call();
     expect(r.isError, r.text).toBeFalsy();
     const s = r.structuredContent;

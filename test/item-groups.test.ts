@@ -136,7 +136,11 @@ interface Row extends Json {
 
 async function setup(env: Record<string, string> = {}, balance = BALANCE) {
   const counter = { balance: 0, turnovers: 0, wholeCatalog: 0 };
-  const fake = fake1C({ READ_ONLY: "true", ...env }, { schema: "ut11", data: data(counter, balance) });
+  // Справочник характеристик скрыт: счёт запросов здесь — про регистр и номенклатуру.
+  const fake = fake1C(
+    { READ_ONLY: "true", ...env },
+    { schema: "ut11", data: data(counter, balance), hidden: ["Catalog_ХарактеристикиНоменклатуры"] },
+  );
   const [a, b] = InMemoryTransport.createLinkedPair();
   await createServer(fake.ctx).connect(a);
   const client = new Client({ name: "t", version: "1" });
