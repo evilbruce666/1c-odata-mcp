@@ -588,6 +588,7 @@ export const getPricesResultSchema = z
           item: z.string(),
           ref: z.string(),
           article: z.string().optional(),
+          characteristic: z.string().optional(),
           characteristicRef: z.string().optional(),
           priceKind: z.string(),
           priceKindRef: z.string(),
@@ -729,6 +730,8 @@ export const listItemsResultSchema = z
           isFolder: z.boolean(),
           deletionMark: z.boolean(),
           characteristicsUsage: z.string().optional(),
+          characteristics: z.array(z.object({ name: z.string(), ref: z.string() }).passthrough()).optional(),
+          characteristicsMore: z.boolean().optional(),
           matchedGroupRef: z.string().optional(),
           barcodeMatches: z
             .array(

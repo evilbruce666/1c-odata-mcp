@@ -3,10 +3,12 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { fail, withContent } from "./_shared.js";
+import { refuseLostCharacteristics, seriesWithout, withNotes } from "./characteristic.js";
 import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write.js";
 import {
   STOCK_DOCS,
   seriesSavedNote,
+  stockLineNotes,
   stockRows,
   tradeStockSet,
   type StockKind,
@@ -39,14 +41,6 @@ const INVENTORY_LINES =
   "Строки пересчёта товаров (учёт и факт) этими инструментами не правятся: создайте новый пересчёт " +
   "(write.warehouse.create_inventory), а этот пометьте на удаление.";
 
-/** Дописывает заметку в успешный ответ. */
-function withNote(result: CallToolResult, note: string | undefined): CallToolResult {
-  if (!note || result.isError || !result.structuredContent) return result;
-  const sc = result.structuredContent as Record<string, unknown>;
-  const notes = [...((sc["notes"] as string[] | undefined) ?? []), note];
-  return withContent(result, { ...sc, notes });
-}
-
 /** После правки перемещения с сериями — сохранила ли 1С серии (без статуса указания она их очищает). */
 async function seriesCheck(
   conn: Connection,
@@ -57,11 +51,13 @@ async function seriesCheck(
 ): Promise<CallToolResult> {
   if (!sent || result.isError || (result.structuredContent as Record<string, unknown>)?.["dryRun"])
     return result;
-  return withNote(result, seriesSavedNote(sent, await readDoc(conn, entitySet, ref)));
+  const note = seriesSavedNote(sent, await readDoc(conn, entitySet, ref));
+  return withNotes(result, note ? [note] : []);
 }
 
 const ROW_CHECK = [
   "Номенклатура_Key",
+  "Характеристика_Key",
   "Номенклатура",
   "Количество",
   "КоличествоУпаковок",
@@ -117,6 +113,10 @@ function priceRefusal(kind: StockKind, lines: readonly StockLine[]): string | un
   return undefined;
 }
 
+/** Характеристики новых строк: проверка и заметки. О сериях при правке, как и раньше, не напоминаем. */
+const editNotes = (conn: Connection, kind: StockKind, lines: readonly StockLine[]) =>
+  stockLineNotes(conn, kind, lines, null);
+
 /** Замена всех строк документа. */
 export async function replaceTradeLines(
   conn: Connection,
@@ -131,18 +131,23 @@ export async function replaceTradeLines(
   if (refusal) return fail(`${refusal} Ничего не записано.`);
   const doc = await readDoc(conn, entitySet, ref);
   if (doc["Posted"] === true) return fail(POSTED);
+  await refuseLostCharacteristics(conn, rowsOf(doc, "Товары"), lines);
+  const notes = await editNotes(conn, kind, lines);
   const built = stockRows(kind, lines);
   // Серии перемещения заменяются вместе со строками: прежние без новых строк означали бы чужие серии.
   const fields: Row = { Товары: built.Товары, ...(kind === "transfer" ? { Серии: built.Серии ?? [] } : {}) };
   // Как у Бухгалтерии: замена строк — без журнала операций (у инструмента нет operationId), сохранённое
   // перечитывается.
   const result = await patchOrPreview(conn, entitySet, ref, fields, confirm);
-  return seriesCheck(
-    conn,
-    entitySet,
-    ref,
-    built.Серии?.length ?? 0,
-    await rowsCheck(conn, entitySet, ref, built.Товары, result),
+  return withNotes(
+    await seriesCheck(
+      conn,
+      entitySet,
+      ref,
+      built.Серии?.length ?? 0,
+      await rowsCheck(conn, entitySet, ref, built.Товары, result),
+    ),
+    notes,
   );
 }
 
@@ -161,6 +166,7 @@ export async function addTradeLine(
   const doc = await readDoc(conn, entitySet, ref);
   if (doc["Posted"] === true) return fail(POSTED);
   const before = rowsOf(doc, "Товары");
+  const notes = await editNotes(conn, kind, [line]);
   const built = stockRows(kind, [line]);
   const fields: Row = { Товары: renumber([...before, ...built.Товары]) };
   const series = rowsOf(doc, "Серии");
@@ -176,7 +182,10 @@ export async function addTradeLine(
       expected: before.length + 1,
     }),
   );
-  return seriesCheck(conn, entitySet, ref, built.Серии ? series.length + built.Серии.length : 0, result);
+  return withNotes(
+    await seriesCheck(conn, entitySet, ref, built.Серии ? series.length + built.Серии.length : 0, result),
+    notes,
+  );
 }
 
 /** Удаление строки по номеру. Серии перемещения уходят вместе со строкой своей позиции. */
@@ -198,18 +207,14 @@ export async function removeTradeLine(
   if (!kept.length)
     return fail("Нельзя удалить последнюю строку — в документе должна остаться хотя бы одна позиция.");
   const fields: Row = { Товары: renumber(kept) };
-  const item = String(removed["Номенклатура_Key"] ?? "");
-  const series = rowsOf(doc, "Серии");
-  const ofItem = series.filter((s) => String(s["Номенклатура_Key"]) === item);
-  if (ofItem.length) {
-    // Серии не привязаны к строке: у той же позиции в другой строке они не разносятся однозначно.
-    if (kept.some((r) => String(r["Номенклатура_Key"]) === item))
-      return fail(
-        "У этой позиции есть серии, а сама позиция — ещё в другой строке: какие серии убрать, не определить. " +
-          "Замените строки целиком (write.document.update_document_lines). Ничего не записано.",
-      );
-    fields["Серии"] = renumber(series.filter((s) => String(s["Номенклатура_Key"]) !== item));
-  }
+  // Серии не привязаны к строке: того же товара с той же характеристикой в другой строке — не разнести однозначно.
+  const series = seriesWithout(rowsOf(doc, "Серии"), removed, kept);
+  if (series === "ambiguous")
+    return fail(
+      "У этой позиции есть серии, а сама позиция — ещё в другой строке: какие серии убрать, не определить. " +
+        "Замените строки целиком (write.document.update_document_lines). Ничего не записано.",
+    );
+  if (series) fields["Серии"] = renumber(series);
   return rowsCheck(
     conn,
     entitySet,

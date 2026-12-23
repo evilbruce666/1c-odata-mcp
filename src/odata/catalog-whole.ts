@@ -1,8 +1,8 @@
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
-import { fetchAllForAggregation } from "./aggregate.js";
+import { AggregateOverflowError, fetchAllForAggregation } from "./aggregate.js";
 import { cached } from "./cache.js";
-import { buildQuery, cmp } from "./query.js";
+import { buildQuery, cmp, odataGuid, or } from "./query.js";
 
 /**
  * Справочник целиком или по ссылкам — по цене в запросах к 1С. Документ на 300 строк при справочнике на 60 тыс.
@@ -85,9 +85,18 @@ export async function wholeCatalogCheaper(
   return Math.floor(n / WHOLE_CATALOG_PAGE) + 1 < Math.ceil(refs / chunk);
 }
 
+/** Поля краткого чтения: названия предпросмотра, вид (серии) и признаки характеристик — одним чтением на всех. */
+const BRIEF_FIELDS = [
+  "Ref_Key",
+  "Description",
+  "Code",
+  "ВидНоменклатуры_Key",
+  "ИспользованиеХарактеристик",
+  "ВладелецХарактеристик_Key",
+];
+
 /**
- * Позиции справочника кратко (Ref_Key, Description, Code, ВидНоменклатуры_Key — что опубликовано); ключ — Ref_Key
- * в нижнем регистре. Переполнение предела выборки — AggregateOverflowError (вызывающий читает по ссылкам).
+ * Позиции справочника кратко (BRIEF_FIELDS — что опубликовано); ключ — Ref_Key в нижнем регистре. Переполнение предела выборки — AggregateOverflowError (вызывающий читает по ссылкам).
  */
 export function readCatalogBrief(conn: Connection, set: string): Promise<Map<string, ODataEntity>> {
   return cached(
@@ -96,7 +105,7 @@ export function readCatalogBrief(conn: Connection, set: string): Promise<Map<str
     async () => {
       const started = Date.now();
       const props = await propsOf(conn, set);
-      const select = ["Ref_Key", "Description", "Code", "ВидНоменклатуры_Key"].filter((f) => props.has(f));
+      const select = BRIEF_FIELDS.filter((f) => props.has(f));
       const { rows } = await fetchAllForAggregation(
         conn,
         set,
@@ -111,4 +120,52 @@ export function readCatalogBrief(conn: Connection, set: string): Promise<Map<str
     },
     BRIEF_TTL_MS,
   );
+}
+
+/** Ссылок в одном запросе — как у названий предпросмотра (preview-view): 50 проходит в Scloud и на копии УТ. */
+const REF_CHUNK = 50;
+/** С этого числа ссылок справочник может читаться целиком — если так дешевле (wholeCatalogCheaper). */
+const WHOLE_SET_FROM = 200;
+
+/**
+ * Поля строк справочника по ссылкам; ключ — Ref_Key в нижнем регистре. Пачками: длинный отбор «or» 1С не примет (как у
+ * цен). Много ссылок — справочник целиком: документ на 1000 позиций читал номенклатуру 50 запросами (около минуты в
+ * облачной 1С), справочник на 15 тыс. — 3 запроса, если страниц меньше, чем пачек. select — из BRIEF_FIELDS.
+ */
+export async function readBriefByRefs(
+  conn: Connection,
+  set: string,
+  refs: readonly string[],
+  select: string[],
+): Promise<Map<string, ODataEntity>> {
+  let list = [...new Set(refs.map((r) => r.toLowerCase()))];
+  const out = new Map<string, ODataEntity>();
+  if (
+    list.length >= WHOLE_SET_FROM &&
+    (await wholeCatalogCheaper(conn, set, list.length, REF_CHUNK).catch(() => false))
+  )
+    try {
+      // Справочник целиком — общий с названиями предпросмотра (readCatalogBrief, кэш 60 с).
+      const all = await readCatalogBrief(conn, set);
+      const missing: string[] = [];
+      for (const ref of list) {
+        const r = all.get(ref);
+        if (r) out.set(ref, r);
+        else missing.push(ref); // заведена после чтения справочника — по ссылке
+      }
+      list = missing;
+    } catch (e) {
+      // Справочник больше предела выборки — по ссылкам, как раньше.
+      if (!(e instanceof AggregateOverflowError)) throw e;
+    }
+  for (let i = 0; i < list.length; i += REF_CHUNK) {
+    const { value } = await conn.client.getCollection<ODataEntity>(
+      `${set}${buildQuery({
+        filter: or(...list.slice(i, i + REF_CHUNK).map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
+        select,
+      })}`,
+    );
+    for (const r of value) out.set(String(r["Ref_Key"]).toLowerCase(), r);
+  }
+  return out;
 }

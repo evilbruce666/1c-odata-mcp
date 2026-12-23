@@ -9,7 +9,7 @@ import { fake1C, type FakeSchema } from "./helpers/fake-1c.js";
 /**
  * Номер ГТД и характеристика (живые rtl, ip, utm — 17.12.2026). Номер: Розница и Бухгалтерия — только код, части
  * 1С выделяет сама; УТ — регистрационный номер, номер товара, тип и страна задаются явно. Двойник — отказ со
- * ссылкой. Характеристика — только Розница и УНФ: владелец составной, флаг учёта выключен — отказ с подсказкой.
+ * ссылкой. Характеристика в Рознице и УНФ: владелец составной, флаг учёта выключен — отказ с подсказкой.
  */
 
 const ITEM = "aaaaaaaa-0000-4000-8000-000000000e01";
@@ -174,12 +174,10 @@ describe("характеристика номенклатуры", () => {
     expect([...off.posts, ...twin.posts]).toEqual([]);
   });
 
-  it("Бухгалтерия и УТ — отказ без записи", async () => {
-    for (const schema of ["bp30", "ut11"] as const) {
-      const s = setup(schema);
-      const r = await s.call(CHAR, { nomenclatureRef: ITEM, name: "42" });
-      expect(r.isError, schema).toBe(true);
-      expect(s.posts).toEqual([]);
-    }
+  it("Бухгалтерия — отказ без записи (УТ и КА — test/characteristic.test.ts)", async () => {
+    const s = setup("bp30");
+    const r = await s.call(CHAR, { nomenclatureRef: ITEM, name: "42" });
+    expect(r.isError).toBe(true);
+    expect(s.posts).toEqual([]);
   });
 });

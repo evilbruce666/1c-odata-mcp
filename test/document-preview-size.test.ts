@@ -83,6 +83,7 @@ function setup(o: Opts) {
           ...["Ref_Key", "Description", "Code", "Number", "Date", "ВидНоменклатуры_Key"],
           // Сведения позиций (inventory: справочник целиком и по ссылкам).
           ...["Артикул", "Parent_Key", "DeletionMark", "ИспользованиеХарактеристик", "IsFolder"],
+          "ВладелецХарактеристик_Key",
         ]);
         if (!select.length || !select.every((f) => simple.has(f))) return undefined;
         const f = q.params.get("$filter") ?? "";
@@ -411,7 +412,8 @@ describe("проверка серий: номенклатура документ
     const s = setup({ schema: "ut11", n: 199, nameLen: 10 });
     await s.call(c.tool, c.args(199));
     const kinds = s.log.filter((l) => /Catalog_Номенклатура\?.*ВидНоменклатуры_Key/.test(l));
-    expect(kinds).toHaveLength(10);
+    // По 50 ссылок, как названия; одно чтение на проверку серий и характеристик.
+    expect(kinds).toHaveLength(4);
     for (const l of kinds) expect(l).toContain(" or ");
   });
 });
@@ -580,7 +582,8 @@ describe("номенклатура целиком — только если де
     const r = await s.call("write.sales.create_shipment", CASES[12]!.args(300));
     expect(r.isError, r.text.slice(0, 300)).toBe(false);
     expect(whole(s.log)).toHaveLength(0);
-    expect(chunks(s.log)).toHaveLength(6);
+    // Дважды по 6: карточки для проверки характеристик и названия предпросмотра.
+    expect(chunks(s.log)).toHaveLength(12);
   }, 60_000);
 
   it("сбой запроса числа помнится минуту, а не 10: внутри минуты не спрашивает, после — читает целиком", async () => {
@@ -608,7 +611,8 @@ describe("номенклатура целиком — только если де
     const r = await s.call("write.sales.create_shipment", CASES[12]!.args(1000));
     expect(r.isError, r.text.slice(0, 300)).toBe(false);
     expect(whole(s.log)).toHaveLength(0);
-    expect(chunks(s.log)).toHaveLength(20);
+    // Карточки для проверки характеристик и названия предпросмотра.
+    expect(chunks(s.log)).toHaveLength(40);
   }, 60_000);
 });
 

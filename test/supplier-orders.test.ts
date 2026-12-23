@@ -201,7 +201,7 @@ const numbers = (s: Orders) => s.items.map((i) => `${i.orderNumber}/${i.itemRef}
 
 describe("get_open_supplier_orders: строки, итоги, названия", () => {
   it("строки нескольких заказов и складов совпадают с ручным расчётом, порядок по ожидаемой дате", async () => {
-    const { call, fake } = await setup();
+    const { call, fake } = await setup({ hidden: ["Catalog_ХарактеристикиНоменклатуры"] });
     const r = await call();
     expect(r.isError, r.text).toBeFalsy();
     const s = r.structuredContent;
@@ -240,7 +240,7 @@ describe("get_open_supplier_orders: строки, итоги, названия",
     });
     // Частично оформленная строка: заказано 4, осталось 3.
     expect(s.items[3]).toMatchObject({ ordered: 4, notReceived: 3, amount: 120, partner: "Партнёр Бета" });
-    // Характеристика: справочника нет в схеме — только ссылка, и об этом сказано.
+    // Характеристика: справочник не опубликован — только ссылка, и об этом сказано.
     expect(s.items[1]).toMatchObject({ characteristicRef: CH(1), warehouse: "Склад Запасной" });
     expect(s.note).toContain("характеристик не опубликован");
     expect(fake.violations).toEqual([]);

@@ -2,12 +2,18 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
-import { AggregateOverflowError } from "../odata/aggregate.js";
-import { readCatalogBrief, wholeCatalogCheaper } from "../odata/catalog-whole.js";
+import { readBriefByRefs } from "../odata/catalog-whole.js";
 import { EMPTY_REF } from "../odata/pricing.js";
-import { buildQuery, cmp, odataGuid, or, refGuid } from "../odata/query.js";
+import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
 import { InputError } from "../errors.js";
 import { tradeWriting } from "../odata/configuration.js";
+import {
+  characteristicField,
+  characteristicNotes,
+  characteristicsInRows,
+  characteristicsSavedNote,
+  readLineItems,
+} from "./characteristic.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 
 /**
@@ -111,14 +117,43 @@ export interface StockLine {
   quantity: number;
   price?: number | undefined;
   seriesRef?: string | undefined;
+  characteristicRef?: string | undefined;
 }
 
-const REF_CHUNK = 20;
-/** С этого числа ссылок номенклатура может читаться справочником целиком — если так дешевле (wholeCatalogCheaper). */
-const WHOLE_SET_FROM = 200;
 /** Сколько позиций назвать в заметке о сериях. */
 const NOTE_NAMES = 10;
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Ведёт ли вид номенклатуры серии — видно ли это в схеме этой базы. */
+async function seriesKnown(conn: Connection): Promise<boolean> {
+  if (!(await conn.available()).has(KINDS)) return false;
+  const meta = await conn.getMetadata();
+  const has = (set: string, f: string) => !!meta.entities.get(set)?.properties.some((p) => p.name === f);
+  return has(ITEMS, "ВидНоменклатуры_Key") && has(KINDS, "ИспользоватьСерии");
+}
+
+/**
+ * Характеристики и серии строк: проверка указанных характеристик (отказ — до записи) и заметки о неуказанных. Карточки
+ * позиций читаются один раз на обе проверки. seriesAdvice — null: в этом документе серий нет (пересчёт).
+ */
+export async function stockLineNotes(
+  conn: Connection,
+  kind: StockKind,
+  lines: readonly StockLine[],
+  seriesAdvice?: string | null,
+): Promise<string[]> {
+  const set = STOCK_DOCS[kind];
+  const wanted =
+    (await characteristicsInRows(conn, set)) || (seriesAdvice !== null && (await seriesKnown(conn)));
+  const cards = wanted
+    ? await readLineItems(
+        conn,
+        lines.map((l) => refGuid(l.nomenclatureRef)),
+      )
+    : new Map<string, ODataEntity>();
+  const notes = await characteristicNotes(conn, set, lines, cards);
+  return seriesAdvice === null ? notes : [...(await seriesNotes(conn, lines, cards, seriesAdvice)), ...notes];
+}
 
 /**
  * Позиции, вид которых ведёт серии, а серия не указана. Не отказ: нужна ли серия, решает политика учёта серий на
@@ -128,61 +163,25 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 async function seriesNotes(
   conn: Connection,
   lines: readonly StockLine[],
+  /** Карточки позиций строк (readLineItems); ключ — ссылка в нижнем регистре. */
+  cards: Map<string, ODataEntity>,
   /** Что посоветовать: в перемещении — указать серию, в оприходовании и списании — оформить в 1С. */
   advice = "укажите seriesRef в строке, если склад их учитывает.",
 ): Promise<string[]> {
-  const without = [...new Set(lines.filter((l) => !l.seriesRef).map((l) => refGuid(l.nomenclatureRef)))];
-  const available = await conn.available();
-  if (!without.length || !available.has(KINDS)) return [];
-  const meta = await conn.getMetadata();
-  const has = (set: string, f: string) => !!meta.entities.get(set)?.properties.some((p) => p.name === f);
-  if (!has(ITEMS, "ВидНоменклатуры_Key") || !has(KINDS, "ИспользоватьСерии")) return [];
-  // По ссылкам — частями: длинный отбор «or» 1С не примет (как у цен). Много ссылок — справочник целиком: документ на
-  // 1000 позиций читал номенклатуру 50 запросами (около минуты в облачной 1С), справочник на 15 тыс. — 3 запроса, если страниц меньше, чем пачек.
-  const byRefs = async (set: string, refs: readonly string[], select: string[]) => {
-    let list: string[] = [...refs];
-    const out: ODataEntity[] = [];
-    if (
-      set === ITEMS &&
-      refs.length >= WHOLE_SET_FROM &&
-      (await wholeCatalogCheaper(conn, set, refs.length, REF_CHUNK).catch(() => false))
-    )
-      try {
-        // Справочник целиком — общий с названиями предпросмотра (readCatalogBrief, кэш 60 с).
-        const all = await readCatalogBrief(conn, set);
-        list = [];
-        for (const ref of refs) {
-          const r = all.get(ref.toLowerCase());
-          if (r) out.push(r);
-          else list.push(ref); // заведена после чтения справочника — по ссылке
-        }
-      } catch (e) {
-        // Справочник больше предела выборки — по ссылкам, как раньше.
-        if (!(e instanceof AggregateOverflowError)) throw e;
-      }
-    for (let i = 0; i < list.length; i += REF_CHUNK)
-      out.push(
-        ...(
-          await conn.client.getCollection<ODataEntity>(
-            `${set}${buildQuery({
-              filter: or(...list.slice(i, i + REF_CHUNK).map((r) => cmp("Ref_Key", "eq", odataGuid(r)))),
-              select,
-            })}`,
-          )
-        ).value,
-      );
-    return out;
-  };
-  const items = { value: await byRefs(ITEMS, without, ["Ref_Key", "Description", "ВидНоменклатуры_Key"]) };
-  const kinds = [...new Set(items.value.map((i) => String(i["ВидНоменклатуры_Key"] ?? "")))].filter(
+  const without = [
+    ...new Set(lines.filter((l) => !l.seriesRef).map((l) => refGuid(l.nomenclatureRef).toLowerCase())),
+  ];
+  if (!without.length || !(await seriesKnown(conn))) return [];
+  const items = without.map((r) => cards.get(r)).filter((i): i is ODataEntity => !!i);
+  const kinds = [...new Set(items.map((i) => String(i["ВидНоменклатуры_Key"] ?? "")))].filter(
     (k) => k && k !== EMPTY_REF,
   );
   if (!kinds.length) return [];
-  const withSeries = { value: await byRefs(KINDS, kinds, ["Ref_Key", "ИспользоватьСерии"]) };
+  const withSeries = await readBriefByRefs(conn, KINDS, kinds, ["Ref_Key", "ИспользоватьСерии"]);
   const series = new Set(
-    withSeries.value.filter((k) => k["ИспользоватьСерии"] === true).map((k) => String(k["Ref_Key"])),
+    [...withSeries.values()].filter((k) => k["ИспользоватьСерии"] === true).map((k) => String(k["Ref_Key"])),
   );
-  const names = items.value
+  const names = items
     .filter((i) => series.has(String(i["ВидНоменклатуры_Key"])))
     .map((i) => `«${i["Description"]}»`);
   // Первые NOTE_NAMES позиций, остальные — числом: на 1000 строк перечень занимал 58 тыс. знаков (копия УТ, 23.11.2026).
@@ -263,6 +262,7 @@ export function stockRows(
   const Товары = lines.map((l, i) => ({
     LineNumber: i + 1,
     Номенклатура_Key: l.nomenclatureRef,
+    ...characteristicField(l.characteristicRef),
     Количество: l.quantity,
     ...(kind === "transfer"
       ? {
@@ -281,11 +281,24 @@ export function stockRows(
         Серии: series.map((l, i) => ({
           LineNumber: i + 1,
           Номенклатура_Key: l.nomenclatureRef,
+          ...characteristicField(l.characteristicRef),
           Серия_Key: l.seriesRef,
           Количество: l.quantity,
         })),
       }
     : { Товары };
+}
+
+/** Что 1С не сохранила из строк нового документа: серии и характеристики. */
+export function rowsSavedNote(
+  series: number,
+  rows: ReadonlyArray<Record<string, unknown>>,
+  created: ODataEntity,
+): string | undefined {
+  return (
+    [seriesSavedNote(series, created), characteristicsSavedNote(rows, created)].filter(Boolean).join(" ") ||
+    undefined
+  );
 }
 
 /** Молчаливую потерю серий видно сразу: 1С возвращает записанный документ. */
@@ -337,12 +350,13 @@ export async function createTradeTransfer(
   if (input.from === input.to)
     throw new InputError("Склад-отправитель и склад-получатель совпадают. Ничего не записано.");
   const series = input.lines.filter((l) => l.seriesRef);
-  const notes = await seriesNotes(conn, input.lines);
+  const notes = await stockLineNotes(conn, "transfer", input.lines);
   if (input.lines.some((l) => l.price))
     notes.push("Цена в перемещении Управления торговлей не указывается: 1С берёт себестоимость сама.");
   const org = await resolveOrgRef(conn, input.organization);
   const activity = await transferVatActivity(conn, org);
   notes.push(activity.note);
+  const built = stockRows("transfer", input.lines);
   const payload = {
     Date: await docDate(conn, input.date),
     Posted: false,
@@ -353,10 +367,10 @@ export async function createTradeTransfer(
     ХозяйственнаяОперация: "ПеремещениеТоваров",
     Статус: input.status ?? "Принято",
     ...(input.comment ? { Комментарий: input.comment } : {}),
-    ...stockRows("transfer", input.lines),
+    ...built,
   };
   return createCore(conn, STOCK_DOCS.transfer, payload, confirm, notes, (created) =>
-    seriesSavedNote(series.length, created),
+    rowsSavedNote(series.length, built.Товары, created),
   );
 }
 
@@ -387,6 +401,7 @@ export async function createTradeSurplus(
   requirePrices(input.lines, kind.name ?? input.priceKind);
   const date = await docDate(conn, input.date);
   const department = await departmentOf(conn, input.department);
+  const built = stockRows("surplus", input.lines);
   const payload = {
     Date: date,
     Posted: false,
@@ -398,13 +413,15 @@ export async function createTradeSurplus(
     Валюта_Key: currency.ref,
     ...(input.inventoryRef ? { ПересчетТоваров_Key: refGuid(input.inventoryRef) } : {}),
     ...(input.comment ? { Комментарий: input.comment } : {}),
-    ...stockRows("surplus", input.lines),
+    ...built,
   };
   const notes = [
     ...(department.note ? [department.note] : []),
-    ...(await seriesNotes(conn, input.lines, SERIES_IN_1C)),
+    ...(await stockLineNotes(conn, "surplus", input.lines, SERIES_IN_1C)),
   ];
-  return createCore(conn, STOCK_DOCS.surplus, payload, confirm, notes, () => undefined);
+  return createCore(conn, STOCK_DOCS.surplus, payload, confirm, notes, (created) =>
+    rowsSavedNote(0, built.Товары, created),
+  );
 }
 
 /**
@@ -440,11 +457,12 @@ export async function createTradeWriteoff(
 ): Promise<CallToolResult> {
   const item = await resolveCatalogItem(conn, [EXPENSE_ITEMS], "Статья расходов", input.expenseItem);
   refuseSeries(input.lines, "списании");
-  const notes = await seriesNotes(conn, input.lines, SERIES_IN_1C);
+  const notes = await stockLineNotes(conn, "writeoff", input.lines, SERIES_IN_1C);
   if (input.lines.some((l) => l.price))
     notes.push("Цена в списании Управления торговлей не указывается: 1С списывает по себестоимости.");
   const department = await departmentOf(conn, input.department);
   if (department.note) notes.unshift(department.note);
+  const built = stockRows("writeoff", input.lines);
   const payload = {
     Date: await docDate(conn, input.date),
     Posted: false,
@@ -456,9 +474,11 @@ export async function createTradeWriteoff(
     СтатьяРасходов_Type: `StandardODATA.${EXPENSE_ITEMS}`,
     ...(input.inventoryRef ? { ПересчетТоваров_Key: refGuid(input.inventoryRef) } : {}),
     ...(input.comment ? { Комментарий: input.comment } : {}),
-    ...stockRows("writeoff", input.lines),
+    ...built,
   };
-  return createCore(conn, STOCK_DOCS.writeoff, payload, confirm, notes, () => undefined);
+  return createCore(conn, STOCK_DOCS.writeoff, payload, confirm, notes, (created) =>
+    rowsSavedNote(0, built.Товары, created),
+  );
 }
 
 export interface InventoryInput {
@@ -466,7 +486,13 @@ export interface InventoryInput {
   warehouse: string;
   date?: string | undefined;
   comment?: string | undefined;
-  lines: Array<{ nomenclatureRef: string; factQuantity: number; accountingQuantity: number; price: number }>;
+  lines: Array<{
+    nomenclatureRef: string;
+    characteristicRef?: string | undefined;
+    factQuantity: number;
+    accountingQuantity: number;
+    price: number;
+  }>;
 }
 
 /**
@@ -492,6 +518,7 @@ export async function createTradeInventory(
     Товары: input.lines.map((l, i) => ({
       LineNumber: i + 1,
       Номенклатура_Key: l.nomenclatureRef,
+      ...characteristicField(l.characteristicRef),
       Количество: l.accountingQuantity,
       КоличествоФакт: l.factQuantity,
       // Без упаковки — те же числа, как у всех пересчётов копии рабочей базы.
@@ -509,7 +536,17 @@ export async function createTradeInventory(
   const notes = input.organization
     ? ["У пересчёта товаров в Управлении торговлей нет организации: organization не используется."]
     : [];
-  return createCore(conn, STOCK_DOCS.inventory, payload, confirm, notes, () => undefined);
+  notes.push(
+    ...(await stockLineNotes(
+      conn,
+      "inventory",
+      input.lines.map((l) => ({ ...l, quantity: l.factQuantity })),
+      null,
+    )),
+  );
+  return createCore(conn, STOCK_DOCS.inventory, payload, confirm, notes, (created) =>
+    rowsSavedNote(0, payload.Товары, created),
+  );
 }
 
 type Direction = "Receipt" | "Expense";

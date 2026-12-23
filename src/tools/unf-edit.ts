@@ -4,6 +4,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { unfRetail } from "../odata/configuration.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { fail } from "./_shared.js";
+import { NO_CHARACTERISTICS_RETAIL, namesCharacteristic } from "./characteristic.js";
 import { rowsCheck } from "./trade-edit.js";
 import {
   SPEC,
@@ -89,6 +90,7 @@ export interface UnfEditLine {
   vatRate: string;
   content?: string | undefined;
   seriesRef?: string | undefined;
+  characteristicRef?: string | undefined;
   incomeAccount?: unknown;
   expenseAccount?: unknown;
 }
@@ -102,6 +104,7 @@ async function buildRows(
 ): Promise<Row[] | string> {
   if (target.kind === "money") return NO_LINES_MONEY;
   if (target.kind === "stock" && target.stock === "inventory") return INVENTORY_LINES;
+  if (namesCharacteristic(lines)) return NO_CHARACTERISTICS_RETAIL;
   const extra = lines.flatMap((l) =>
     (["seriesRef", "incomeAccount", "expenseAccount"] as const).filter((k) => l[k] !== undefined),
   );

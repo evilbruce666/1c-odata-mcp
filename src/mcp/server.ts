@@ -642,7 +642,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.catalog.create_contract": { applies: () => true, ready: partners },
   "write.catalog.create_agreement": { applies: () => true, ready: partners },
   "write.catalog.create_nomenclature": { applies: () => true, ready: nomenclature },
-  // Номер ГТД (страна — у элемента) и характеристика (пока отказ) — решает сам инструмент.
+  // Номер ГТД (страна — у элемента) и характеристика (владелец — по карточке позиции) — решает сам инструмент.
   "write.catalog.create_customs_declaration": { applies: () => true, ready: async () => true },
   "write.catalog.create_characteristic": { applies: () => true, ready: async () => true },
   "write.catalog.update_nomenclature": { applies: () => true, ready: nomenclature },

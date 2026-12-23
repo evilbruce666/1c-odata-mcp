@@ -8,6 +8,16 @@ import { EMPTY_REF } from "../odata/pricing.js";
 import { requireEntity } from "../odata/publication.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard, organizationField } from "./_shared.js";
+import {
+  NO_CHARACTERISTICS_BP,
+  NO_CHARACTERISTICS_RETAIL,
+  characteristicField,
+  characteristicNotes,
+  characteristicOf,
+  characteristicsSavedNote,
+  lineItemFields,
+  namesCharacteristic,
+} from "./characteristic.js";
 import { tradeSalesSet } from "./trade-sales.js";
 import {
   confirmField,
@@ -29,11 +39,18 @@ import {
  * - Управление торговлей — «Сборка товаров» (статус, виды запасов, аналитика учёта): пока отказ.
  */
 
+const GUID_RE = /^\{?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i;
 const componentsField = z
   .array(
     z.object({
       nomenclatureRef: z.string().trim().min(1).describe("Ref_Key комплектующего"),
       quantity: z.number().positive().describe("Количество на весь комплект (на quantity комплектов)"),
+      characteristicRef: z
+        .string()
+        .trim()
+        .regex(GUID_RE, "Ref_Key (GUID)")
+        .optional()
+        .describe("Управление торговлей, КА, ERP: Ref_Key характеристики комплектующего"),
     }),
   )
   .min(1)
@@ -52,7 +69,8 @@ interface AssemblyInput {
   warehouse?: string | undefined;
   kitRef: string;
   quantity: number;
-  components: Array<{ nomenclatureRef: string; quantity: number }>;
+  kitCharacteristicRef?: string | undefined;
+  components: Array<{ nomenclatureRef: string; quantity: number; characteristicRef?: string | undefined }>;
   disassembly: boolean;
   date?: string | undefined;
   comment?: string | undefined;
@@ -65,6 +83,7 @@ async function checkItems(
   input: AssemblyInput,
   typeField: string | undefined,
   goodsValue: unknown,
+  extra: readonly string[] = [],
 ): Promise<Map<string, ODataEntity> | string> {
   const refs = [...new Set([input.kitRef, ...input.components.map((c) => c.nomenclatureRef)].map(guid))];
   if (input.components.some((c) => guid(c.nomenclatureRef) === guid(input.kitRef)))
@@ -76,6 +95,7 @@ async function checkItems(
     "DeletionMark",
     ...(typeField ? [typeField] : []),
     ...(typeField === "ТипНоменклатуры" ? ["ЕдиницаИзмерения_Key"] : []),
+    ...extra.filter((f) => f !== "Ref_Key" && f !== "Description"),
   ]);
   const bad = refs.filter((r) => {
     const i = items.get(r);
@@ -224,8 +244,22 @@ async function createTradeAssembly(
   const warehouseKey = await resolveWarehouse(conn, input.warehouse);
   if (!warehouseKey)
     return fail("Укажите warehouse — склад сборки: в базе их несколько. Ничего не записано.");
-  const items = await checkItems(conn, "Catalog_Номенклатура", input, "ТипНоменклатуры", "Товар");
+  // Учёт по характеристикам — из тех же карточек: второго чтения номенклатуры нет.
+  const items = await checkItems(
+    conn,
+    "Catalog_Номенклатура",
+    input,
+    "ТипНоменклатуры",
+    "Товар",
+    await lineItemFields(conn),
+  );
   if (typeof items === "string") return fail(items);
+  const characteristics = await characteristicNotes(
+    conn,
+    set,
+    [{ nomenclatureRef: input.kitRef, characteristicRef: input.kitCharacteristicRef }, ...input.components],
+    items,
+  );
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
   let activity: string | undefined;
   let activityNote: string;
@@ -250,6 +284,7 @@ async function createTradeAssembly(
       Организация_Key: org,
       Склад_Key: warehouseKey,
       Номенклатура_Key: guid(input.kitRef),
+      ...characteristicField(input.kitCharacteristicRef),
       Количество: input.quantity,
       КоличествоУпаковок: input.quantity,
       ...(activity ? { [TRADE_ACTIVITY]: activity } : {}),
@@ -257,16 +292,34 @@ async function createTradeAssembly(
       Товары: input.components.map((c, i) => ({
         LineNumber: i + 1,
         Номенклатура_Key: guid(c.nomenclatureRef),
+        ...characteristicField(c.characteristicRef),
         Количество: c.quantity,
         КоличествоУпаковок: c.quantity,
       })),
     }).filter(([, v]) => v !== undefined),
   );
-  return createCore(conn, set, payload, confirm, [
-    activityNote,
-    "Виды запасов и аналитику учёта 1С заполняет при проведении; серии коннектор в сборку не пишет. Документ " +
-      "создаётся непроведённым — провести: write.document.post_document.",
-  ]);
+  const kitCharacteristic = guid(input.kitCharacteristicRef ?? "");
+  return createCore(
+    conn,
+    set,
+    payload,
+    confirm,
+    [
+      activityNote,
+      ...characteristics,
+      "Виды запасов и аналитику учёта 1С заполняет при проведении; серии коннектор в сборку не пишет. Документ " +
+        "создаётся непроведённым — провести: write.document.post_document.",
+    ],
+    (created) =>
+      [
+        kitCharacteristic && characteristicOf(created) !== kitCharacteristic
+          ? "1С не сохранила характеристику комплекта. Проверьте документ в 1С, прежде чем проводить."
+          : "",
+        characteristicsSavedNote(payload["Товары"] as Array<Record<string, unknown>>, created) ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
+  );
 }
 
 /** Сверка сборки УТ: комплект пришёл, комплектующие ушли — «Товары на складах» (В наличии) с нужным знаком. */
@@ -296,16 +349,18 @@ export async function verifyTradeAssemblyMovements(
       mismatches.push(`после отмены проведения в ${register} осталось записей: ${rows.length}`);
   } else {
     const want = new Map<string, number>();
-    const add = (item: unknown, n: number) => {
-      const k = String(item).toLowerCase();
+    // Комплект и деталь — разные характеристики одного товара: без неё в ключе приход и расход сложились бы.
+    const key = (r: ODataEntity) =>
+      [String(r["Номенклатура_Key"]).toLowerCase(), characteristicOf(r)].filter(Boolean).join(" ");
+    const add = (r: ODataEntity, n: number) => {
+      const k = key(r);
       want.set(k, (want.get(k) ?? 0) + n);
     };
-    add(doc["Номенклатура_Key"], qty(doc["Количество"]));
-    for (const l of (doc["Товары"] as ODataEntity[] | undefined) ?? [])
-      add(l["Номенклатура_Key"], -qty(l["Количество"]));
+    add(doc, qty(doc["Количество"]));
+    for (const l of (doc["Товары"] as ODataEntity[] | undefined) ?? []) add(l, -qty(l["Количество"]));
     const got = new Map<string, number>();
     for (const r of rows) {
-      const k = String(r["Номенклатура_Key"]).toLowerCase();
+      const k = key(r);
       got.set(k, (got.get(k) ?? 0) + (r["RecordType"] === "Receipt" ? 1 : -1) * qty(r["ВНаличии"]));
     }
     for (const [k, n] of want) {
@@ -339,13 +394,19 @@ export function registerAssemblyTools(server: McpServer, ctx: ServerContext): vo
         "Собирает комплект из комплектующих на одном складе (или разбирает его — disassembly=true): Бухгалтерия — " +
         "«Комплектация номенклатуры», Розница и УНФ — «Комплектация запасов», Управление торговлей — «Сборка товаров» " +
         "(только сборка: разборка там пока отказ). Комплектующие — количество на весь документ (на quantity комплектов). Только запасы: " +
-        "услуга и группа — отказ. Документ НЕПРОВЕДЁННЫЙ; провести — write.document.post_document. По умолчанию " +
+        "услуга и группа — отказ. Характеристики комплекта и комплектующих — в Управлении торговлей, КА и ERP. Документ НЕПРОВЕДЁННЫЙ; провести — write.document.post_document. По умолчанию " +
         "предпросмотр (dry-run); создание — при confirm=true.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
         warehouse: z.string().optional().describe("Склад — название, код или Ref_Key"),
         kitRef: z.string().trim().min(1).describe("Ref_Key комплекта (что собирается или разбирается)"),
+        kitCharacteristicRef: z
+          .string()
+          .trim()
+          .regex(GUID_RE, "Ref_Key (GUID)")
+          .optional()
+          .describe("Управление торговлей, КА, ERP: Ref_Key характеристики комплекта"),
         quantity: z.number().positive().describe("Количество комплектов"),
         components: componentsField,
         disassembly: z.boolean().default(false).describe("true — разборка комплекта на комплектующие"),
@@ -358,8 +419,11 @@ export function registerAssemblyTools(server: McpServer, ctx: ServerContext): vo
     (a) =>
       guard("write.warehouse.create_assembly", async () => {
         const conn = ctx.db(a.database);
-        if (await unfRetail(conn)) return createUnfAssembly(conn, a, a.confirm);
+        const characteristics = a.kitCharacteristicRef !== undefined || namesCharacteristic(a.components);
+        if (await unfRetail(conn))
+          return characteristics ? fail(NO_CHARACTERISTICS_RETAIL) : createUnfAssembly(conn, a, a.confirm);
         if (await tradeSalesSet(conn, "purchase")) return createTradeAssembly(conn, a, a.confirm);
+        if (characteristics) return fail(NO_CHARACTERISTICS_BP);
         return createBpAssembly(conn, a, a.confirm);
       }),
   );

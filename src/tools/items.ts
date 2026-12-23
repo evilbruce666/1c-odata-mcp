@@ -4,6 +4,7 @@ import type { Connection, ServerContext } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { readByRefs } from "../odata/accounting.js";
 import { buildQuery, cmp, odataString } from "../odata/query.js";
+import { callPageStart } from "../odata/call-context.js";
 import { refOf } from "../odata/settlements-aging.js";
 import { CATALOGS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
@@ -27,7 +28,8 @@ import {
 } from "../odata/inventory.js";
 import { requireEntity } from "../odata/publication.js";
 import { listItemsResultSchema } from "../schemas/output.js";
-import { databaseField, guard, ok } from "./_shared.js";
+import { databaseField, elementChars, guard, ok, pageCharsLimit } from "./_shared.js";
+import { itemCharacteristics } from "./characteristic.js";
 
 interface Row {
   ref: string;
@@ -39,6 +41,8 @@ interface Row {
   isFolder: boolean;
   deletionMark: boolean;
   characteristicsUsage?: string;
+  characteristics?: Array<{ name: string; ref: string }>;
+  characteristicsMore?: boolean;
   matchedGroupRef?: string;
   barcodeMatches?: BarcodeMatch[];
 }
@@ -47,6 +51,37 @@ interface BarcodeMatch {
   characteristicRef?: string;
   characteristic?: string;
   packageRef?: string;
+}
+
+/** Характеристик на позицию и позиций в одной порции чтения. */
+const MAX_CHARACTERISTICS = 50;
+const CHARACTERISTICS_CHUNK = 40;
+
+/**
+ * Характеристики позиций страницы — порциями, пока страница не заполнится: позиции за её пределом обёртка отбросит, и
+ * читать их характеристики незачем.
+ */
+async function withCharacteristicsOf(conn: Connection, page: readonly Row[]): Promise<Row[]> {
+  const out: Row[] = [];
+  let used = 0;
+  for (let i = 0; i < page.length; i += CHARACTERISTICS_CHUNK) {
+    if (used > pageCharsLimit()) {
+      out.push(...page.slice(i));
+      break;
+    }
+    const chunk = page.slice(i, i + CHARACTERISTICS_CHUNK);
+    const refs = chunk.filter((r) => !r.isFolder).map((r) => r.ref);
+    const found = await itemCharacteristics(conn, refs, MAX_CHARACTERISTICS);
+    for (const r of chunk) {
+      const c = found.get(r.ref.toLowerCase());
+      const row: Row = c
+        ? { ...r, characteristics: c.characteristics, ...(c.more ? { characteristicsMore: true } : {}) }
+        : r;
+      used += elementChars(row);
+      out.push(row);
+    }
+  }
+  return out;
 }
 
 const BARCODES = "InformationRegister_ШтрихкодыНоменклатуры";
@@ -116,7 +151,7 @@ export function registerItemTools(server: McpServer, ctx: ServerContext): void {
         "«НеИспользуются» по флагу карточки). Отбор: group или groups — группа " +
         "или несколько групп с подгруппами, как в get_warehouse_stock (у позиции matchedGroupRef); query — части слов " +
         "названия или артикул; kind — items (по умолчанию), folders или all; помеченные на удаление не показываются без " +
-        "includeDeleted=true. count — всего; длинный список читайте с offset=nextOffset, пока он есть.",
+        "includeDeleted=true. withCharacteristics=true — характеристики позиций (название и ref). count — всего; длинный список читайте с offset=nextOffset, пока он есть.",
       inputSchema: z.object({
         database: databaseField,
         group: z
@@ -157,11 +192,28 @@ export function registerItemTools(server: McpServer, ctx: ServerContext): void {
           .default("items")
           .describe("items — позиции (по умолчанию), folders — папки (при group — подгруппы), all — всё"),
         includeDeleted: z.boolean().default(false).describe("Показывать помеченные на удаление"),
+        withCharacteristics: z
+          .boolean()
+          .default(false)
+          .describe(
+            "Показать характеристики найденных позиций — characteristics: name и ref (для characteristicRef в документах " +
+              "и ценах), до 50 на позицию, непомеченные. Сужайте отбор: это отдельные запросы к 1С",
+          ),
         limit: z.number().int().positive().max(1000).default(500).describe("Сколько строк вернуть"),
       }),
       outputSchema: listItemsResultSchema,
     },
-    ({ database, group, groups: groupList, query, barcode, kind, includeDeleted, limit }) =>
+    ({
+      database,
+      group,
+      groups: groupList,
+      query,
+      barcode,
+      kind,
+      includeDeleted,
+      withCharacteristics,
+      limit,
+    }) =>
       guard("read.catalog.list_items", async () => {
         const t0 = Date.now();
         const conn = ctx.db(database);
@@ -265,6 +317,16 @@ export function registerItemTools(server: McpServer, ctx: ServerContext): void {
               : "В выбранных группах нет позиций (с учётом includeDeleted и kind).",
           );
 
+        const shown = sorted.slice(0, limit);
+        const start = callPageStart();
+        const listed = withCharacteristics
+          ? [...shown.slice(0, start), ...(await withCharacteristicsOf(conn, shown.slice(start)))]
+          : shown;
+        if (listed.some((r) => r.characteristicsMore))
+          notes.push(
+            `characteristicsMore — у позиции показаны не все характеристики (предел ${MAX_CHARACTERISTICS} на позицию).`,
+          );
+
         return ok({
           database: conn.cfg.name,
           ...(selected.length
@@ -282,7 +344,7 @@ export function registerItemTools(server: McpServer, ctx: ServerContext): void {
           // Всего, а не на странице: сколько в этом ответе — длина списка и returned.
           count: sorted.length,
           ...(notes.length ? { note: notes.join(" ") } : {}),
-          items: sorted.slice(0, limit),
+          items: listed,
           scan: { rowsScanned: items.size + groups.length, elapsedMs: Date.now() - t0 },
         });
       }),
