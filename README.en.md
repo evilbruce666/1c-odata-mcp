@@ -26,12 +26,12 @@ you don't read Russian, your assistant can read it for you.
 - **1C:Trade Management 11** (verified on 11.5) — full support: stock by warehouse and item group (with cost from the «Себестоимость
   товаров» register) with goods in transit and on order, open supplier orders, last purchase prices, unit sales and gross margin in any breakdown (store, department, manager, customer, item group,
   period) with year-over-year comparison, including retail with revenue and returns, customer and supplier balances by
-  due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs, warehouse,
+  due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs (with characteristics), warehouse,
   cash and bank documents, payment requests, assembly, debt offsets and transfers, sales and purchases (with customs declaration numbers in
   receipt lines), barcodes, with posting checked against the stock, cash and settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
-- **1C:Integrated Automation 2** (verified on a live 2.6 base) — operational accounting works as in Trade Management
+- **1C:Integrated Automation 2** — full support (verified on a live 2.6 base): operational accounting works as in Trade Management
   (stock, sales, purchases, cash, partner balances, prices; write of catalogs with characteristics, sales, purchases,
-  warehouse, cash and bank documents), bookkeeping reports come from ledger entries, which appear after documents are
+  warehouse, cash and bank documents, assembly, debt offsets), bookkeeping reports come from ledger entries, which appear after documents are
   reflected in regulated accounting. **ERP 2** uses the same tools without manufacturing; not verified on a live base.
 - **1C:Retail 3.0** (UNF family) — full support: read: stock with reserve and incoming, inventory value, sales by store and item with
   margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
@@ -91,7 +91,7 @@ cloud ones; measurements and setup notes are in [docs/LOCAL-MODELS.md](docs/LOCA
 start a local server: use a desktop app or the HTTP mode below.
 
 **Ready-made prompts:** `morning_brief` (cash, overdue debts, unpaid invoices, what to pay), `sales_review` (revenue
-and margin for a month against the previous month and year — in both configurations), `month_close_review` (month-end
+and margin for a month against the previous month and year — in Accounting, Trade Management and Integrated Automation), `month_close_review` (month-end
 check traced to documents, with a fix list), `reconciliation_act` (find a counterparty by name or tax ID and prepare a
 reconciliation statement). They only read data.
 

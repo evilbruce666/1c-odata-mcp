@@ -202,7 +202,7 @@ export function registerSalesReportTools(server: McpServer, ctx: ServerContext):
 }
 
 const PURCHASES_DESCRIPTION =
-  "Закупки за период в разрезах на выбор (Управление торговлей, регистр «Закупки»; в Рознице 3.0 и УНФ — свой регистр " +
+  "Закупки за период в разрезах на выбор (Управление торговлей, КА, ERP — регистр «Закупки», возвраты поставщикам вычитаются; в Рознице 3.0 и УНФ — свой регистр " +
   "«Закупки» без склада, подразделения и менеджера: разрезы item, itemGroup, partner (из документа), organization, period; " +
   "в Бухгалтерии закупки по " +
   "документам — get_purchases_breakdown). groupBy — до трёх разрезов: item (товар), itemGroup (группа товара), warehouse " +
