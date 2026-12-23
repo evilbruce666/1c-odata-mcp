@@ -107,6 +107,7 @@ import {
   salesWhitelistRefusal,
   tradeSalesEditKind,
   createTradeSales,
+  orderPostingBlocker,
   tradeSalesSet,
   verifySalesMovements,
   type SalesInput,
@@ -4007,6 +4008,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (post) {
           const blocker = await bankPostingBlocker(conn, entitySet, ref.replace(/[{}']/g, ""));
           if (blocker) return fail(blocker);
+          const order = await orderPostingBlocker(conn, entitySet, ref.replace(/[{}']/g, ""));
+          if (order) return fail(order);
         }
         if (expectedDataVersion !== undefined) {
           if (post && confirm) {

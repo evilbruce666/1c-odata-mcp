@@ -554,6 +554,7 @@ const TRADE_CATALOGS = new Set([
   "Catalog_СоглашенияСКлиентами",
   "Catalog_СоглашенияСПоставщиками",
   "Catalog_Номенклатура",
+  "Catalog_ХарактеристикиНоменклатуры",
 ]);
 const prices = async (conn: Connection) => (await priceMechanisms(conn)).length > 0;
 const partners = (conn: Connection) => tradeCounterpartySchema(conn);
@@ -630,6 +631,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
               : a.entitySet === NOMENCLATURE
                 ? nomenclature(conn)
                 : a.entitySet === "Catalog_НомераГТД" ||
+                    a.entitySet === "Catalog_ХарактеристикиНоменклатуры" ||
                     a.entitySet === "Document_СборкаТоваров" ||
                     a.entitySet === TRADE_DEBT
                   ? published(String(a.entitySet))(conn)

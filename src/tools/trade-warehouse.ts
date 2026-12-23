@@ -536,6 +536,8 @@ export async function createTradeInventory(
   const notes = input.organization
     ? ["У пересчёта товаров в Управлении торговлей нет организации: organization не используется."]
     : [];
+  if (!priced && input.lines.some((l) => l.price))
+    notes.push("В этой конфигурации у пересчёта товаров нет цен: price не используется.");
   notes.push(
     ...(await stockLineNotes(
       conn,

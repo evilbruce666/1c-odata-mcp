@@ -74,6 +74,40 @@ describe("признак КА 2 / ERP 2", () => {
   });
 });
 
+describe("границы признака", () => {
+  it("доработанная Бухгалтерия с полем «Партнёр» за КА не принимается", async () => {
+    const { fake } = base("bp30");
+    const meta = await fake.conn.getMetadata();
+    const cp = meta.entities.get("Catalog_Контрагенты")!;
+    const partner = { name: "Партнер_Key", type: "Edm.Guid", nullable: true };
+    vi.spyOn(fake.conn.client, "getMetadata").mockResolvedValue({
+      ...meta,
+      entities: new Map([
+        ...meta.entities,
+        ["Catalog_Контрагенты", { ...cp, properties: [...cp.properties, partner] }],
+      ]),
+    });
+    expect(await tradeWithAccounting(fake.conn)).toBe(false);
+  });
+
+  it("Розница: пустая история договора — без подсказки про объект расчётов УТ", async () => {
+    const { call } = base("rtl30", { data: () => [] });
+    const r = await call("read.analytics.get_deal_history", { contractRef: ID });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.text).not.toContain("объект расчётов");
+  });
+
+  it("созданную характеристику можно пометить на удаление", async () => {
+    const { call } = base();
+    const r = await call("write.entity.mark_for_deletion", {
+      entitySet: "Catalog_ХарактеристикиНоменклатуры",
+      ref: ID,
+      mark: true,
+    });
+    expect(r.isError, r.text).toBeFalsy();
+  });
+});
+
 describe("запись в КА", () => {
   it("все документы УТ, которые есть в составе, идут сборщиками УТ", async () => {
     const { fake } = base();

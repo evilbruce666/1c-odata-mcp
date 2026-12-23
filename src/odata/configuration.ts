@@ -29,7 +29,7 @@ const utShaped = new WeakMap<object, boolean>();
 
 /**
  * КА 2 или ERP 2: регистр бухгалтерии есть, а документы и справочники устроены как в УТ. Признак — поле «Партнёр» у
- * любого опубликованного документа или справочника: при неполном составе OData он не теряется, потому что без таких
+ * любого опубликованного документа или справочника и «Хозяйственная операция» у документа: при неполном составе OData он не теряется, потому что без таких
  * объектов нечего и записывать. Бухгалтерия с ним не путается: поля «Партнёр» в ней нет.
  */
 export async function tradeWithAccounting(conn: Connection): Promise<boolean> {
@@ -37,9 +37,12 @@ export async function tradeWithAccounting(conn: Connection): Promise<boolean> {
   const { entities } = await conn.getMetadata();
   let shaped = utShaped.get(entities);
   if (shaped === undefined) {
-    shaped = [...entities.values()].some(
-      (e) => /^(Document|Catalog)_/.test(e.entitySet) && e.properties.some((p) => p.name === UT_FIELD),
-    );
+    const having = (field: string, kind: RegExp) =>
+      [...entities.values()].some(
+        (e) => kind.test(e.entitySet) && e.properties.some((p) => p.name === field),
+      );
+    // Второе поле — страховка: партнёра могли добавить в доработанную Бухгалтерию, а хозяйственной операции там нет.
+    shaped = having(UT_FIELD, /^(Document|Catalog)_/) && having("ХозяйственнаяОперация", /^Document_/);
     utShaped.set(entities, shaped);
   }
   return shaped;

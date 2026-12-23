@@ -673,8 +673,8 @@ export async function createTradeSales(
       Object.assign(head, { ПоступлениеОднойДатой: true, ДатаПоступления: arrival });
       head["Товары"] = built.Товары.map((r) => ({ ...r, ДатаПоступления: arrival }));
     } else if (head["Статус"] === "Подтвержден")
-      refuse(
-        "Подтверждённому заказу поставщику нужна дата поступления (arrivalDate): без неё 1С его не проводит.",
+      notes.push(
+        "Подтверждённому заказу поставщику нужна дата поступления (arrivalDate): без неё живая КА 2.6 его не провела.",
       );
   }
   if (kind === "returnToSupplier" || kind === "returnFromCustomer") {
@@ -703,6 +703,31 @@ export async function createTradeSales(
   return asInvoice ? orderAsInvoice(conn, set, result, input.status) : result;
 }
 
+const AS_INVOICE =
+  "В этой базе заказы ведутся в режиме «заказ как счёт»: 1С проводит их только со статусом «Не согласован»";
+
+/**
+ * Почему 1С не проведёт заказ клиента: «заказ как счёт» с другим статусом. Проверка — перед проведением, а не только
+ * при создании: ответ на создание мог потеряться, статус мог задать пользователь, заказ мог быть создан в 1С.
+ */
+export async function orderPostingBlocker(
+  conn: Connection,
+  entitySet: string,
+  ref: string,
+): Promise<string | undefined> {
+  if (entitySet !== SALES_DOCS.customerOrder || !(await tradeSalesSet(conn, "customerOrder")))
+    return undefined;
+  const fields = (await conn.getMetadata()).entities.get(entitySet)?.properties ?? [];
+  if (!fields.some((p) => p.name === "ЭтоЗаказКакСчет")) return undefined;
+  const order = await conn.client.getEntity(
+    `${entitySet}(${odataGuid(ref)})?$format=json&$select=ЭтоЗаказКакСчет,Статус`,
+  );
+  return order["ЭтоЗаказКакСчет"] === true && order["Статус"] !== "НеСогласован"
+    ? `${AS_INVOICE}, а у этого заказа статус «${String(order["Статус"])}». Поменяйте его (write.entity.update_entity, ` +
+        'fields: {"Статус": "НеСогласован"}) или режим в настройках продаж 1С. Документ не проведён.'
+    : undefined;
+}
+
 /**
  * База в режиме «заказ как счёт» (1С сама ставит признак новому заказу): такой заказ проводится только «Не
  * согласован», с другим статусом 1С отвечает «не удалось провести» без причины (живая КА 2.6.3.50). Статус по
@@ -715,8 +740,7 @@ async function orderAsInvoice(
   asked: string | undefined,
 ): Promise<CallToolResult> {
   const sc = result.structuredContent as { ref?: string; notes?: string[] };
-  const why =
-    "В этой базе заказы ведутся в режиме «заказ как счёт»: 1С проводит их только со статусом «Не согласован»";
+  const why = AS_INVOICE;
   let note = `${why}, поэтому заказ со статусом «${asked}» не проведётся. Режим меняют в настройках продаж 1С.`;
   if (!asked)
     try {

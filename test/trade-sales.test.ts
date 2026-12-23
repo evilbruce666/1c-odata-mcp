@@ -1042,7 +1042,22 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     }
   });
 
-  it("заказ поставщику: дата поступления — в шапке и строках; «Подтвержден» без неё — отказ", async () => {
+  it("«заказ как счёт» с другим статусом: проведение отказывает с причиной и не доходит до 1С", async () => {
+    // Ответ на создание потерялся, повтор взят из журнала — статус остался прежним (ревью 1.6).
+    const s = ka();
+    const { ref } = await s.create("write.sales.create_customer_order", { ...base, lines: [line()] });
+    s.docs.get(ref)!.body["ЭтоЗаказКакСчет"] = true;
+    const action = vi.spyOn(s.fake.conn.client, "action");
+    const post = () => s.call("write.document.post_document", { entitySet: ORDER, ref, post: true });
+    const blocked = await post();
+    expect(blocked.isError).toBe(true);
+    expect(blocked.text).toContain("НеСогласован");
+    expect(action).not.toHaveBeenCalled();
+    s.docs.get(ref)!.body["Статус"] = "НеСогласован";
+    expect((await post()).isError).toBeFalsy();
+  });
+
+  it("заказ поставщику: дата поступления — в шапке и строках; «Подтвержден» без неё — заметка", async () => {
     const s = ka();
     const args = { ...base, status: "Подтвержден", lines: [line()] };
     const r = await s.call("write.purchase.create_supplier_order", { ...args, arrivalDate: "2026-12-30" });
@@ -1053,8 +1068,8 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
       Товары: [{ ДатаПоступления: "2026-12-30T00:00:00" }],
     });
     const no = await s.call("write.purchase.create_supplier_order", args);
-    expect(no.isError).toBe(true);
-    expect(no.text).toContain("arrivalDate");
+    expect(no.isError, no.text).toBeFalsy();
+    expect(JSON.stringify(no.sc["notes"])).toContain("arrivalDate");
   });
 
   it("маршрут: все документы продаж и закупок — сборщиками УТ", async () => {

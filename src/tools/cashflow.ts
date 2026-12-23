@@ -1,4 +1,4 @@
-import { tradeWriting, unfRetail } from "../odata/configuration.js";
+import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import type { ODataEntity } from "../types/odata.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
@@ -610,7 +610,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           items,
           ...(note
             ? { note: `${note} Итоги посчитаны по всем событиям.` }
-            : contractRef && !items.length && (await tradeWriting(conn))
+            : contractRef && !items.length && (await tradeAccounting(conn))
               ? { note: CONTRACT_VIA_SETTLEMENT_OBJECT }
               : {}),
           scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
