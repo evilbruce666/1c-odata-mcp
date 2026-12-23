@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
-import { tradeWithoutAccounting, unfRetail, withoutAccounting } from "../odata/configuration.js";
+import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, odataGuid, odataString } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
@@ -38,7 +38,7 @@ const guid = (s: string): string => s.trim().replace(/[{}']/g, "").toLowerCase()
 type Config = "unf" | "trade" | "accounting";
 async function configOf(conn: Connection): Promise<Config> {
   if (await unfRetail(conn)) return "unf";
-  if ((await withoutAccounting(conn)) && (await tradeWithoutAccounting(conn))) return "trade";
+  if (await tradeAccounting(conn)) return "trade";
   return "accounting";
 }
 

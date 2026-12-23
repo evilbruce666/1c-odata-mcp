@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { unfRetail, withoutAccounting } from "../odata/configuration.js";
+import { tradeWriting, unfRetail } from "../odata/configuration.js";
 import { readSettlements } from "../odata/partner-settlements.js";
 import { tradeCashBalance, tradeCashPublished } from "../odata/trade-cash.js";
 import { z } from "zod";
@@ -877,7 +877,7 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
             }),
           );
         }
-        if ((await withoutAccounting(conn)) && (await tradeCashPublished(conn))) {
+        if ((await tradeWriting(conn)) && (await tradeCashPublished(conn))) {
           const org = await orgKeyOf(conn, organization);
           return ok(
             await tradeCashBalance(conn, { organizationRef: org.key, organizationName: org.name, asOf }),

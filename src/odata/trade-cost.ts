@@ -4,7 +4,7 @@ import { fetchAllForAggregation } from "./aggregate.js";
 import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
 import { num } from "./accounting.js";
-import { tradeWithoutAccounting } from "./configuration.js";
+import { tradeAccounting } from "./configuration.js";
 import type { StockLine } from "./inventory.js";
 import { balancePath } from "./stock.js";
 
@@ -24,7 +24,7 @@ const EMPTY = "00000000-0000-0000-0000-000000000000";
 
 /** УТ без Хозрасчётного, где опубликованы регистр себестоимости и ключи аналитики. */
 export async function tradeCostAvailable(conn: Connection): Promise<boolean> {
-  if (!(await tradeWithoutAccounting(conn))) return false;
+  if (!(await tradeAccounting(conn))) return false;
   const available = await conn.available();
   return available.has(COST_REGISTER) && available.has(KEYS_CATALOG);
 }

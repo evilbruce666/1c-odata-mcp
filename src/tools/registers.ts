@@ -40,7 +40,7 @@ import {
 import { InputError } from "../errors.js";
 import { stockInsteadOfAccounts } from "../odata/stock.js";
 import { readTradeCost, readUnfCost, tradeCostAvailable } from "../odata/trade-cost.js";
-import { tradeWithoutAccounting, unfRetail } from "../odata/configuration.js";
+import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { RETAIL_NOT_INCLUDED } from "./sales.js";
 import { callPageStart } from "../odata/call-context.js";
 import {
@@ -592,7 +592,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           period: { from, to },
           total: fromCents(r.totalCents),
           byDocument: r.perSet,
-          note: (await tradeWithoutAccounting(conn))
+          note: (await tradeAccounting(conn))
             ? RETAIL_NOT_INCLUDED
             : "Сумма документов реализации, включая деньги комитентов при агентской схеме. Выручка в учёте — кредитовый оборот 90.01.",
           scan: { documentsScanned: r.meta.rowsScanned, windows: r.meta.chunks, elapsedMs: Date.now() - t0 },

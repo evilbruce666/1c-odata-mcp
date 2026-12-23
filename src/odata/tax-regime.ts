@@ -1,6 +1,6 @@
 import type { Connection } from "../context.js";
 import { REGISTERS, TAX_PATENT_DOCUMENTS, resolveEntity } from "../config/mapping.js";
-import { tradeWithoutAccounting } from "./configuration.js";
+import { tradeAccounting } from "./configuration.js";
 import { fetchAll } from "./pagination.js";
 import { and, cmp, odataGuid, type QueryOptions } from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -251,7 +251,7 @@ export async function taxRegimeReader(
     const rows = await settingsHistory(conn, settings, orgRef, until);
     return (asOf) => Promise.resolve(fromSettings(rows, asOf));
   }
-  if (await tradeWithoutAccounting(conn)) return () => Promise.resolve({ notes: [] });
+  if (await tradeAccounting(conn)) return () => Promise.resolve({ notes: [] });
   const found = await traces(conn, orgRef, until);
   return (asOf) => Promise.resolve(inferred(found, asOf));
 }

@@ -3,7 +3,7 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
 import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
-import { withoutAccounting } from "../odata/configuration.js";
+import { tradeWriting } from "../odata/configuration.js";
 import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import { partnerOf } from "./trade-counterparty.js";
@@ -91,7 +91,7 @@ const HEAD: Record<MoneyKind, readonly string[]> = {
 /** Денежный документ УТ: база без регистра бухгалтерии, у документа поля УТ (хозяйственная операция, касса). */
 export async function tradeMoneySet(conn: Connection, kind: MoneyKind): Promise<string | undefined> {
   const set = MONEY_DOCS[kind];
-  if (!(await conn.available()).has(set) || !(await withoutAccounting(conn))) return undefined;
+  if (!(await conn.available()).has(set) || !(await tradeWriting(conn))) return undefined;
   const meta = await conn.getMetadata();
   const head = new Set(meta.entities.get(set)?.properties.map((p) => p.name) ?? []);
   const rows = new Set(meta.entities.get(`${set}_РасшифровкаПлатежа`)?.properties.map((p) => p.name) ?? []);

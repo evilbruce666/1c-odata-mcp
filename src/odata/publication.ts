@@ -1,7 +1,7 @@
 import type { Connection } from "../context.js";
 import { resolveEntity } from "../config/mapping.js";
 import { SYNONYMS } from "../config/synonyms.js";
-import { noAccountingRefusal } from "./configuration.js";
+import { kaRefusal, noAccountingRefusal, tradeWithAccounting } from "./configuration.js";
 
 /**
  * Требуемый объект отсутствует в доступной OData-схеме. guard() превращает ошибку
@@ -72,7 +72,9 @@ export async function requirePublished(conn: Connection, entitySet: string, labe
  * опубликовать их — что в такой базе работает. what — одна фраза: на чём построен инструмент.
  */
 export async function refuseOnTrade(conn: Connection, label: string, what: string): Promise<void> {
-  const refusal = await noAccountingRefusal(conn, what);
+  const refusal =
+    (await noAccountingRefusal(conn, what)) ??
+    ((await tradeWithAccounting(conn)) ? kaRefusal(what) : undefined);
   if (refusal) throw new NotPublishedError([{ label, candidates: [] }], refusal);
 }
 

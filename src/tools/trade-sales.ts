@@ -4,7 +4,8 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
 import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
-import { withoutAccounting } from "../odata/configuration.js";
+import { tradeWriting } from "../odata/configuration.js";
+import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import { partnerOf } from "./trade-counterparty.js";
@@ -60,26 +61,11 @@ const HEAD: Record<SalesKind, readonly string[]> = {
   receivedInvoice: ["ДатаСоставления", "КодВидаОперации", "Контрагент", "Партнер_Key"],
 };
 
-/**
- * Заказ клиента и счёт клиенту в КА 2 устроены как в УТ 11.5: все 97 полей шапки заказа и все поля счёта совпали со
- * снимком УТ по схеме демо-базы КА 2.5 (issue #77). Шапка и строки обоих сверены и с выгрузками метаданных КА 2.6.3.39
- * и ERP 2.6.3.45 — тест на test/fixtures/metadata/ka26-erp26-sales.json. Поэтому с ними — создание,
- * правка, копия, поля и сверка проведения — работают сборщики УТ и в базе с регистром бухгалтерии (решение владельца,
- * 14.12.2026). Остальные документы УТ в такой базе по-прежнему не пишутся.
- */
-export const UT_SHAPED_WITH_ACCOUNTING: ReadonlySet<SalesKind> = new Set<SalesKind>([
-  "customerOrder",
-  "invoice",
-]);
-
-/**
- * Документ продаж или закупок УТ: у документа поля УТ, а база без регистра бухгалтерии — или это заказ клиента либо
- * счёт клиенту (КА и ERP).
- */
+/** Документ продаж или закупок УТ: у документа поля УТ, а база — УТ, КА 2 или ERP 2. */
 export async function tradeSalesSet(conn: Connection, kind: SalesKind): Promise<string | undefined> {
   const set = SALES_DOCS[kind];
   if (!(await conn.available()).has(set)) return undefined;
-  if (!UT_SHAPED_WITH_ACCOUNTING.has(kind) && !(await withoutAccounting(conn))) return undefined;
+  if (!(await tradeWriting(conn))) return undefined;
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
   return HEAD[kind].every((f) => props.has(f)) ? set : undefined;
 }
@@ -402,11 +388,6 @@ export async function createTradeSales(
   }
   const date = await docDate(conn, input.date);
   const notes: string[] = [];
-  if (UT_SHAPED_WITH_ACCOUNTING.has(kind) && !(await withoutAccounting(conn)))
-    notes.push(
-      "База с регистром бухгалтерии (КА, ERP): документ собран как в Управлении торговлей — поля сверены по схемам КА 2.5, КА 2.6 и ERP 2.6, " +
-        "запись на живой КА не проверялась. Сверьте предпросмотр; в первый раз лучше на копии базы.",
-    );
   const rub = (await resolveCatalogItem(conn, ["Catalog_Валюты"], "Справочник «Валюты»", "643")).ref;
 
   // Счета-фактуры — на основании: организация и контрагент из документа-основания.
@@ -596,7 +577,9 @@ export async function createTradeSales(
         "Услуги в Управлении торговлей продаются реализацией: акт выполненных работ эта конфигурация через OData не проводит.",
       );
   }
-  if (kind === "customerOrder") head["Статус"] = input.status ?? "КОбеспечению";
+  if (kind === "customerOrder") {
+    head["Статус"] = input.status ?? "КОбеспечению";
+  }
   if (kind === "supplierOrder") head["Статус"] = input.status ?? "НеСогласован";
   if (kind === "returnToSupplier" || kind === "returnFromCustomer") {
     if (!input.basisRef)
@@ -615,7 +598,40 @@ export async function createTradeSales(
       }));
   }
   const sent = built.Серии?.length ?? 0;
-  return createCore(conn, set, head, confirm, notes, (created) => seriesSavedNote(sent, created));
+  let asInvoice = false;
+  const result = await createCore(conn, set, head, confirm, notes, (created) => {
+    asInvoice =
+      kind === "customerOrder" && created["ЭтоЗаказКакСчет"] === true && head["Статус"] !== "НеСогласован";
+    return seriesSavedNote(sent, created);
+  });
+  return asInvoice ? orderAsInvoice(conn, set, result, input.status) : result;
+}
+
+/**
+ * База в режиме «заказ как счёт» (1С сама ставит признак новому заказу): такой заказ проводится только «Не
+ * согласован», с другим статусом 1С отвечает «не удалось провести» без причины (живая КА 2.6.3.50). Статус по
+ * умолчанию меняем, заданный пользователем — только предупреждаем.
+ */
+async function orderAsInvoice(
+  conn: Connection,
+  set: string,
+  result: CallToolResult,
+  asked: string | undefined,
+): Promise<CallToolResult> {
+  const sc = result.structuredContent as { ref?: string; notes?: string[] };
+  const why =
+    "В этой базе заказы ведутся в режиме «заказ как счёт»: 1С проводит их только со статусом «Не согласован»";
+  let note = `${why}, поэтому заказ со статусом «${asked}» не проведётся. Режим меняют в настройках продаж 1С.`;
+  if (!asked)
+    try {
+      await conn.client.patch(`${set}(${odataGuid(String(sc.ref))})?$format=json`, {
+        Статус: "НеСогласован",
+      });
+      note = `${why} — такой и установлен.`;
+    } catch {
+      note = `${why}, но установить его не удалось: поменяйте статус перед проведением (update_entity).`;
+    }
+  return ok({ ...sc, notes: [...(sc.notes ?? []), note] });
 }
 
 // ─── Проверка проведения ───

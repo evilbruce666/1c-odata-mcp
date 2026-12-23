@@ -23,6 +23,59 @@ export async function tradeWithoutAccounting(conn: Connection): Promise<boolean>
   );
 }
 
+/** Поле УТ: есть у десятков её документов и справочников и ни у одного объекта БП 3.0 и Розницы (сверено на полных схемах). */
+const UT_FIELD = "Партнер_Key";
+const utShaped = new WeakMap<object, boolean>();
+
+/**
+ * КА 2 или ERP 2: регистр бухгалтерии есть, а документы и справочники устроены как в УТ. Признак — поле «Партнёр» у
+ * любого опубликованного документа или справочника: при неполном составе OData он не теряется, потому что без таких
+ * объектов нечего и записывать. Бухгалтерия с ним не путается: поля «Партнёр» в ней нет.
+ */
+export async function tradeWithAccounting(conn: Connection): Promise<boolean> {
+  if (await withoutAccounting(conn)) return false;
+  const { entities } = await conn.getMetadata();
+  let shaped = utShaped.get(entities);
+  if (shaped === undefined) {
+    shaped = [...entities.values()].some(
+      (e) => /^(Document|Catalog)_/.test(e.entitySet) && e.properties.some((p) => p.name === UT_FIELD),
+    );
+    utShaped.set(entities, shaped);
+  }
+  return shaped;
+}
+
+/** Оперативный учёт устроен как в УТ: сама УТ или КА 2 / ERP 2. Для отчётов и регистров. */
+export async function tradeAccounting(conn: Connection): Promise<boolean> {
+  return (await tradeWithoutAccounting(conn)) || (await tradeWithAccounting(conn));
+}
+
+/** Документы и справочники пишутся по правилам УТ: нет регистра бухгалтерии (как раньше) или это КА 2 / ERP 2. */
+export async function tradeWriting(conn: Connection): Promise<boolean> {
+  return (await withoutAccounting(conn)) || (await tradeWithAccounting(conn));
+}
+
+/** Документы производства, которые есть в ERP 2 и которых нет в составе живой КА 2.6.3.50. */
+const ERP_MARKERS = [
+  "Document_ЭтапПроизводства2_2",
+  "Document_ЗаказНаПроизводство2_2",
+  "Document_ЗаказНаПроизводство",
+] as const;
+
+/** ERP 2: живой базы у проекта нет, предпросмотр об этом говорит. */
+export async function erpBase(conn: Connection): Promise<boolean> {
+  const available = await conn.available();
+  return ERP_MARKERS.some((m) => available.has(m)) && (await tradeWithAccounting(conn));
+}
+export const ERP_NOTE =
+  "Похоже, это ERP 2. Документы продаж, закупок, склада и денег собираются так же, как в КА 2.6, где они проверены; на " +
+  "живой ERP не проверялись. Сверьте предпросмотр, в первый раз лучше на копии базы.";
+
+/** Отказ инструмента, построенного на объектах Бухгалтерии, которых в КА 2 и ERP 2 нет в самой конфигурации. */
+export const kaRefusal = (what: string): string =>
+  `${what} В этой базе бухгалтерский учёт есть, но документы устроены как в Управлении торговлей: похоже, это ` +
+  `Комплексная автоматизация 2 или ERP 2, и таких объектов в ней нет. ${TRADE_TOOLS_HINT}`;
+
 /**
  * Объекты, которые есть только в семействе УНФ (Управление нашей фирмой, 1С:Розница 3.0 на нём): их нет ни в
  * Бухгалтерии 3.0, ни в УТ 11 (сверено по снимкам test/fixtures/metadata). ЧекККМ, ОтчетОРозничныхПродажах, Закупки,

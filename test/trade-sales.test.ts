@@ -967,7 +967,7 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
   };
   afterEach(() => vi.restoreAllMocks());
 
-  it("заказ клиента: тот же состав, что в УТ, заметка о непроверенной КА; запись после подтверждения", async () => {
+  it("заказ клиента: тот же состав, что в УТ; запись после подтверждения", async () => {
     const s = ka();
     const { preview } = await s.create("write.sales.create_customer_order", { ...base, lines: [line()] });
     expect(payloadOf(preview)).toMatchObject({
@@ -978,12 +978,8 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
       Склад_Key: WH,
       СуммаДокумента: 100,
     });
-    expect(JSON.stringify(preview.sc["notes"])).toContain("запись на живой КА не проверялась");
     expect(s.posts.map((p) => p.set)).toEqual([ORDER]);
     expect(s.fake.violations).toEqual([]);
-    // В УТ без регистра бухгалтерии заметки нет.
-    const ut = await setup().call("write.sales.create_customer_order", { ...base, lines: [line()] });
-    expect(JSON.stringify(ut.sc["notes"])).not.toContain("живой КА");
   });
 
   it("счёт клиенту: основание — заказ с baseDocumentEntity, без него — реализация; чужое основание — отказ", async () => {
@@ -1026,15 +1022,15 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     expect(s.posts).toEqual([]);
   });
 
-  it("маршрут: заказ и счёт — сборщиками УТ, остальные документы УТ — нет", async () => {
+  it("маршрут: все документы продаж и закупок — сборщиками УТ", async () => {
     const s = ka();
     const routed: string[] = [];
     for (const k of Object.keys(SALES_DOCS) as SalesKind[])
       if (await tradeSalesSet(s.fake.conn, k)) routed.push(k);
-    expect(routed.sort()).toEqual(["customerOrder", "invoice"]);
+    expect(routed.sort()).toEqual(Object.keys(SALES_DOCS).sort());
     expect(await tradeSalesEditKind(s.fake.conn, ORDER)).toBe("customerOrder");
     expect(await tradeSalesEditKind(s.fake.conn, "Document_СчетНаОплатуКлиенту")).toBe("invoice");
-    expect(await tradeSalesEditKind(s.fake.conn, "Document_РеализацияТоваровУслуг")).toBeUndefined();
+    expect(await tradeSalesEditKind(s.fake.conn, "Document_РеализацияТоваровУслуг")).toBe("shipment");
   });
 
   it("заказ в КА: проведение — состояние документа без проводок; строки и поля — как в УТ; копия — без связей образца", async () => {

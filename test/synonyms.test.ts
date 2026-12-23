@@ -10,6 +10,10 @@ import { describeObject, publicationHelp } from "../src/odata/publication.js";
  * неоткуда. Новый объект в коде без названия сюда не добавляют молча — название снимают из базы.
  */
 const UNVERIFIED = new Set([
+  // Документы производства ERP 2: базы нет, имена нужны только для признака ERP.
+  "Document_ЭтапПроизводства2_2",
+  "Document_ЗаказНаПроизводство2_2",
+  "Document_ЗаказНаПроизводство",
   "Catalog_Договор",
   "Catalog_Договоры",
   "Catalog_СкладыМеста",

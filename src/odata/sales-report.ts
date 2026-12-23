@@ -3,7 +3,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { AggregateOverflowError, fetchAllForAggregation } from "./aggregate.js";
 import { nextDay, num, readByRefs, resolveAccounts, turnoversByAccounts } from "./accounting.js";
-import { tradeWithoutAccounting } from "./configuration.js";
+import { tradeAccounting } from "./configuration.js";
 import { requireEntity } from "./publication.js";
 import { entitySetOfType, refOf } from "./settlements-aging.js";
 import { SALES_REGISTER, unfEmployeeUsers } from "./item-sales.js";
@@ -187,11 +187,11 @@ export function previousPeriod(from: string, to: string): { from: string; to: st
 }
 
 export async function isPurchasesReport(conn: Connection): Promise<boolean> {
-  return (await tradeWithoutAccounting(conn)) && (await conn.available()).has("AccumulationRegister_Закупки");
+  return (await tradeAccounting(conn)) && (await conn.available()).has("AccumulationRegister_Закупки");
 }
 
 export async function isTradeReport(conn: Connection): Promise<boolean> {
-  return (await tradeWithoutAccounting(conn)) && (await conn.available()).has(SALES_REGISTER);
+  return (await tradeAccounting(conn)) && (await conn.available()).has(SALES_REGISTER);
 }
 
 // ─── Управление торговлей ───

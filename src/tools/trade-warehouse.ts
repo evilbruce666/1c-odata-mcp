@@ -7,7 +7,7 @@ import { readCatalogBrief, wholeCatalogCheaper } from "../odata/catalog-whole.js
 import { EMPTY_REF } from "../odata/pricing.js";
 import { buildQuery, cmp, odataGuid, or, refGuid } from "../odata/query.js";
 import { InputError } from "../errors.js";
-import { withoutAccounting } from "../odata/configuration.js";
+import { tradeWriting } from "../odata/configuration.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 
 /**
@@ -32,30 +32,30 @@ const EXPENSE_ITEMS = "ChartOfCharacteristicTypes_СтатьиРасходов";
 const INCOME_ITEMS = "ChartOfCharacteristicTypes_СтатьиДоходов";
 
 /**
- * Складской документ УТ для записи: база без регистра бухгалтерии (КА и ERP с «Хозрасчётным» — как раньше, они не
- * проверены) и документ устроен как в УТ. undefined — сборщик Бухгалтерии.
+ * Складской документ УТ для записи: база УТ, КА 2 или ERP 2 и документ устроен как в УТ. undefined — сборщик
+ * Бухгалтерии.
  */
 export async function tradeStockSet(conn: Connection, kind: StockKind): Promise<string | undefined> {
   const set = STOCK_DOCS[kind];
-  if (!(await withoutAccounting(conn))) return undefined;
+  if (!(await tradeWriting(conn))) return undefined;
   return (await tradeStockSchema(conn, set)) === kind ? set : undefined;
 }
 
 /**
- * Складской документ устроен как в УТ, а база — с регистром бухгалтерии (КА 2, ERP 2). Сборщик Бухгалтерии записал
- * бы в него счета учёта, которых у документа нет, а сборщик УТ на такой базе не проверен: отказ с причиной (решение
- * владельца, 21.11.2026). undefined — отказывать не нужно.
+ * Складской документ устроен как в УТ, а база не узнана ни как УТ, ни как КА 2 / ERP 2 (регистр бухгалтерии есть,
+ * поля «Партнёр» нет ни у одного объекта). Сборщик Бухгалтерии записал бы в документ счета учёта, которых у него нет:
+ * отказ с причиной. undefined — отказывать не нужно.
  */
 export async function stockInAccountingBaseRefusal(
   conn: Connection,
   set: string,
 ): Promise<string | undefined> {
   const kind = (Object.keys(STOCK_DOCS) as StockKind[]).find((k) => STOCK_DOCS[k] === set);
-  if (!kind || (await withoutAccounting(conn)) || (await tradeStockSchema(conn, set)) !== kind)
-    return undefined;
+  if (!kind || (await tradeWriting(conn)) || (await tradeStockSchema(conn, set)) !== kind) return undefined;
   return (
-    `Документ ${set} устроен как в Управлении торговлей, а в базе есть регистр бухгалтерии — похоже, это КА 2 или ` +
-    "ERP 2. Запись складских документов в таких базах не проверена: ничего не записано. Создайте документ в 1С."
+    `Документ ${set} устроен как в Управлении торговлей, а база на неё не похожа: есть регистр бухгалтерии, ` +
+    "а объектов с партнёром нет. Если это КА 2 или ERP 2, опубликуйте в составе OData справочники и документы продаж. " +
+    "Ничего не записано."
   );
 }
 
@@ -478,6 +478,10 @@ export async function createTradeInventory(
   input: InventoryInput,
   confirm: boolean,
 ): Promise<CallToolResult> {
+  // В КА 2.6 цен и сумм в пересчёте нет: пишем только то, что есть в схеме.
+  const priced = (await conn.getMetadata()).entities
+    .get(`${STOCK_DOCS.inventory}_Товары`)
+    ?.properties.some((p) => p.name === "СуммаФакт");
   const payload = {
     Date: await docDate(conn, input.date),
     Posted: false,
@@ -493,7 +497,7 @@ export async function createTradeInventory(
       // Без упаковки — те же числа, как у всех пересчётов копии рабочей базы.
       КоличествоУпаковок: l.accountingQuantity,
       КоличествоУпаковокФакт: l.factQuantity,
-      ...(l.price
+      ...(l.price && priced
         ? {
             Цена: l.price,
             Сумма: round2(l.accountingQuantity * l.price),

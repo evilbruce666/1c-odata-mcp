@@ -952,13 +952,23 @@ describe("складские документы в Управлении торг
     expect(JSON.stringify(without.sc["notes"])).toContain("Подразделение не указано");
   });
 
-  it("КА и ERP: складской документ как в УТ в базе с бухучётом — отказ с причиной и в создании, и в правке", async () => {
+  it("документ как в УТ, регистр бухгалтерии есть, а партнёра нет ни у одного объекта — отказ, не сборщик БП", async () => {
     const s = setup();
     const ref = await made(s);
     const available = await s.fake.conn.available();
+    const meta = await s.fake.conn.getMetadata();
     vi.spyOn(s.fake.conn, "available").mockResolvedValue(
       new Set([...available, "AccountingRegister_Хозрасчетный"]),
     );
+    vi.spyOn(s.fake.conn.client, "getMetadata").mockResolvedValue({
+      ...meta,
+      entities: new Map(
+        [...meta.entities].map(([k, e]) => [
+          k,
+          { ...e, properties: e.properties.filter((p) => p.name !== "Партнер_Key") },
+        ]),
+      ),
+    });
     for (const [name, args] of [
       [T, { ...transferArgs, lines: [line(1)] }],
       [W, { organization: "ТЕСТ", warehouse: "Брак", lines: [line(1)] }],
@@ -974,7 +984,7 @@ describe("складские документы в Управлении торг
 });
 
 describe("складские инструменты в Бухгалтерии — как раньше", () => {
-  it("КА и ERP (есть «Хозрасчётный» и документы как в УТ): сборщик и сверка УТ не включаются — как раньше", async () => {
+  it("КА 2 и ERP 2 (есть «Хозрасчётный» и документы как в УТ): работает сборщик УТ", async () => {
     const s = setup();
     const available = await s.fake.conn.available();
     vi.spyOn(s.fake.conn, "available").mockResolvedValue(
@@ -986,16 +996,8 @@ describe("складские инструменты в Бухгалтерии �
       toWarehouse: "Брак",
       lines: [line(1)],
     });
-    expect(JSON.stringify(r.sc["payload"] ?? {})).not.toContain("ХозяйственнаяОперация");
-    const posted = await s.call("write.document.post_document", {
-      entitySet: "Document_ПеремещениеТоваров",
-      ref: g("9", 1),
-      post: true,
-      confirm: true,
-    });
-    expect(posted.sc).not.toHaveProperty("movementsVerified");
-    expect(posted.sc).not.toHaveProperty("movementsNote");
-    expect(s.fake.requests.some((q) => q.resource === "AccumulationRegister_ТоварыНаСкладах")).toBe(false);
+    expect(r.isError, r.text).toBeFalsy();
+    expect(JSON.stringify(r.sc["payload"])).toContain("ХозяйственнаяОперация");
   });
 
   it("серия в строке документа Бухгалтерии (реализация) — отказ: серию некуда записать", async () => {

@@ -35,6 +35,20 @@ export const RTL30_METADATA_XML = readFileSync(
   "utf8",
 );
 
+/**
+ * Снимок $metadata Комплексной автоматизации 2.6.3.50 (тестовая база, декабрь 2026): объекты, которые упоминает
+ * коннектор. Выключенные в базе функции в состав OData не попали: заявок на расходование и номеров ГТД здесь нет.
+ */
+export const KA26_METADATA_XML = readFileSync(
+  new URL("../fixtures/metadata/ka26.xml", import.meta.url),
+  "utf8",
+);
+
+let parsedKa: MetadataMap | undefined;
+export function ka26Metadata(): MetadataMap {
+  return (parsedKa ??= parseMetadata(KA26_METADATA_XML));
+}
+
 let parsedRtl: MetadataMap | undefined;
 export function rtl30Metadata(): MetadataMap {
   return (parsedRtl ??= parseMetadata(RTL30_METADATA_XML));

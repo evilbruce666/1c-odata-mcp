@@ -5,7 +5,7 @@ import type { Connection, ServerContext } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { resolveDefaultAccounts } from "../odata/accounting.js";
-import { tradeWithoutAccounting, unfRetail, withoutAccounting } from "../odata/configuration.js";
+import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { accountWithSubconto } from "../odata/corr-account.js";
 import { requireEntity } from "../odata/publication.js";
 import { buildQuery, odataGuid } from "../odata/query.js";
@@ -127,7 +127,7 @@ const rubOf = (conn: Connection): Promise<string | undefined> => {
 type Config = "accounting" | "trade" | "unf";
 async function configOf(conn: Connection): Promise<Config> {
   if (await unfRetail(conn)) return "unf";
-  if ((await withoutAccounting(conn)) && (await tradeWithoutAccounting(conn))) return "trade";
+  if (await tradeAccounting(conn)) return "trade";
   return "accounting";
 }
 

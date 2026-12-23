@@ -77,7 +77,7 @@ import {
   UNF_NO_AGREEMENT,
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
-import { unfRetail } from "../odata/configuration.js";
+import { ERP_NOTE, erpBase, tradeWithAccounting, unfRetail } from "../odata/configuration.js";
 import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
 import { verifyDebtAdjustmentMovements } from "./debt-adjustment.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
@@ -2477,6 +2477,7 @@ export async function createCore(
     payload = { ...payload, [field]: responsible };
   }
   payload = await withOperationMarker(conn, entitySet, payload);
+  if (await erpBase(conn)) allNotes.push(ERP_NOTE);
   const extra = allNotes.length ? { notes: allNotes } : {};
   if (!confirm) {
     // Назначенная ссылка будущего объекта (1.1): интеграция сохраняет её до подтверждения и может сама найти объект.
@@ -4060,7 +4061,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
-        if (post && !movements) {
+        if (post && (await tradeWithAccounting(conn))) {
+          // КА 2 и ERP 2: проводок сразу после проведения нет, это не ошибка.
+          postings = {
+            postingsNote:
+              "Проводки по бухгалтерскому учёту в КА и ERP формируются отдельно — при отражении документов в " +
+              "регламентированном учёте. Проверить позже — read.accounting.get_document_postings.",
+          };
+        } else if (post && !movements) {
           try {
             const p = await getDocumentPostings(conn, entitySet, guid);
             postings = {

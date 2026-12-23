@@ -10,6 +10,8 @@ import {
   ut11Metadata,
   RTL30_METADATA_XML,
   rtl30Metadata,
+  KA26_METADATA_XML,
+  ka26Metadata,
 } from "./metadata-snapshot.js";
 import type { MetadataMap } from "../../src/types/odata.js";
 
@@ -41,12 +43,13 @@ interface FakeFunction {
   params: Set<string>;
   returns: string;
 }
-/** Схема, по которой отвечает подделка: БП 3.0 (по умолчанию), УТ 11 или Розница 3.0 (семейство УНФ). */
-export type FakeSchema = "bp30" | "ut11" | "rtl30";
+/** Схема, по которой отвечает подделка: БП 3.0 (по умолчанию), УТ 11, Розница 3.0 (семейство УНФ) или КА 2.6. */
+export type FakeSchema = "bp30" | "ut11" | "rtl30" | "ka26";
 const SCHEMAS: Record<FakeSchema, { xml: string; metadata: () => MetadataMap }> = {
   bp30: { xml: BP30_METADATA_XML, metadata: bp30Metadata },
   ut11: { xml: UT11_METADATA_XML, metadata: ut11Metadata },
   rtl30: { xml: RTL30_METADATA_XML, metadata: rtl30Metadata },
+  ka26: { xml: KA26_METADATA_XML, metadata: ka26Metadata },
 };
 
 const functionCaches = new Map<FakeSchema, Map<string, FakeFunction>>();

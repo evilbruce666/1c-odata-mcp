@@ -34,7 +34,12 @@ import { registerUserTools } from "../tools/users.js";
 import { registerSalesReportTools } from "../tools/sales-report.js";
 import { registerPricingTools } from "../tools/pricing.js";
 import { registerWarehouseTools } from "../tools/warehouses.js";
-import { tradeWithoutAccounting, unfRetail, withoutAccounting } from "../odata/configuration.js";
+import {
+  tradeWithAccounting,
+  tradeWithoutAccounting,
+  unfRetail,
+  withoutAccounting,
+} from "../odata/configuration.js";
 import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
@@ -885,7 +890,7 @@ const UNF_WRITE_HINT =
 
 /** Что в торговой базе можно записать: подсказка в отказе. */
 const TRADE_WRITE_HINT =
-  "В Управлении торговлей поддержаны установка цен (write.pricing.create_price_setting, затем " +
+  "В Управлении торговлей, КА 2 и ERP 2 поддержаны установка цен (write.pricing.create_price_setting, затем " +
   `write.document.post_document и write.entity.mark_for_deletion для ${PRICE_DOC}) и контрагенты с партнёрами ` +
   "(write.counterparty.create_partner, create_counterparty, update_counterparty, create_bank_account, create_contact_person), " +
   "договоры и соглашения (write.catalog.create_contract, create_agreement), номенклатура и её папки " +
@@ -920,6 +925,7 @@ function refuseWriteWithoutAccounting(
         return cb(args, extra);
       }
       let noAccounting: boolean;
+      let ka = false;
       let trade = false;
       let tradeAllowed = false;
       let unf: boolean;
@@ -932,8 +938,12 @@ function refuseWriteWithoutAccounting(
         if (unf && unfWrite?.applies(args)) unfAllowed = await unfWrite.ready(conn, args);
         noAccounting = await withoutAccounting(conn);
         if (noAccounting) trade = await tradeWithoutAccounting(conn);
+        // КА 2 и ERP 2: документы и справочники как в УТ, поэтому и список разрешённого тот же. Без него документ УТ
+        // уходил в сборщики Бухгалтерии, в правку полей и в копию.
+        else ka = await tradeWithAccounting(conn);
         const tradeWrite = TRADE_WRITE[name];
-        if (noAccounting && tradeWrite?.applies(args)) tradeAllowed = await tradeWrite.ready(conn, args);
+        if ((noAccounting || ka) && tradeWrite?.applies(args))
+          tradeAllowed = await tradeWrite.ready(conn, args);
       } catch (e) {
         // Защита закрывается, а не открывается: при сбое схемы инструмент сам перечитал бы её и записал (ревью:
         // первый $metadata 503 — и PATCH уходил в базу УТ).
@@ -951,7 +961,14 @@ function refuseWriteWithoutAccounting(
             `там устроены иначе, чем в Бухгалтерии и Управлении торговлей. Ничего не записано. ${UNF_WRITE_HINT}`,
           "refused",
         );
-      if (noAccounting && tradeAllowed) return cb(args, extra);
+      if ((noAccounting || ka) && tradeAllowed) return cb(args, extra);
+      if (ka)
+        return fail(
+          "Похоже, это Комплексная автоматизация 2 или ERP 2: документы и справочники в ней устроены как в Управлении " +
+            "торговлей, а этот инструмент или объект для неё не поддержан (или документ не опубликован в составе " +
+            `OData). Ничего не записано. ${TRADE_WRITE_HINT}`,
+          "refused",
+        );
       if (noAccounting) {
         // Регистр из настройки учёта называется как есть: совет «опубликуйте Хозрасчётный» базе со своим регистром
         // ведёт не туда (ревью).

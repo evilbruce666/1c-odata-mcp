@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { contractField } from "../odata/doc-fields.js";
-import { tradeWithoutAccounting, unfRetail } from "../odata/configuration.js";
+import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, fail, guard, databaseField, organizationField, dateField } from "./_shared.js";
@@ -166,7 +166,7 @@ async function aggregate(
     documents: docCount,
     total: fromCents(totalC),
     groups,
-    ...(args.retailNote && ((await tradeWithoutAccounting(conn)) || (await unfRetail(conn)))
+    ...(args.retailNote && ((await tradeAccounting(conn)) || (await unfRetail(conn)))
       ? { note: RETAIL_NOT_INCLUDED }
       : {}),
     scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },

@@ -3,7 +3,7 @@ import { InputError } from "../errors.js";
 import type { ODataEntity } from "../types/odata.js";
 import { nextDay, num, readByRefs } from "./accounting.js";
 import { fetchAllForAggregation } from "./aggregate.js";
-import { tradeWithoutAccounting, unfRetail } from "./configuration.js";
+import { tradeAccounting, unfRetail } from "./configuration.js";
 import { NotPublishedError, requireEntity } from "./publication.js";
 import { and, cmp, odataGuid, or } from "./query.js";
 import { KEY_ITEM, PURCHASES_REGISTER, PURCHASES_SPEC } from "./sales-report.js";
@@ -107,7 +107,7 @@ async function requirePurchaseRecords(conn: Connection): Promise<string> {
   try {
     return await requireEntity(conn, [PURCHASE_RECORDS], PURCHASES_SPEC.label);
   } catch (e) {
-    if (e instanceof NotPublishedError && !(await tradeWithoutAccounting(conn)))
+    if (e instanceof NotPublishedError && !(await tradeAccounting(conn)))
       throw new InputError(
         "Последняя цена закупки — по регистру «Закупки» Управления торговлей; в этой базе его нет. В " +
           "Бухгалтерии закупки по документам — read.analytics.get_purchases_breakdown.",

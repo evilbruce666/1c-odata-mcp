@@ -5,7 +5,10 @@
  * и склады — параметрами, статьи, вид цен и подразделение — из последних проведённых документов того же вида.
  *
  *   npm run test:live:ut -- --db <база> --org <организация> --warehouse <склад> --yes [--warehouse2 <склад>]
- *                            [--cash <касса>] [--bank <банковский счёт организации>]
+ *                            [--cash <касса>] [--bank <банковский счёт организации>] [--kind <вид номенклатуры>]
+ *                            [--vat <налогообложение>] [--flow-in <статья ДДС>] [--flow-out <статья ДДС>]
+ *                            [--price-kind <вид цен>] — для пустой базы, где взять их не из чего
+ *                            [--more [--income-item <статья доходов>] [--expense-item <статья расходов>] [--mechanism legacy|2.5]] — остальные документы
  *
  * Тестовые справочники (партнёр, контрагент, договоры, соглашения, номенклатура «ZZ-TEST live …») находятся по
  * наименованию и создаются, только если их нет; их не помечает (номенклатуру УТ 11.5 через OData пометить нельзя).
@@ -152,16 +155,18 @@ async function main(): Promise<number> {
     "ZZ-TEST live соглашение с клиентом",
   );
   await agreement("supplier", "Catalog_СоглашенияСПоставщиками", "ZZ-TEST live соглашение с поставщиком");
-  // Вид номенклатуры — как у позиции последнего приобретения (обычный товар этой базы).
+  // Вид номенклатуры — из --kind (пустая база) или как у позиции последнего приобретения (обычный товар этой базы).
   const lastPurchase = await first("Document_ПриобретениеТоваровУслуг", "Товары");
   const sampleItem = ((lastPurchase?.["Товары"] as Json[] | undefined) ?? [])[0]?.["Номенклатура_Key"];
-  const kind = sampleItem
-    ? (
-        await conn.client.getEntity(
-          `Catalog_Номенклатура(guid'${String(sampleItem)}')?$format=json&$select=ВидНоменклатуры_Key`,
-        )
-      )["ВидНоменклатуры_Key"]
-    : undefined;
+  const kind = arg("kind")
+    ? arg("kind")
+    : sampleItem
+      ? (
+          await conn.client.getEntity(
+            `Catalog_Номенклатура(guid'${String(sampleItem)}')?$format=json&$select=ВидНоменклатуры_Key`,
+          )
+        )["ВидНоменклатуры_Key"]
+      : undefined;
   const item = kind
     ? await ensure(
         "номенклатура",
@@ -197,6 +202,7 @@ async function main(): Promise<number> {
   };
   const L = (n: number, price: number) => [{ nomenclatureRef: item, quantity: n, price }];
   const party = { organization: orgName, counterpartyRef: cp };
+  const vat = arg("vat") ? { vatTaxation: arg("vat") } : {};
   const pur = await doc(
     "приобретение",
     "Document_ПриобретениеТоваровУслуг",
@@ -205,11 +211,12 @@ async function main(): Promise<number> {
       ...party,
       contractRef: ctrSupplier,
       warehouse,
-      lines: L(3, 10),
+      lines: L(10, 10),
     },
   );
   const shipment = await doc("реализация", "Document_РеализацияТоваровУслуг", "write.sales.create_shipment", {
     ...party,
+    ...vat,
     contractRef: ctrClient,
     ...(agrClient ? { agreementRef: agrClient } : {}),
     warehouse,
@@ -230,6 +237,7 @@ async function main(): Promise<number> {
     );
   const order = await doc("заказ клиента", "Document_ЗаказКлиента", "write.sales.create_customer_order", {
     ...party,
+    ...vat,
     contractRef: ctrClient,
     ...(agrClient ? { agreementRef: agrClient } : {}),
     warehouse,
@@ -315,7 +323,8 @@ async function main(): Promise<number> {
       lines: [{ nomenclatureRef: item, quantity: 1, price: 10 }],
     });
   const surplusSample = await first("Document_ОприходованиеИзлишковТоваров", "ВидЦены_Key,СтатьяДоходов_Key");
-  if (surplusSample && !EMPTY.test(String(surplusSample["ВидЦены_Key"] ?? "0")))
+  const priceKind = arg("price-kind") ?? surplusSample?.["ВидЦены_Key"];
+  if (priceKind && !EMPTY.test(String(priceKind)))
     await doc(
       "оприходование излишков",
       "Document_ОприходованиеИзлишковТоваров",
@@ -323,10 +332,12 @@ async function main(): Promise<number> {
       {
         organization: orgName,
         warehouse,
-        priceKind: String(surplusSample["ВидЦены_Key"]),
-        ...(surplusSample["СтатьяДоходов_Key"]
-          ? { incomeItem: String(surplusSample["СтатьяДоходов_Key"]) }
-          : {}),
+        priceKind: String(priceKind),
+        ...(arg("income-item")
+          ? { incomeItem: arg("income-item") }
+          : surplusSample?.["СтатьяДоходов_Key"]
+            ? { incomeItem: String(surplusSample["СтатьяДоходов_Key"]) }
+            : {}),
         lines: L(1, 10),
       },
     );
@@ -353,6 +364,8 @@ async function main(): Promise<number> {
       )
     )[0]?.["Description"] as string | undefined);
   const cf = async (set: string, op: string) => {
+    const given = arg(op === "ОплатаПоставщику" ? "flow-out" : "flow-in");
+    if (given) return given;
     const d = await first(
       set,
       "РасшифровкаПлатежа,СтатьяДвиженияДенежныхСредств_Key",
@@ -574,6 +587,130 @@ async function main(): Promise<number> {
         "ответственный в ПКО (только «Автор») — отказ",
         pko.err && pko.text.includes("«Ответственный» или «Менеджер»"),
       );
+    }
+  }
+
+  // --- документы, которых нет в первой части: возврат клиента, списание, пересчёт, сборка, выдача из кассы, заказ
+  // поставщику, полученный счёт-фактура, взаимозачёт, цены, услуги, правка строк и копия. Запуск — с --more.
+  if (process.argv.includes("--more")) {
+    if (shipment)
+      await doc(
+        "возврат от клиента",
+        "Document_ВозвратТоваровОтКлиента",
+        "write.warehouse.create_return_from_customer",
+        { ...party, ...vat, contractRef: ctrClient, warehouse, basisRef: shipment, lines: L(1, 100) },
+      );
+    if (arg("expense-item"))
+      await doc("списание недостач", "Document_СписаниеНедостачТоваров", "write.warehouse.create_writeoff", {
+        organization: orgName,
+        warehouse,
+        expenseItem: arg("expense-item"),
+        lines: L(1, 10),
+      });
+    await doc("пересчёт", "Document_ПересчетТоваров", "write.warehouse.create_inventory", {
+      organization: orgName,
+      warehouse,
+      lines: [{ nomenclatureRef: item, factQuantity: 1, accountingQuantity: 1, price: 10 }],
+    });
+    const kit = kind
+      ? await ensure(
+          "комплект",
+          "Catalog_Номенклатура",
+          "ZZ-TEST live комплект коннектора",
+          "write.catalog.create_nomenclature",
+          { name: "ZZ-TEST live комплект коннектора", kind },
+        )
+      : undefined;
+    if (kit)
+      await doc("сборка", "Document_СборкаТоваров", "write.warehouse.create_assembly", {
+        organization: orgName,
+        warehouse,
+        kitRef: kit,
+        quantity: 1,
+        components: [{ nomenclatureRef: item, quantity: 1 }],
+      });
+    if (cashName) {
+      const out = await cf("Document_РасходныйКассовыйОрдер", "ОплатаПоставщику");
+      await doc("РКО поставщику", "Document_РасходныйКассовыйОрдер", "write.money.create_cash_payment", {
+        ...party,
+        contractRef: ctrSupplier,
+        operationKind: "ОплатаПоставщику",
+        amount: 5,
+        cash: cashName,
+        ...(out ? { cashflowItem: out } : {}),
+      });
+    }
+    await doc("заказ поставщику", "Document_ЗаказПоставщику", "write.purchase.create_supplier_order", {
+      ...party,
+      contractRef: ctrSupplier,
+      warehouse,
+      lines: L(2, 10),
+    });
+    if (pur)
+      await doc(
+        "счёт-фактура полученный",
+        "Document_СчетФактураПолученный",
+        "write.purchase.create_received_invoice",
+        { baseDocumentRef: pur, incomingNumber: "ZZ-1", incomingDate: new Date().toISOString().slice(0, 10) },
+      );
+    await doc("взаимозачёт", "Document_ВзаимозачетЗадолженности", "write.money.create_debt_adjustment", {
+      organization: orgName,
+      operation: "offset",
+      debtor: { counterpartyRef: cp, lines: [{ contractRef: ctrClient, amount: 5 }] },
+      creditor: { counterpartyRef: cp, lines: [{ contractRef: ctrSupplier, amount: 5 }] },
+    });
+    if (priceKind)
+      await doc("установка цен", "Document_УстановкаЦенНоменклатуры", "write.pricing.create_price_setting", {
+        priceKind: String(priceKind),
+        ...(arg("mechanism") ? { mechanism: arg("mechanism") } : {}),
+        lines: [{ itemRef: item, price: 150 }],
+      });
+    const draft = await apply("write.sales.create_shipment", {
+      ...party,
+      ...vat,
+      contractRef: ctrClient,
+      warehouse,
+      lines: L(1, 100),
+      comment: tag,
+    });
+    if (draft.err) check("черновик реализации", false, draft.text.slice(0, 160));
+    else {
+      const SET = "Document_РеализацияТоваровУслуг";
+      const ref = String(draft.sc["ref"]);
+      made.push(["черновик реализации", SET, ref]);
+      const sum = async (r: string) =>
+        Number(
+          (await conn.client.getEntity(`${SET}(guid'${r}')?$format=json&$select=СуммаДокумента`))[
+            "СуммаДокумента"
+          ],
+        );
+      const step = async (name: string, tool: string, a: Json, want: number) => {
+        const r = await apply(tool, { entitySet: SET, ref, ...a });
+        const got = r.err ? NaN : await sum(ref);
+        check(name, got === want, r.err ? r.text.slice(0, 200) : `сумма ${got}`);
+      };
+      await step(
+        "замена строк",
+        "write.document.update_document_lines",
+        { lines: [{ nomenclatureRef: item, quantity: 2, price: 100 }] },
+        200,
+      );
+      await step(
+        "добавление строки",
+        "write.document.add_document_line",
+        { line: { nomenclatureRef: item, quantity: 1, price: 50 } },
+        250,
+      );
+      await step("удаление строки", "write.document.remove_document_line", { lineNumber: 1 }, 50);
+      const up = await apply("write.entity.update_entity", {
+        entitySet: SET,
+        ref,
+        fields: { Комментарий: `${tag} правка` },
+      });
+      check("правка комментария", !up.err, up.err ? up.text.slice(0, 160) : "");
+      const copy = await apply("write.document.copy_document", { entitySet: SET, ref });
+      if (!copy.err) made.push(["копия реализации", SET, String(copy.sc["ref"])]);
+      check("копия реализации", !copy.err, copy.err ? copy.text.slice(0, 160) : "");
     }
   }
 
