@@ -5,9 +5,11 @@ import type { ODataEntity } from "../types/odata.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { requireEntity } from "../odata/publication.js";
-import { and, buildQuery, odataGuid, odataString } from "../odata/query.js";
+import { CHARACTERISTICS_USAGE } from "../odata/inventory.js";
+import { and, buildQuery, odataGuid, odataString, refGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard } from "./_shared.js";
+import { characteristicOwner, lineItemFields } from "./characteristic.js";
 import { findCountry } from "./receipt-line.js";
 import { confirmField, createCore } from "./write.js";
 
@@ -22,7 +24,8 @@ import { confirmField, createCore } from "./write.js";
  * элемента, в Рознице и Бухгалтерии — в строке документа.
  *
  * Характеристика: Розница и УНФ — владелец номенклатура (составное поле), у позиции должен быть включён учёт по
- * характеристикам; в Бухгалтерии характеристик нет; в УТ справочник в тестовой базе не опубликован — пока отказ.
+ * характеристикам; в Бухгалтерии характеристик нет. УТ, КА и ERP — владелец по «Использованию характеристик» позиции
+ * (characteristicOwner): сама номенклатура или вид; артикула у характеристики нет, есть полное наименование и вид.
  */
 
 const GTD_SET = "Catalog_НомераГТД";
@@ -128,11 +131,7 @@ export async function createCharacteristic(
       "В Бухгалтерии характеристик номенклатуры нет: размер или цвет заводят отдельной позицией номенклатуры " +
         "(write.catalog.create_nomenclature). Ничего не записано.",
     );
-  if (config === "trade")
-    return fail(
-      "В Управлении торговлей характеристики коннектор пока не создаёт: там они привязаны к виду номенклатуры, и " +
-        "запись не проверена на живой базе. Заведите характеристику в 1С. Ничего не записано.",
-    );
+  if (config === "trade") return createTradeCharacteristic(conn, input, confirm);
   await requireEntity(conn, [CHAR_SET], "Справочник «Характеристики номенклатуры»");
   const name = input.name.trim();
   const ref = guid(input.nomenclatureRef);
@@ -186,6 +185,82 @@ export async function createCharacteristic(
   );
 }
 
+/**
+ * Характеристика в УТ, КА и ERP (схема КА 2.6): владелец — позиция или вид номенклатуры, вид — ещё и отдельным полем, по
+ * нему 1С показывает реквизиты характеристики. У общей характеристики это вид-владелец, у своей — вид позиции.
+ */
+async function createTradeCharacteristic(
+  conn: Connection,
+  input: CharacteristicInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  if (input.article?.trim())
+    return fail(
+      "article: у характеристики в Управлении торговлей артикула нет — уберите его. Ничего не записано.",
+    );
+  await requireEntity(conn, [CHAR_SET], "Справочник «Характеристики номенклатуры»");
+  const fields = await lineItemFields(conn);
+  if (!fields.includes(CHARACTERISTICS_USAGE))
+    return fail(
+      "В справочнике номенклатуры этой базы нет реквизита «Использование характеристик»: владельца характеристики не " +
+        "определить. Ничего не записано.",
+    );
+  const name = input.name.trim();
+  const ref = refGuid(input.nomenclatureRef).toLowerCase();
+  const item = [
+    ...(await readRefs(conn, "Catalog_Номенклатура", [ref], [...fields, "IsFolder", "DeletionMark"])),
+  ].find(([k]) => k.toLowerCase() === ref)?.[1];
+  if (!item || item["IsFolder"] === true || item["DeletionMark"] === true)
+    return fail(
+      `Номенклатура ${input.nomenclatureRef} не найдена, помечена на удаление или это группа. Ничего не записано.`,
+    );
+  const title = `«${String(item["Description"])}»`;
+  const o = characteristicOwner(item);
+  if ("reason" in o) return fail(`Характеристику у ${title} не завести: ${o.reason}. Ничего не записано.`);
+  const { owner } = o;
+  const shared = owner.set !== "Catalog_Номенклатура";
+  const { value } = await conn.client.getCollection<ODataEntity>(
+    `${CHAR_SET}${buildQuery({
+      filter: and(
+        `Owner eq cast(${odataGuid(owner.ref)}, '${owner.set}')`,
+        "DeletionMark eq false",
+        `Description eq ${odataString(name)}`,
+      ),
+      select: ["Ref_Key", "Description"],
+      top: 1,
+    })}`,
+  );
+  if (value.length)
+    return fail(
+      `У ${title} уже есть характеристика «${name}» (${String(value[0]!["Ref_Key"])})` +
+        `${shared ? " — общая для вида номенклатуры" : ""}: укажите её в строке документа (characteristicRef). Ничего не записано.`,
+    );
+  const kind = shared ? owner.ref : String(item["ВидНоменклатуры_Key"] ?? "");
+  return createCore(
+    conn,
+    CHAR_SET,
+    {
+      Description: name,
+      НаименованиеПолное: name,
+      Owner: owner.ref,
+      Owner_Type: `StandardODATA.${owner.set}`,
+      ...(kind && !/^0{8}-/.test(kind) ? { ВидНоменклатуры_Key: kind } : {}),
+    },
+    confirm,
+    [
+      `Характеристика «${name}» позиции ${title}. В строки документов она попадает параметром characteristicRef.`,
+      ...(shared
+        ? [
+            "Характеристики у этой позиции общие для вида номенклатуры: новая станет доступна всем позициям, которые " +
+              "пользуются характеристиками этого вида.",
+          ]
+        : []),
+      "Дополнительные реквизиты характеристики (размер, цвет отдельными полями) коннектор не заполняет: если вид " +
+        "номенклатуры их требует, заполните в 1С.",
+    ],
+  );
+}
+
 export function registerSupplierCatalogTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.catalog.create_customs_declaration",
@@ -223,10 +298,11 @@ export function registerSupplierCatalogTools(server: McpServer, ctx: ServerConte
     {
       title: "Создать характеристику номенклатуры",
       description:
-        "Розница и УНФ: заводит характеристику позиции (размер, цвет) — для строки поступления " +
-        "(write.purchase.create_purchase, параметр characteristicRef). У позиции должен быть включён учёт по " +
-        "характеристикам; выключен — отказ с подсказкой, как включить. Такая характеристика у позиции уже есть — " +
-        "отказ со ссылкой на неё. В Бухгалтерии характеристик нет — отказ; в Управлении торговлей пока отказ. " +
+        "Заводит характеристику позиции (размер, цвет) — для строки документа (параметр characteristicRef). У позиции " +
+        "должен вестись учёт по характеристикам, иначе отказ с причиной; такая характеристика уже есть — отказ со " +
+        "ссылкой на неё. Управление торговлей, КА и ERP: владелец — номенклатура или вид номенклатуры, как настроено у " +
+        "позиции; характеристика вида станет доступна всем его позициям (заметка в предпросмотре). Розница и УНФ: " +
+        "владелец — номенклатура, в строке — только в поступлении (create_purchase). В Бухгалтерии характеристик нет — отказ. " +
         "По умолчанию предпросмотр (dry-run); создание — при confirm=true.",
       inputSchema: z.object({
         database: databaseField,
@@ -237,7 +313,7 @@ export function registerSupplierCatalogTools(server: McpServer, ctx: ServerConte
           .min(1)
           .max(150)
           .describe("Наименование характеристики, напр. «42» или «Красный»"),
-        article: z.string().trim().max(50).optional().describe("Артикул характеристики"),
+        article: z.string().trim().max(50).optional().describe("Розница и УНФ: артикул характеристики"),
         confirm: confirmField,
       }),
       outputSchema: createResultSchema,

@@ -68,6 +68,12 @@ import {
   previewDay,
   tradeCounterpartySchema,
 } from "./trade-counterparty.js";
+import {
+  NO_CHARACTERISTICS_BP,
+  NO_CHARACTERISTICS_RETAIL,
+  namesCharacteristic,
+  type CharacteristicLine,
+} from "./characteristic.js";
 import { createAgreement, createTradeContract } from "./trade-contracts.js";
 import {
   createUnfContract,
@@ -483,8 +489,9 @@ export interface GoodsLine {
   expenseAccount?: string | undefined;
   /** Исходная строка документа (при правке существующего) — чтобы не терять её поля. */
   source?: Record<string, unknown> | undefined;
-  /** Серия — только Управление торговлей; в Бухгалтерии — отказ. */
+  /** Серия и характеристика — Управление торговлей; в Бухгалтерии — отказ. */
   seriesRef?: string | undefined;
+  characteristicRef?: string | undefined;
 }
 type LineAccountsFor = (line: GoodsLine) => Record<string, string>;
 
@@ -541,9 +548,15 @@ export function carriedRowFields(l: GoodsLine): Record<string, unknown> {
   return out;
 }
 
+/** Характеристик в Бухгалтерии нет: параметр строки — отказ, а не молчаливая потеря. */
+function refuseBpCharacteristics(lines: readonly CharacteristicLine[]): void {
+  if (namesCharacteristic(lines)) throw new InputError(NO_CHARACTERISTICS_BP);
+}
+
 /** Строки табличной части «Товары»/«Услуги» для поступления/реализации (Номенклатура_Key + счета). */
 /** Серии — понятие Управления торговлей: в документе Бухгалтерии серию некуда записать, молча терять нельзя. */
-function refuseBpSeries(lines: ReadonlyArray<{ seriesRef?: string | undefined }>): void {
+function refuseBpSeries(lines: ReadonlyArray<CharacteristicLine & { seriesRef?: string | undefined }>): void {
+  refuseBpCharacteristics(lines);
   if (lines.some((l) => l.seriesRef))
     throw new InputError("seriesRef поддерживается только в Управлении торговлей. Ничего не записано.");
 }
@@ -1671,6 +1684,17 @@ const orgBankAccountField = z
       "Без указания берётся ОСНОВНОЙ счёт организации.",
   );
 
+/** Характеристика строки: проверка принадлежности — characteristic.ts. */
+const characteristicRefField = z
+  .string()
+  .trim()
+  .regex(GUID_RE, "Ref_Key (GUID)")
+  .optional()
+  .describe(
+    "Управление торговлей, КА, ERP: Ref_Key характеристики этой номенклатуры (размер, цвет…); список — " +
+      "read.catalog.list_items с withCharacteristics",
+  );
+
 /** Базовые поля позиции документа (без счетов учёта). */
 const baseLineShape = {
   nomenclatureRef: z.string().describe("Ref_Key номенклатуры"),
@@ -1682,6 +1706,7 @@ const baseLineShape = {
     .string()
     .optional()
     .describe("Управление торговлей: Ref_Key серии номенклатуры (там, где документ УТ её принимает)"),
+  characteristicRef: characteristicRefField,
 };
 
 /** Штрихкод позиции (create_nomenclature, update_nomenclature). */
@@ -1725,12 +1750,10 @@ const purchaseLine = z.object(baseLineShape);
  * строку; в конфигурациях, где ветка ещё не сделана, — отказ, а не тихая потеря.
  */
 const receiptLine = purchaseLine.extend({
-  characteristicRef: z
-    .string()
-    .trim()
-    .regex(GUID_RE, "Ref_Key (GUID)")
-    .optional()
-    .describe("Розница и УНФ: Ref_Key характеристики этой номенклатуры (размер, цвет…)"),
+  characteristicRef: characteristicRefField.describe(
+    "Управление торговлей, КА, ERP, Розница и УНФ: Ref_Key характеристики этой номенклатуры (размер, цвет…); " +
+      "список — read.catalog.list_items с withCharacteristics",
+  ),
   customsDeclaration: z
     .string()
     .trim()
@@ -3691,6 +3714,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     const used = Object.entries(unsupported)
       .filter(([, v]) => v !== undefined)
       .map(([k]) => k);
+    if (namesCharacteristic(input.lines)) return fail(NO_CHARACTERISTICS_RETAIL);
     if (input.lines.some((l) => (l as { seriesRef?: unknown }).seriesRef)) used.push("lines[].seriesRef");
     if (used.length)
       return fail(
@@ -4456,14 +4480,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const extras = [...new Set(lines.flatMap((l) => RECEIPT_EXTRAS.filter((k) => l[k] !== undefined)))];
         const tradeBase = extras.length > 0 && (await tradeSalesSet(conn, "purchase")) !== undefined;
         if (tradeBase) {
-          // УТ: номер ГТД — поле строки приобретения (живая utm, 17.12.2026); страна — у самого номера ГТД
-          // (create_customs_declaration), характеристики в тестовой базе не опубликованы.
-          const other = extras.filter((k) => k !== "customsDeclaration");
-          if (other.length)
+          // УТ: номер ГТД — поле строки приобретения (живая utm, 17.12.2026); страна — у самого номера ГТД.
+          if (extras.includes("country"))
             return fail(
-              `Параметры строки ${other.join(", ")} в Управлении торговлей не поддержаны: страна происхождения — у ` +
-                "номера ГТД (write.catalog.create_customs_declaration с country), характеристики коннектор в УТ пока " +
-                "не записывает. Ничего не записано.",
+              "Параметр строки country в Управлении торговлей не поддержан: страна происхождения — у номера ГТД " +
+                "(write.catalog.create_customs_declaration с country). Ничего не записано.",
             );
           const keyed = [];
           for (const [i, l] of lines.entries()) {
@@ -4487,8 +4508,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           if (trade) return trade;
         }
         // Бухгалтерия: характеристик нет; ГТД и страна — поля строки «Товары» поступления.
-        if (extras.includes("characteristicRef"))
-          return fail("characteristicRef: в Бухгалтерии характеристик номенклатуры нет. Ничего не записано.");
+        refuseBpCharacteristics(lines);
         const bpExtras = new Map<object, Record<string, string>>();
         for (const [i, l] of lines.entries()) {
           const row: Record<string, string> = {};
@@ -5272,7 +5292,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Новый полный набор строк (заменяет прежние). В Бухгалтерии строка сохраняет прежние содержание, " +
               "субконто и счета доходов и расходов, если номенклатура встречается в документе один раз и content и счета " +
-              "в строке не заданы; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно",
+              "в строке не заданы; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно. " +
+              "В Управлении торговлей у товара с характеристикой укажите characteristicRef: без него — отказ",
           ),
         confirm: confirmField,
       }),
@@ -5297,6 +5318,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               await patchOrPreview(conn, entitySet, ref, f, confirm),
             ),
           );
+        refuseBpCharacteristics(lines);
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         // Отказ по виду документа — раньше совета отменить проведение: иначе пользователь распровёл бы документ впустую.
         const refusal = purchaseEditRefusal(entitySet, info, lines);
@@ -5348,12 +5370,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Управление торговлей, только перемещение: Ref_Key серии номенклатуры, если вид номенклатуры ведёт серии",
           ),
+        characteristicRef: characteristicRefField,
       }),
     )
     .min(1)
     .describe("Позиции документа");
   /** Серии — только в Управлении торговлей: в Бухгалтерии их некуда записать. */
-  const noSeries = (lines: Array<{ seriesRef?: string | undefined }>) => {
+  const noSeries = (lines: Array<CharacteristicLine & { seriesRef?: string | undefined }>) => {
+    refuseBpCharacteristics(lines);
     if (lines.some((l) => l.seriesRef))
       throw new InputError("seriesRef поддерживается только в Управлении торговлей. Ничего не записано.");
   };
@@ -5910,6 +5934,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .array(
             z.object({
               nomenclatureRef: z.string().describe("Ref_Key номенклатуры"),
+              characteristicRef: characteristicRefField,
               factQuantity: z.number().nonnegative().describe("Фактическое количество"),
               accountingQuantity: z.number().nonnegative().describe("Количество по учёту"),
               price: z.number().nonnegative().default(0).describe("Цена (для оценки)"),
@@ -5935,6 +5960,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             comment,
             lines: lines.map((l) => ({
               nomenclatureRef: l.nomenclatureRef,
+              characteristicRef: l.characteristicRef,
               quantity: l.factQuantity,
               accountingQuantity: l.accountingQuantity,
               price: l.price,
@@ -5953,6 +5979,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             { organization, warehouse: await tradeWarehouse(conn, warehouse), date, comment, lines },
             confirm,
           );
+        refuseBpCharacteristics(lines);
         const set = await requireEntity(
           conn,
           WRITE_DOCUMENTS.inventory,
@@ -6035,6 +6062,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               await patchLinesOrPreview(conn, entitySet, ref, f, confirm, { section: "Товары", ...c }),
             ),
           );
+        refuseBpCharacteristics([line]);
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
         const refusal = purchaseEditRefusal(entitySet, info, [line]);
         if (refusal) return fail(refusal);

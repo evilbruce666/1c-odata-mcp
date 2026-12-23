@@ -3,13 +3,24 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
+import { resolveNames } from "../odata/accounting.js";
 import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
 import { tradeWriting } from "../odata/configuration.js";
 import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import { partnerOf } from "./trade-counterparty.js";
-import { orderedWarehouses, seriesSavedNote } from "./trade-warehouse.js";
+import {
+  CHARACTERISTICS_SET,
+  characteristicField,
+  characteristicNotes,
+  characteristicOf,
+  namesCharacteristic,
+  refuseLostCharacteristics,
+  seriesWithout,
+  withNotes,
+} from "./characteristic.js";
+import { orderedWarehouses, rowsSavedNote, seriesSavedNote } from "./trade-warehouse.js";
 import { FOREIGN_NOTE, settlementInDocCurrency } from "./trade-money.js";
 import { invoicesOnBasisNote } from "../odata/invoice-duplicates.js";
 
@@ -80,6 +91,7 @@ export interface SalesLine {
   vatRate: string;
   content?: string | undefined;
   seriesRef?: string | undefined;
+  characteristicRef?: string | undefined;
   /** Поступление: Ref_Key номера ГТД строки (найден по customsDeclaration в create_purchase). */
   customsDeclarationKey?: string | undefined;
 }
@@ -129,6 +141,7 @@ function rows(
     return {
       LineNumber: i + 1,
       Номенклатура_Key: refGuid(l.nomenclatureRef),
+      ...characteristicField(l.characteristicRef),
       Количество: l.quantity,
       ...(opts.services ? {} : { КоличествоУпаковок: l.quantity }),
       Цена: l.price,
@@ -151,6 +164,7 @@ function rows(
           Серии: series.map((l, i) => ({
             LineNumber: i + 1,
             Номенклатура_Key: refGuid(l.nomenclatureRef),
+            ...characteristicField(l.characteristicRef),
             Серия_Key: refGuid(l.seriesRef!),
             Количество: l.quantity,
             ...(opts.warehouse ? { Склад_Key: opts.warehouse } : {}),
@@ -347,9 +361,15 @@ async function orderToShip(conn: Connection, orderRef: string, party: ShipmentPa
 export function linkOrderRows(rows: Row[], order: OrderToShip): Row[] {
   const free = [...order.rows];
   // Пустая характеристика — и отсутствующее поле, и пустой GUID строки заказа.
-  const key = (r: Row) => `${low(r["Номенклатура_Key"])}|${low(refOrEmpty(r["Характеристика_Key"]))}`;
+  const key = (r: Row) => `${low(r["Номенклатура_Key"])}|${characteristicOf(r)}`;
   return rows.map((r) => {
     const i = free.findIndex((o) => key(o) === key(r));
+    const other = order.rows.filter((o) => low(o["Номенклатура_Key"]) === low(r["Номенклатура_Key"]));
+    if (i < 0 && other.length && !other.some((o) => key(o) === key(r)))
+      refuse(
+        `Позиция ${String(r["Номенклатура_Key"])} ${characteristicOf(r) ? `с характеристикой ${characteristicOf(r)}` : "без характеристики"} в заказе клиента не найдена, там она — ` +
+          `${[...new Set(other.map((o) => characteristicOf(o) || "без характеристики"))].join(", ")}: укажите characteristicRef строки как в заказе.`,
+      );
     if (i < 0)
       refuse(
         `Позиции ${String(r["Номенклатура_Key"])} нет в заказе клиента (или она уже сопоставлена другой строке): реализация по заказу отгружает только его строки.`,
@@ -368,7 +388,43 @@ export function linkOrderRows(rows: Row[], order: OrderToShip): Row[] {
   });
 }
 
+/**
+ * Характеристики из заказа для строк реализации, где они не указаны: у товара в заказе ровно одна строка — выбирать не
+ * из чего. Строк несколько — не угадываем (linkOrderRows откажет или сопоставит строку без характеристики).
+ * taken — какие строки получили характеристику из заказа.
+ */
+export function withOrderCharacteristics(
+  lines: readonly SalesLine[],
+  order: Pick<OrderToShip, "rows">,
+): { lines: SalesLine[]; taken: Set<SalesLine> } {
+  const taken = new Set<SalesLine>();
+  const out = lines.map((l) => {
+    if (l.characteristicRef) return l;
+    const own = order.rows.filter((r) => low(r["Номенклатура_Key"]) === low(refGuid(l.nomenclatureRef)));
+    const characteristicRef = own.length === 1 ? characteristicOf(own[0]!) : "";
+    if (!characteristicRef) return l;
+    const filled = { ...l, characteristicRef };
+    taken.add(filled);
+    return filled;
+  });
+  return { lines: out, taken };
+}
+
 const DAY = (d: string) => `${d.slice(0, 10)}T00:00:00`;
+
+const orderedName = (names: Map<string, string>, ref: string) => {
+  const name = [...names].find(([k]) => low(k) === low(ref))?.[1];
+  return name ? `«${name}» (${ref})` : ref;
+};
+
+/** Характеристики строк: проверка и заметки. У услуг без них карточки не читаем — напоминать не о чем. */
+const lineNotes = async (
+  conn: Connection,
+  set: string,
+  lines: readonly SalesLine[],
+  services: boolean,
+): Promise<string[]> =>
+  !lines.length || (services && !namesCharacteristic(lines)) ? [] : characteristicNotes(conn, set, lines);
 
 /** Создание документа продаж или закупок УТ. */
 export async function createTradeSales(
@@ -477,6 +533,10 @@ export async function createTradeSales(
   // Счёт клиенту в УТ — сумма и график оплаты, без строк товаров.
   if (kind === "invoice") {
     const lines = input.lines ?? [];
+    if (namesCharacteristic(lines))
+      refuse(
+        "characteristicRef: счёт клиенту в Управлении торговлей хранит только сумму, без строк товаров — характеристику записать некуда. Уберите её.",
+      );
     const total = round2(lines.reduce((a, l) => a + l.quantity * l.price, 0));
     if (!(total > 0)) refuse("Счёт клиенту: сумма по строкам должна быть больше нуля.");
     Object.assign(head, {
@@ -518,7 +578,9 @@ export async function createTradeSales(
     return createCore(conn, set, head, confirm, notes, () => undefined);
   }
 
-  const lines = input.lines ?? [];
+  const { lines, taken } = order
+    ? withOrderCharacteristics(input.lines ?? [], order)
+    : { lines: input.lines ?? [], taken: new Set<SalesLine>() };
   if (!lines.length) refuse("Укажите строки документа (lines).");
   const goods = !input.services;
   if (goods && !input.warehouse) refuse("Укажите склад (warehouse).");
@@ -541,6 +603,28 @@ export async function createTradeSales(
     if (v.note) notes.push(v.note);
   } else if (input.vatTaxation) head["НалогообложениеНДС"] = input.vatTaxation;
 
+  // У взятых из заказа проверять нечего: заказ проведён с ними.
+  notes.push(
+    ...(await lineNotes(
+      conn,
+      set,
+      lines.filter((l) => !taken.has(l)),
+      input.services ?? false,
+    )),
+  );
+  if (taken.size) {
+    const names = await resolveNames(
+      conn,
+      CHARACTERISTICS_SET,
+      [...taken].map((l) => l.characteristicRef!),
+    );
+    notes.push(
+      `Характеристика не была указана — взята из заказа клиента: ${[...taken]
+        .slice(0, 10)
+        .map((l) => `${l.nomenclatureRef} — ${orderedName(names, l.characteristicRef!)}`)
+        .join(", ")}${taken.size > 10 ? ` и ещё ${taken.size - 10}` : ""}.`,
+    );
+  }
   const rates = await rateRefs(conn, lines);
   if (head["НалогообложениеНДС"] === "ПродажаОблагаетсяНДС" && lines.some((l) => l.vatRate === "БезНДС"))
     notes.push("Организация продаёт с НДС, а у строк ставка «Без НДС» — проверьте vatRate.");
@@ -602,7 +686,7 @@ export async function createTradeSales(
   const result = await createCore(conn, set, head, confirm, notes, (created) => {
     asInvoice =
       kind === "customerOrder" && created["ЭтоЗаказКакСчет"] === true && head["Статус"] !== "НеСогласован";
-    return seriesSavedNote(sent, created);
+    return rowsSavedNote(sent, built.Товары, created);
   });
   return asInvoice ? orderAsInvoice(conn, set, result, input.status) : result;
 }
@@ -690,6 +774,9 @@ const cents = (n: number) => Math.round(n * 100);
 const low = (v: unknown) => String(v ?? "").toLowerCase();
 /** Непустая ссылка или "" (пустой GUID — тоже ""). */
 const refOrEmpty = (v: unknown) => (v && !/^0{8}-/.test(String(v)) ? String(v) : "");
+/** Ключ сверки склада: склад, товар и характеристика, если она есть. */
+const stockKey = (r: ODataEntity) =>
+  [low(r["Склад_Key"]), low(r["Номенклатура_Key"]), characteristicOf(r)].filter(Boolean).join(" ");
 const empty = (v: unknown) => !v || /^0{8}-/.test(String(v));
 
 /**
@@ -752,12 +839,12 @@ export async function verifySalesMovements(
       const want = new Map<string, number>();
       for (const r of (doc["Товары"] as ODataEntity[] | undefined) ?? []) {
         if (empty(r["Склад_Key"]) || services.has(low(r["Номенклатура_Key"]))) continue;
-        const k = `${low(r["Склад_Key"])} ${low(r["Номенклатура_Key"])}`;
+        const k = stockKey(r);
         want.set(k, (want.get(k) ?? 0) + qty(Number(r["Количество"] ?? 0)));
       }
       const got = new Map<string, number>();
       for (const r of found[STOCK]!) {
-        const k = `${low(r["Склад_Key"])} ${low(r["Номенклатура_Key"])}`;
+        const k = stockKey(r);
         const sign = r["RecordType"] === spec.stock ? 1 : -1;
         got.set(k, (got.get(k) ?? 0) + sign * qty(Number(r["ВНаличии"] ?? 0)));
       }
@@ -780,18 +867,25 @@ export async function verifySalesMovements(
         const amount = cents(Number(doc["СуммаДокумента"] ?? 0));
         if (sum !== amount) mismatches.push(`${party.register}: ${sum / 100}, в документе ${amount / 100}`);
       }
-      if (!ordered.length)
-        for (const s of (doc["Серии"] as ODataEntity[] | undefined) ?? []) {
+      if (!ordered.length) {
+        const records = found[SERIES_REG]!;
+        // Одна серия у двух характеристик — две строки документа. Есть ли характеристика в регистре, видно по записям:
+        // в снимках схем этого регистра нет.
+        const byCharacteristic = records.some((r) => "Характеристика_Key" in r);
+        const key = (r: ODataEntity) =>
+          [low(r["Серия_Key"]), byCharacteristic ? characteristicOf(r) : ""].filter(Boolean).join(" ");
+        const sum = (list: readonly ODataEntity[]) => {
+          const m = new Map<string, number>();
+          for (const r of list) m.set(key(r), (m.get(key(r)) ?? 0) + qty(Number(r["Количество"] ?? 0)));
+          return m;
+        };
+        const got = sum(records);
+        for (const [k, n] of sum((doc["Серии"] as ODataEntity[] | undefined) ?? [])) {
           compared++;
-          const n = found[SERIES_REG]!.filter((r) => low(r["Серия_Key"]) === low(s["Серия_Key"])).reduce(
-            (a, r) => a + qty(Number(r["Количество"] ?? 0)),
-            0,
-          );
-          if (n !== qty(Number(s["Количество"] ?? 0)))
-            mismatches.push(
-              `серия ${low(s["Серия_Key"])}: в регистре серий ${n / 1000}, в документе ${Number(s["Количество"])}`,
-            );
+          const g = got.get(k) ?? 0;
+          if (g !== n) mismatches.push(`серия ${k}: в регистре серий ${g / 1000}, в документе ${n / 1000}`);
         }
+      }
     }
     const matched = !mismatches.length;
     if (ordered.length)
@@ -896,13 +990,19 @@ function totals(doc: ODataEntity, rowsAfter: Row[]): Row | string {
 }
 
 /** Новые строки по позициям — той же сборкой, что при создании; основание возврата — как у документа. */
-async function builtRows(conn: Connection, kind: SalesKind, doc: ODataEntity, lines: readonly SalesLine[]) {
+async function builtRows(
+  conn: Connection,
+  kind: SalesKind,
+  doc: ODataEntity,
+  lines: readonly SalesLine[],
+): Promise<ReturnType<typeof rows> & { notes: string[] }> {
   const warehouse = empty(doc["Склад_Key"]) ? undefined : String(doc["Склад_Key"]);
   // Склады в строках разные, в шапке пусто (документ заведён в 1С): склад новой строки не угадать (ревью выпуска 5).
   if (!warehouse && rowsOf(doc, "Товары").some((r) => !empty(r["Склад_Key"])))
     refuse(
       "Склад в шапке документа не указан, а у строк он свой: какой склад у новой строки, коннектор не знает. Измените строки в 1С.",
     );
+  const notes = await lineNotes(conn, SALES_DOCS[kind], lines, !warehouse);
   const built = rows(lines, await rateRefs(conn, lines), {
     priceIncludesVat: doc["ЦенаВключаетНДС"] !== false,
     warehouse,
@@ -920,7 +1020,7 @@ async function builtRows(conn: Connection, kind: SalesKind, doc: ODataEntity, li
       ДокументРеализации: first["ДокументРеализации"],
       ДокументРеализации_Type: first["ДокументРеализации_Type"],
     }));
-  return built;
+  return { ...built, notes };
 }
 
 export type SalesLineOp =
@@ -951,13 +1051,17 @@ export async function editTradeSalesLines(
   const series = rowsOf(doc, "Серии");
   let next: Row[];
   let nextSeries: Row[] | undefined;
+  let notes: string[] = [];
   if (edit.op === "replace") {
+    await refuseLostCharacteristics(conn, before, edit.lines);
     const b = await builtRows(conn, kind, doc, edit.lines);
     next = b.Товары;
+    notes = b.notes;
     nextSeries = b.Серии ?? (series.length ? [] : undefined);
   } else if (edit.op === "add") {
     const b = await builtRows(conn, kind, doc, [edit.line]);
     next = renumber([...before, ...b.Товары]);
+    notes = b.notes;
     nextSeries = b.Серии ? renumber([...series, ...b.Серии]) : undefined;
   } else {
     if (edit.lineNumber > before.length) refuse(`В документе всего ${before.length} строк(и).`);
@@ -965,19 +1069,17 @@ export async function editTradeSalesLines(
     next = renumber(before.filter((_, i) => i + 1 !== edit.lineNumber));
     if (!next.length)
       refuse("Нельзя удалить последнюю строку — в документе должна остаться хотя бы одна позиция.");
-    const item = low(removed["Номенклатура_Key"]);
-    if (series.some((s) => low(s["Номенклатура_Key"]) === item)) {
-      if (next.some((r) => low(r["Номенклатура_Key"]) === item))
-        refuse(
-          "У этой позиции есть серии, а сама позиция — ещё в другой строке: какие серии убрать, не определить. Замените строки целиком.",
-        );
-      nextSeries = renumber(series.filter((s) => low(s["Номенклатура_Key"]) !== item));
-    }
+    const left = seriesWithout(series, removed, next);
+    if (left === "ambiguous")
+      return refuse(
+        "У этой позиции есть серии, а сама позиция — ещё в другой строке: какие серии убрать, не определить. Замените строки целиком.",
+      );
+    if (left) nextSeries = renumber(left);
   }
   const t = totals(doc, next);
   if (typeof t === "string") refuse(t);
   const fields: Row = { Товары: next, ...(t as Row), ...(nextSeries ? { Серии: nextSeries } : {}) };
-  return patch(fields, { before: before.length, expected: next.length });
+  return withNotes(await patch(fields, { before: before.length, expected: next.length }), notes);
 }
 
 /** Поля шапки документов продаж и закупок УТ, которые можно менять и задавать копии. */

@@ -277,7 +277,7 @@ const base = { organization: "ТЕСТ", counterpartyRef: CP, warehouse: "Осн
 const payloadOf = (r: { sc: Record<string, unknown> }) => r.sc["payload"] as Record<string, unknown>;
 
 describe("приобретение УТ: номер ГТД в строке (живая utm, 17.12.2026)", () => {
-  it("customsDeclaration — НомерГТД_Key строки; страна и характеристика — отказ без записи", async () => {
+  it("customsDeclaration — НомерГТД_Key строки; страна и чужая характеристика — отказ без записи", async () => {
     const s = setup();
     const r = await s.call(PUR, {
       ...base,

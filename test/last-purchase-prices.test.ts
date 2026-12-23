@@ -131,6 +131,8 @@ async function setup({
         }
         if (q.base === "Catalog_Партнеры") return byRefs(PARTNERS, filter);
         if (q.base === "Catalog_Номенклатура") return byRefs(itemRows, filter);
+        if (q.base === "Catalog_ХарактеристикиНоменклатуры")
+          return byRefs([{ Ref_Key: CH(1), Description: "Красный" }], filter);
         return undefined;
       },
     },
@@ -179,6 +181,7 @@ describe("get_last_purchase_prices: последняя подходящая за
       {
         item: "Товар 1",
         itemRef: I(1),
+        characteristic: "Красный",
         characteristicRef: CH(1),
         price: 120,
         priceExVat: 100,

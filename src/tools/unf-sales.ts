@@ -10,6 +10,7 @@ import { EMPTY_REF } from "../odata/pricing.js";
 import { and, buildQuery, odataGuid } from "../odata/query.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
 import { fail } from "./_shared.js";
+import { NO_CHARACTERISTICS_RETAIL, namesCharacteristic } from "./characteristic.js";
 import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.js";
 
 /**
@@ -421,6 +422,7 @@ export async function createUnfGoods(
   confirm: boolean,
 ): Promise<CallToolResult> {
   const spec = SPEC[kind];
+  if (kind !== "purchase" && namesCharacteristic(input.lines)) return fail(NO_CHARACTERISTICS_RETAIL);
   if (input.lines.some((l) => l.seriesRef))
     return fail(
       "Серии в накладных Розницы коннектор пока не записывает: уберите seriesRef. Ничего не записано.",

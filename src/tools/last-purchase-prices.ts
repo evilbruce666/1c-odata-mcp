@@ -9,6 +9,7 @@ import { localToday } from "../odata/settlements-aging.js";
 import { normRef } from "../odata/supplier-orders.js";
 import { getLastPurchasePricesResultSchema } from "../schemas/output.js";
 import { databaseField, guard, ok } from "./_shared.js";
+import { CHARACTERISTICS_SET } from "./characteristic.js";
 
 const GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -25,7 +26,7 @@ export function registerLastPurchasePricesTools(server: McpServer, ctx: ServerCo
         "по каждой позиции из items — последняя закупка по регистру «Закупки». Поля: price — цена за единицу с НДС " +
         "(сумма записи / количество), priceExVat — без НДС, quantity — количество в этой записи, date — день закупки, " +
         "partner — поставщик (партнёр), documentRef и documentType — документ-основание, operation — хозяйственная " +
-        "операция; у позиции с характеристикой — characteristicRef. Берётся самая поздняя запись с положительными " +
+        "операция; у позиции с характеристикой — characteristic и characteristicRef. Берётся самая поздняя запись с положительными " +
         "количеством и суммой и без сторно; при равном моменте — с большим количеством, затем по документу и номеру " +
         "строки. Записи с нулевой суммой (приём на комиссию, безвозмездное поступление) и сторно цену не задают: " +
         "они пропускаются, их число — skippedZero, с пояснением в note. Позиция без подходящей закупки за период — " +
@@ -33,7 +34,7 @@ export function registerLastPurchasePricesTools(server: McpServer, ctx: ServerCo
         "целиком не читаем), to — конец (включительно): «цена на дату». Это фактические поступления, а не вид цен " +
         "«Закупочные цены» — тот отдаёт get_prices. Запросов к 1С: регистр — один на каждые " +
         `${LAST_PRICE_BATCH} позиций, названия номенклатуры и партнёров — по запросу на справочник на каждые 20 ` +
-        "найденных. В Бухгалтерии регистра «Закупки» нет — отказ.",
+        "найденных (характеристики — только если они есть). В Бухгалтерии регистра «Закупки» нет — отказ.",
       inputSchema: z.object({
         database: databaseField,
         items: z
@@ -88,6 +89,12 @@ export function registerLastPurchasePricesTools(server: McpServer, ctx: ServerCo
             ? await resolveNames(conn, partnerSet, partnerRefs)
             : new Map<string, string>();
 
+        const charRefs = [...found.values()].flatMap((f) => f.characteristicRef ?? []);
+        const charNames =
+          charRefs.length && available.has(CHARACTERISTICS_SET)
+            ? await resolveNames(conn, CHARACTERISTICS_SET, charRefs)
+            : new Map<string, string>();
+
         const rows = [];
         const notFound: string[] = [];
         for (const [key, ref] of wanted) {
@@ -99,6 +106,9 @@ export function registerLastPurchasePricesTools(server: McpServer, ctx: ServerCo
           rows.push({
             item: itemNames.get(f.itemRef) ?? f.itemRef,
             itemRef: f.itemRef,
+            ...(f.characteristicRef && charNames.get(f.characteristicRef)
+              ? { characteristic: charNames.get(f.characteristicRef)! }
+              : {}),
             ...(f.characteristicRef ? { characteristicRef: f.characteristicRef } : {}),
             price: f.price,
             priceExVat: f.priceExVat,

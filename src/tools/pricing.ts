@@ -36,6 +36,14 @@ import { localToday } from "../odata/settlements-aging.js";
 import { AggregateOverflowError } from "../odata/aggregate.js";
 import { currentWriteOperationId } from "../odata/write-operation-context.js";
 import { createResultSchema, getPricesResultSchema } from "../schemas/output.js";
+import { resolveNames } from "../odata/accounting.js";
+import type { ODataEntity } from "../types/odata.js";
+import {
+  CHARACTERISTICS_SET,
+  PRICE_CHARACTERISTIC,
+  PRICE_CHARACTERISTICS_SET,
+  requireOwnCharacteristics,
+} from "./characteristic.js";
 import { MAX_RESPONSE_CHARS, databaseField, fitToChars, guard, ok, renderJson } from "./_shared.js";
 import { confirmField, createCore } from "./write.js";
 import type { PreviewView } from "./preview-view.js";
@@ -84,6 +92,22 @@ const moment = (v: string) => (v.length === 10 ? `${v}T00:00:00` : v);
 const clean = (ref: string) => ref.replace(/[{}]/g, "").toLowerCase();
 const decimals = (n: number) => (String(n).split(".")[1] ?? "").length;
 
+const priceLines = (lines: ReadonlyArray<{ itemRef: string; characteristicRef?: string | undefined }>) =>
+  lines.map((l) => ({ nomenclatureRef: l.itemRef, characteristicRef: l.characteristicRef }));
+
+/** Характеристика для ценообразования по характеристике номенклатуры; не заполнена — цену 2.5 записать некуда. */
+function priceCharacteristic(own: Map<string, ODataEntity>, ref: string): string {
+  const c = own.get(clean(ref));
+  const price = String(c?.[PRICE_CHARACTERISTIC] ?? "");
+  if (!price || price === EMPTY_REF)
+    throw new InputError(
+      `Ценообразование 2.5: у характеристики «${String(c?.["Description"] ?? ref)}» не заполнена характеристика для ` +
+        "ценообразования, а цены ведутся по ней. Запишите характеристику в 1С (она заполнит её по настройке вида " +
+        "номенклатуры) или уберите characteristicRef — цена будет общей для позиции. Ничего не записано.",
+    );
+  return clean(price);
+}
+
 /** Добавить поля к ответу createCore: и в structuredContent, и в текст. */
 function withFields(result: Awaited<ReturnType<typeof createCore>>, extra: Record<string, unknown>) {
   if (result.isError || !result.structuredContent) return result;
@@ -110,6 +134,7 @@ interface PriceRow {
   ref: string;
   article?: string;
   characteristicRef?: string;
+  characteristic?: string;
   current: number | null;
   currentSince?: string;
   price: number;
@@ -273,7 +298,9 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
                 .trim()
                 .regex(GUID, "Ref_Key характеристики (GUID)")
                 .optional()
-                .describe("Характеристика, если цены по характеристикам"),
+                .describe(
+                  "Характеристика, если цены по характеристикам: Ref_Key из read.catalog.list_items с withCharacteristics",
+                ),
             }),
           )
           .min(1)
@@ -293,7 +320,7 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
       }),
       outputSchema: createResultSchema,
     },
-    ({ database, priceKind, lines, date, mechanism, comment, responsibleRef, confirm }) =>
+    ({ database, priceKind, lines: input, date, mechanism, comment, responsibleRef, confirm }) =>
       guard("write.pricing.create_price_setting", async () => {
         const conn = ctx.db(database);
         // Ответственный — первым: неверная ссылка не должна ждать разбора вида цен и строк.
@@ -319,7 +346,7 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
               }
             : MECHANISMS[mech];
         const kinds = mech === "unf" ? await readUnfPriceKinds(conn) : await readPriceKinds(conn, mech);
-        if (!s.characteristic && lines.some((l) => l.characteristicRef))
+        if (!s.characteristic && input.some((l) => l.characteristicRef))
           throw new InputError("В этой базе цены задаются без характеристик: уберите characteristicRef.");
         const kind = resolvePriceKind(priceKind, kinds);
         if (kind.deleted) throw new InputError(`Вид цен «${kind.name}» помечен на удаление.`);
@@ -334,6 +361,15 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
         const at = moment(date ?? localNow(previewedAt ? new Date(previewedAt) : undefined));
 
         // Строки: повтор позиции и характеристики, цены с лишними знаками — отказ на входе.
+        // Характеристика: принадлежит позиции (УТ, КА, ERP; в Рознице — как раньше). Ценообразование 2.5 ведёт цены по
+        // другому справочнику — характеристике для ценообразования, на которую ссылается сама характеристика.
+        const own = mech === "unf" ? new Map() : await requireOwnCharacteristics(conn, priceLines(input));
+        const lines = input.map((l) => ({
+          ...l,
+          ...(mech === "2.5" && l.characteristicRef
+            ? { characteristicRef: priceCharacteristic(own, l.characteristicRef) }
+            : {}),
+        }));
         const seen = new Set<string>();
         for (const l of lines) {
           const key = priceKey({
@@ -342,7 +378,13 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
             kindRef: kind.ref,
           });
           if (seen.has(key))
-            throw new InputError(`Позиция ${l.itemRef} повторяется в строках: одна цена на позицию.`);
+            throw new InputError(
+              `Позиция ${l.itemRef} повторяется в строках: одна цена на позицию${
+                mech === "2.5" && l.characteristicRef
+                  ? " и характеристику для ценообразования (у нескольких характеристик она бывает общей)"
+                  : ""
+              }.`,
+            );
           seen.add(key);
           if (decimals(l.price) > 2)
             throw new InputError(`Цена ${l.price} — больше двух знаков после запятой.`);
@@ -402,7 +444,10 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
             laterByKey.set(k, r.period);
         }
 
-        const prices: PriceRow[] = lines.map((l) => {
+        const prices: PriceRow[] = lines.map((l, i) => {
+          // В ответе — характеристика, которую назвали во входе; ключ и строка документа — с характеристикой механизма.
+          const given = input[i]!.characteristicRef;
+          const characteristic = given && own.get(clean(given))?.["Description"];
           const key = priceKey({
             itemRef: clean(l.itemRef),
             characteristicRef: l.characteristicRef && clean(l.characteristicRef),
@@ -414,7 +459,8 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
             item: a?.name ?? l.itemRef,
             ref: clean(l.itemRef),
             ...(a?.article ? { article: a.article } : {}),
-            ...(l.characteristicRef ? { characteristicRef: clean(l.characteristicRef) } : {}),
+            ...(given ? { characteristicRef: clean(given) } : {}),
+            ...(characteristic ? { characteristic: String(characteristic) } : {}),
             ...(was ? { current: was.price, currentSince: was.period } : { current: null }),
             price: l.price,
             ...(was ? { change: Math.round((l.price - was.price) * 100) / 100 } : {}),
@@ -580,6 +626,17 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
           for (const [ref, a] of await readPageAttributes(conn, nomSet, unread)) attributes.set(ref, a);
         }
         const notes = await selectionNotes(conn, nomSet, sel, { group, groups: groupList, query }, "цены");
+        const charSet = mech === "2.5" ? PRICE_CHARACTERISTICS_SET : CHARACTERISTICS_SET;
+        const charRefs = page.flatMap((l) => l.characteristicRef ?? []);
+        const charNames =
+          charRefs.length && (await conn.available()).has(charSet)
+            ? await resolveNames(conn, charSet, charRefs)
+            : new Map<string, string>();
+        if (mech === "2.5" && charRefs.length)
+          notes.push(
+            "characteristicRef здесь — характеристика для ценообразования, другой справочник: в строки документов и " +
+              "цен берите характеристику номенклатуры (read.catalog.list_items с withCharacteristics).",
+          );
         if (mech === "2.5") notes.push("Ценообразование 2.5: чтение цен на живой базе не проверено.");
         if (mech === "unf")
           notes.push(
@@ -600,7 +657,12 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
               ref: r.itemRef,
               ...(a?.article ? { article: a.article } : {}),
               ...(r.characteristicRef && r.characteristicRef !== EMPTY_REF
-                ? { characteristicRef: r.characteristicRef }
+                ? {
+                    ...(charNames.get(r.characteristicRef)
+                      ? { characteristic: charNames.get(r.characteristicRef)! }
+                      : {}),
+                    characteristicRef: r.characteristicRef,
+                  }
                 : {}),
               priceKind: kindName.get(r.kindRef)!,
               priceKindRef: r.kindRef,

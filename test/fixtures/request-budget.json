@@ -17,7 +17,7 @@
   "read.analytics.get_open_supplier_orders": 6,
   "read.analytics.get_partner_settlements": 3,
   "read.analytics.get_payments_breakdown": 4,
-  "read.analytics.get_prices": 3,
+  "read.analytics.get_prices": 4,
   "read.analytics.get_purchases_breakdown": 2,
   "read.analytics.get_purchases_report": 1,
   "read.analytics.get_sales": 1,
