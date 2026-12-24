@@ -208,6 +208,9 @@
               "additionalProperties": false
             }
           },
+          "passwordNotice": {
+            "type": "string"
+          },
           "readOnly": {
             "type": "boolean"
           },

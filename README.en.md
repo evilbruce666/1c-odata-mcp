@@ -70,6 +70,10 @@ Reference — [docs/TOOLS.md](docs/TOOLS.md), all parameters — [docs/TOOLS-REF
 }
 ```
 
+The password does not have to stay in this file. On macOS, drop the `ODATA_PASSWORD` line: the connector asks for it in a
+dialog and keeps it in the Keychain. On Windows and Linux run `npx -y 1c-odata-mcp login --config "<config file>"`. Already
+have a password in the config? `npx -y 1c-odata-mcp migrate` moves it for you.
+
 `TOOLS_PROFILE=read` exposes only the read tools: less for the model to read. It is not the write guard — writing stays
 off until you set `READ_ONLY=false` and mark the database writable ([docs/WRITE.md](docs/WRITE.md)). On Windows, if the client cannot start `npx`, use
 `"command": "cmd", "args": ["/c", "npx", "-y", "1c-odata-mcp"]`.

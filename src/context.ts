@@ -1,5 +1,5 @@
 import type { Behavior, ConnectionConfig, RuntimeConfig } from "./config/env.js";
-import { ODataClient } from "./odata/client.js";
+import { ODataClient, type ClientTools } from "./odata/client.js";
 import { ODataError } from "./odata/errors.js";
 import type { MetadataMap } from "./types/odata.js";
 
@@ -13,7 +13,7 @@ export class Connection {
   readonly client: ODataClient;
   readonly regulatedCurrencySource: "database" | "global" | "default";
 
-  constructor(cfg: ConnectionConfig, behavior: Behavior) {
+  constructor(cfg: ConnectionConfig, behavior: Behavior, tools?: ClientTools) {
     this.cfg = cfg;
     this.behavior = {
       ...behavior,
@@ -22,7 +22,7 @@ export class Connection {
     this.regulatedCurrencySource = cfg.regulatedCurrencyCode
       ? "database"
       : (behavior.regulatedCurrencySource ?? (behavior.regulatedCurrencyCode ? "global" : "default"));
-    this.client = new ODataClient(cfg, this.behavior);
+    this.client = new ODataClient(cfg, this.behavior, tools);
   }
 
   getMetadata(): Promise<MetadataMap> {
@@ -42,12 +42,14 @@ export class Connection {
 export class ServerContext {
   readonly defaultName: string;
   readonly behavior: Behavior;
+  /** Пароль открытым текстом в файле приложения — для health_check; только у локального сервера. */
+  passwordNotice: (() => string | undefined) | undefined;
   private readonly map = new Map<string, Connection>();
 
-  constructor(rc: RuntimeConfig) {
+  constructor(rc: RuntimeConfig, tools?: ClientTools) {
     this.defaultName = rc.defaultName;
     this.behavior = rc.behavior;
-    for (const c of rc.connections) this.map.set(c.name, new Connection(c, rc.behavior));
+    for (const c of rc.connections) this.map.set(c.name, new Connection(c, rc.behavior, tools));
   }
 
   /** Подключение по имени; без имени — база по умолчанию. Бросает понятную ошибку. */

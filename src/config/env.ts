@@ -21,7 +21,12 @@ export interface ConnectionConfig {
   label?: string;
   baseUrl: string;
   username: string;
-  password: string;
+  /** Пароль из настроек. Без него — команда, хранилище ОС или окно (secrets/password.ts). */
+  password?: string | undefined;
+  /** Команда, которая печатает пароль (менеджер паролей). */
+  passwordCommand?: string | undefined;
+  /** Переменная пароля этой базы: ODATA_PASSWORD или ODATA_DB_<ИМЯ>_PASSWORD. */
+  passwordEnv?: string | undefined;
   /** Разрешена ли запись в эту базу (POST/PATCH). По умолчанию false. */
   writable: boolean;
   /** Переменная, которой включается запись в эту базу: ODATA_WRITABLE (одна база) или ODATA_DB_<ИМЯ>_WRITABLE. */
@@ -186,7 +191,9 @@ const ConnSchema = z.object({
     }, "должен быть без логина и пароля: задайте их в ODATA_USERNAME и ODATA_PASSWORD (ODATA_DB_<ИМЯ>_USERNAME и _PASSWORD для нескольких баз)")
     .transform(normalizeUrl),
   username: z.string({ error: "обязателен" }).min(1, "обязателен"),
-  password: z.string({ error: "обязателен" }).min(1, "обязателен"),
+  password: z.string().optional(),
+  passwordCommand: z.string().optional(),
+  passwordEnv: z.string().optional(),
   writable: z.preprocess((v) => v === true || v === "true", z.boolean()).default(false),
   writableEnv: z.string().optional(),
 });
@@ -207,7 +214,9 @@ function collectRawConnections(env: Env): Array<Record<string, unknown>> {
       label: env[`ODATA_DB_${tag}_LABEL`],
       baseUrl: env[key],
       username: env[`ODATA_DB_${tag}_USERNAME`],
-      password: env[`ODATA_DB_${tag}_PASSWORD`],
+      password: env[`ODATA_DB_${tag}_PASSWORD`] || undefined,
+      passwordCommand: nonblank(env[`ODATA_DB_${tag}_PASSWORD_COMMAND`]),
+      passwordEnv: `ODATA_DB_${tag}_PASSWORD`,
       writable: env[`ODATA_DB_${tag}_WRITABLE`],
       writableEnv: `ODATA_DB_${tag}_WRITABLE`,
       regulatedCurrencyCode: env[`ODATA_DB_${tag}_REGULATED_CURRENCY_CODE`],
@@ -222,7 +231,9 @@ function collectRawConnections(env: Env): Array<Record<string, unknown>> {
       label: env.ODATA_DB_LABEL,
       baseUrl: env.ODATA_BASE_URL,
       username: env.ODATA_USERNAME,
-      password: env.ODATA_PASSWORD,
+      password: env.ODATA_PASSWORD || undefined,
+      passwordCommand: nonblank(env.ODATA_PASSWORD_COMMAND),
+      passwordEnv: "ODATA_PASSWORD",
       writable: env.ODATA_WRITABLE,
       writableEnv: "ODATA_WRITABLE",
       accounting: nonblank(env.ODATA_ACCOUNTING_CONFIG),
@@ -364,7 +375,7 @@ export function parseConfig(env: Env): RuntimeConfig {
         const field = i.path.join(".");
         // Пустой логин или пароль — именем переменной, которую задать: «password обязателен» не говорит, где.
         const envName =
-          (field === "username" || field === "password") && typeof r.writableEnv === "string"
+          field === "username" && typeof r.writableEnv === "string"
             ? r.writableEnv.replace(/WRITABLE$/, field.toUpperCase())
             : undefined;
         issues.push(envName ? `база "${who}": не задан ${envName}` : `база "${who}": ${field} ${i.message}`);
@@ -376,6 +387,12 @@ export function parseConfig(env: Env): RuntimeConfig {
       continue;
     }
     seen.add(parsed.data.name);
+    const { password, passwordCommand, passwordEnv } = parsed.data;
+    if (password && passwordCommand)
+      issues.push(`база "${parsed.data.name}": ${passwordEnv} и ${passwordEnv}_COMMAND вместе не задаются`);
+    // У сетевого сервера нет ни экрана для окна, ни связки ключей пользователя: отказ при старте, а не на первом запросе.
+    if (!password && !passwordCommand && behaviorParsed.data?.MCP_TRANSPORT === "http")
+      issues.push(`база "${parsed.data.name}": не задан ${passwordEnv} (или ${passwordEnv}_COMMAND)`);
     connections.push(parsed.data);
   }
 

@@ -32,8 +32,8 @@
         },
         {
           "name": "ODATA_PASSWORD",
-          "description": "Password of the 1C user",
-          "isRequired": true,
+          "description": "Password of the 1C user. Optional: without it the connector uses the OS credential store (see docs)",
+          "isRequired": false,
           "isSecret": true,
           "format": "string"
         },

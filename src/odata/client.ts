@@ -14,6 +14,8 @@ import { loadMetadata } from "./metadata.js";
 import type { MetadataMap } from "../types/odata.js";
 import { uuidV1 } from "./uuid-v1.js";
 import { RequestLimiter } from "./limiter.js";
+import { PasswordSource, type PasswordTools } from "../secrets/password.js";
+import { basicAuth } from "../secrets/verify.js";
 import { callAbortError, callSignal, detachedFromCall, untilCallAborted } from "./call-context.js";
 
 /** Как часто перечитывать схему у долгоживущего процесса: после обновления 1С старая давала бы ложные отказы. */
@@ -30,8 +32,16 @@ const METADATA_BODY_TIMEOUT_MS = 180_000;
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
 
+export interface ClientTools extends PasswordTools {
+  /** 1С ответила успехом (вызывается один раз). */
+  onConnected?: (conn: ConnectionConfig) => void;
+}
+
 export class ODataClient {
-  private readonly authHeader: string;
+  /** Пароль из настроек известен сразу; иначе его находит passwords при первом запросе. */
+  private readonly authHeader: string | undefined;
+  private readonly passwords: PasswordSource | undefined;
+  private connected = false;
   private metaPromise: Promise<MetadataMap> | undefined;
   /** С какого момента схема считается устаревшей; undefined — обновление уже идёт или схемы нет. */
   private metaStaleAt: number | undefined;
@@ -45,10 +55,25 @@ export class ODataClient {
   constructor(
     private readonly conn: ConnectionConfig,
     private readonly behavior: Behavior,
+    private readonly tools: ClientTools = {},
   ) {
-    const token = Buffer.from(`${conn.username}:${conn.password}`).toString("base64");
-    this.authHeader = `Basic ${token}`;
+    if (conn.password) this.authHeader = basicAuth(conn.username, conn.password);
+    else this.passwords = new PasswordSource(conn, tools);
     this.limiter = new RequestLimiter(behavior.maxConcurrentRequests ?? 0, behavior.queueTimeoutMs ?? 30_000);
+  }
+
+  private async authorization(): Promise<string> {
+    return this.authHeader ?? untilCallAborted(this.passwords!.header());
+  }
+
+  /** Ответ 1С говорит, подошёл ли пароль: 401 — нет, 2xx — да. 403 и «нет прав» к паролю не относятся. */
+  private answered(status: number, authorization: string): void {
+    if (status === 401) this.passwords?.reject(authorization);
+    if (status < 200 || status > 299) return;
+    this.passwords?.accept();
+    if (this.connected) return;
+    this.connected = true;
+    this.tools.onConnected?.(this.conn);
   }
 
   getMetadata(): Promise<MetadataMap> {
@@ -179,6 +204,8 @@ export class ODataClient {
     // Отмена и лимит вызова — только чтению: обрыв отправленной записи оставил бы неизвестный исход.
     const signal = READ_METHODS.has(method) ? callSignal() : undefined;
 
+    const authorization = await this.authorization();
+
     let lastErr: ODataError | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (signal?.aborted) throw callAbortError();
@@ -196,7 +223,7 @@ export class ODataClient {
         const res = await fetch(url, {
           method,
           headers: {
-            Authorization: this.authHeader,
+            Authorization: authorization,
             Accept: "application/json",
             ...(body === undefined ? {} : { "Content-Type": "application/json" }),
             ...headers,
@@ -206,6 +233,7 @@ export class ODataClient {
         });
 
         const ms = Math.round(performance.now() - started);
+        this.answered(res.status, authorization);
         if (!res.ok) {
           const body = await res.text().catch(() => undefined);
           const err = fromHttpStatus(res.status, url, body, { method, path });
@@ -436,13 +464,14 @@ export class ODataClient {
     const url = this.url(path);
     const signal = callSignal();
     if (signal?.aborted) throw callAbortError();
+    const authorization = await this.authorization();
     const release = await this.acquire(signal);
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
     try {
       const res = await fetch(url, {
         method: "GET",
-        headers: { Authorization: this.authHeader },
+        headers: { Authorization: authorization },
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
       // 1С уже отвечает — дальше время уходит на передачу. Молчащая база по-прежнему отваливается по timeoutMs.
@@ -451,6 +480,7 @@ export class ODataClient {
         () => controller.abort(),
         Math.max(this.behavior.timeoutMs, METADATA_BODY_TIMEOUT_MS),
       );
+      this.answered(res.status, authorization);
       if (!res.ok) {
         const body = await res.text().catch(() => undefined);
         throw fromHttpStatus(res.status, url, body, { method: "GET", path });

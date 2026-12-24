@@ -25,7 +25,8 @@ function stub(body: string, status = 200, type = "application/xml") {
 }
 async function run(args: string[], env: Record<string, string> = {}) {
   const out: string[] = [];
-  const code = await runCheck(args, env, (l) => out.push(l));
+  // Хранилище пустое: тест не должен зависеть от связки ключей этого компьютера.
+  const code = await runCheck(args, env, (l) => out.push(l), { store: undefined });
   return { code, text: out.join("\n") };
 }
 afterEach(() => vi.unstubAllGlobals());
@@ -97,7 +98,7 @@ describe("--check по переменным окружения", () => {
     stub(BP30_METADATA_XML);
     const r = await run(["--check"], { ODATA_BASE_URL: ENV.ODATA_BASE_URL });
     expect(r.code).toBe(1);
-    expect(r.text).toContain("не задан ODATA_PASSWORD");
+    expect(r.text).toContain("не задан ODATA_USERNAME");
     expect(calls).toEqual([]);
   });
 
@@ -190,7 +191,7 @@ describe("--check --config: блок env из конфига приложени�
     );
     const r = await run(["--check", "--config", p], ENV);
     expect(r.code).toBe(1);
-    expect(r.text).toContain("не задан ODATA_PASSWORD");
+    expect(r.text).toContain("не задан ODATA_USERNAME");
   });
 
   // Ошибка разбора Node цитирует файл: при незакавыченном значении — вместе с паролем.

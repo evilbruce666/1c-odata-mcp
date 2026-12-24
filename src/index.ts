@@ -11,6 +11,9 @@ const HELP = `1c-odata-mcp — MCP-сервер для 1С:Предприяти�
 
   --check                    проверить подключение к 1С по переменным окружения
   --check --config <файл>    то же по блоку env из конфига приложения (claude_desktop_config.json, mcp.json)
+  login --config <файл>      ввести пароль 1С и сохранить его в хранилище системы (связка ключей, DPAPI, libsecret)
+  logout --config <файл>     удалить сохранённый пароль
+  migrate [--config <файл>]  перенести пароль из настроек приложения в хранилище системы, не вводя заново
   --version                  версия
   --help                     эта справка
 `;
@@ -31,6 +34,11 @@ if (args.includes("--version")) {
   process.env.MCP_LOG_STDERR = "1";
   const { runCheck } = await import("./cli/check.js");
   process.exitCode = await runCheck(args, env, (line) => process.stdout.write(`${line}\n`));
+} else if (args[0] === "login" || args[0] === "logout" || args[0] === "migrate") {
+  process.env.LOG_LEVEL = "fatal";
+  process.env.MCP_LOG_STDERR = "1";
+  const { runPasswords } = await import("./cli/passwords.js");
+  process.exitCode = await runPasswords(args, process.env, (line) => process.stdout.write(`${line}\n`));
 } else {
   await import("./serve.js");
 }

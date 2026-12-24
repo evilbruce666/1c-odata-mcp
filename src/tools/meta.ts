@@ -104,6 +104,7 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
                 organizations: organizations.map((o) => ({ name: o.name, ...(o.inn ? { inn: o.inn } : {}) })),
               }
             : {}),
+          ...(ctx.passwordNotice?.() ? { passwordNotice: ctx.passwordNotice() } : {}),
           readOnly: conn.behavior.readOnly,
           // Режим записи этой базы (#67): включена ли запись и срок предпросмотра — видно и по HTTP.
           writeEnabled: !conn.behavior.readOnly && conn.cfg.writable,

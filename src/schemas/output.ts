@@ -245,6 +245,7 @@ export const healthCheckResultSchema = z
     publication: z.string().optional(),
     login: z.string().optional(),
     organizations: z.array(z.object({ name: z.string(), inn: z.string().optional() })).optional(),
+    passwordNotice: z.string().optional(),
     readOnly: z.boolean(),
     writeEnabled: z.boolean().optional(),
     previewMaxAgeMinutes: z.number().optional(),

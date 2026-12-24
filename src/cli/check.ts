@@ -4,15 +4,15 @@
  * основных вопросов не хватает в «Составе OData». Ничего не пишет ни в 1С, ни в файлы; пароль не печатает.
  * Настройки у новичка лежат не в терминале, а в блоке env конфига приложения — его читает --config.
  */
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { parseConfig, unencryptedDatabases } from "../config/env.js";
 import { accountingChart, accountingRegister } from "../config/accounting.js";
 import { CATALOGS, REGISTERS } from "../config/mapping.js";
 import { ServerContext, type Connection } from "../context.js";
+import type { ClientTools } from "../odata/client.js";
 import { ODataError } from "../odata/errors.js";
 import { createServer } from "../mcp/server.js";
+import { plainPasswords, readClientConfig } from "../secrets/client-config.js";
+import { MIGRATE_COMMAND } from "../secrets/migrate.js";
 
 type Env = Record<string, string | undefined>;
 type Print = (line: string) => void;
@@ -67,7 +67,7 @@ const KIND_TEXT: Record<Diagnosis["kind"], string> = {
 /** Что делать при отказе — одной строкой, по виду ошибки. */
 function advice(e: unknown): string {
   if (!(e instanceof ODataError)) return "";
-  if (e.kind === "auth")
+  if (e.kind === "auth" && e.status !== undefined)
     return "Проверьте логин и пароль пользователя OData; в облаке часто нужна учётная запись площадки, а не пользователь 1С.";
   if (e.kind === "not_found")
     return "Проверьте адрес: он должен заканчиваться на /odata/standard.odata/ и открываться в браузере.";
@@ -102,52 +102,8 @@ async function checkBase(ctx: ServerContext, name: string, print: Print): Promis
   }
 }
 
-/**
- * env из конфига приложения (claude_desktop_config.json, mcp.json Cursor/VS Code): записи mcpServers или servers,
- * которые запускают этот коннектор. Текст ошибки разбора файла не печатается: в нём фрагмент с паролем.
- */
-export function readClientConfig(given: string): Array<{ name: string; env: Env }> {
-  // В кавычках (в пути есть пробел) оболочка «~» не раскрывает — раскрываем здесь.
-  const path = /^~(?=$|[/\\])/.test(given) ? join(homedir(), given.slice(1)) : given;
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    throw new Error(`не удалось открыть файл ${path}${code ? ` (${code})` : ""}`, { cause: e });
-  }
-  let json: unknown;
-  try {
-    json = JSON.parse(text.replace(/^\uFEFF/, ""));
-  } catch {
-    throw new Error(
-      `файл ${path} не разбирается как JSON (частая причина — лишняя запятая или комментарий). Содержимое не показано: в нём пароль.`,
-    );
-  }
-  const root = (json ?? {}) as Record<string, unknown>;
-  const servers = (root["mcpServers"] ?? root["servers"]) as Record<string, unknown> | undefined;
-  if (!servers || typeof servers !== "object")
-    throw new Error(`в файле ${path} нет раздела mcpServers (или servers, как в VS Code)`);
-  const found: Array<{ name: string; env: Env }> = [];
-  for (const [name, raw] of Object.entries(servers)) {
-    const s = (raw ?? {}) as { command?: unknown; args?: unknown; env?: unknown };
-    const call = [s.command, ...(Array.isArray(s.args) ? s.args : [])].map(String).join(" ");
-    if (!call.includes("1c-odata-mcp") && name !== "1c-odata" && name !== "1c-odata-mcp") continue;
-    const env: Env = {};
-    for (const [k, v] of Object.entries((s.env ?? {}) as Record<string, unknown>)) {
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") env[k] = String(v);
-    }
-    found.push({ name, env });
-  }
-  if (!found.length)
-    throw new Error(
-      `в файле ${path} нет записи, запускающей 1c-odata-mcp. Записи в нём: ${Object.keys(servers).join(", ") || "нет"}`,
-    );
-  return found;
-}
-
 /** Проверить настройки из одного источника; true — все базы отвечают и сервер собирается. */
-async function checkEnv(env: Env, print: Print): Promise<boolean> {
+async function checkEnv(env: Env, print: Print, tools?: ClientTools): Promise<boolean> {
   const substitution = Object.entries(env).find(([k, v]) => k.startsWith("ODATA_") && v?.includes("${"));
   if (substitution) {
     print(
@@ -160,7 +116,7 @@ async function checkEnv(env: Env, print: Print): Promise<boolean> {
   const unencrypted = unencryptedDatabases(cfg.connections);
   if (unencrypted.length)
     print(`Внимание: адрес без HTTPS (${unencrypted.join(", ")}) — логин и пароль идут открытым текстом.`);
-  const ctx = new ServerContext(cfg);
+  const ctx = new ServerContext(cfg, tools);
   let ok = true;
   for (const c of cfg.connections) ok = (await checkBase(ctx, c.name, print)) && ok;
   // Настройки, с которыми не соберётся сам сервер (опечатка в TOOLS_ALLOW), базы не покажут — собираем его.
@@ -184,7 +140,12 @@ async function checkEnv(env: Env, print: Print): Promise<boolean> {
 }
 
 /** 0 — все базы отвечают, состав не пуст и сервер собирается; 1 — иначе или настройки не читаются. */
-export async function runCheck(args: readonly string[], env: Env, print: Print): Promise<number> {
+export async function runCheck(
+  args: readonly string[],
+  env: Env,
+  print: Print,
+  tools?: ClientTools,
+): Promise<number> {
   const at = args.indexOf("--config");
   try {
     if (at >= 0) {
@@ -193,11 +154,16 @@ export async function runCheck(args: readonly string[], env: Env, print: Print):
       let ok = true;
       for (const entry of readClientConfig(path)) {
         print(`Настройки из ${path}, запись «${entry.name}».`);
-        ok = (await checkEnv(entry.env, print)) && ok;
+        ok = (await checkEnv(entry.env, print, tools)) && ok;
+        const plain = plainPasswords(entry.env);
+        if (plain.length)
+          print(
+            `Пароль лежит в файле открытым текстом (${plain.join(", ")}). Перенести в хранилище системы без повторного ввода: ${MIGRATE_COMMAND} --config "${path}"`,
+          );
       }
       return ok ? 0 : 1;
     }
-    return (await checkEnv(env, print)) ? 0 : 1;
+    return (await checkEnv(env, print, tools)) ? 0 : 1;
   } catch (e) {
     print(e instanceof Error ? e.message : String(e));
     return 1;

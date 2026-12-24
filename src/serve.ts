@@ -3,6 +3,10 @@ import { loadConfig, unencryptedDatabases, type HttpTransport } from "./config/e
 import { ServerContext } from "./context.js";
 import { createServer } from "./mcp/server.js";
 import { logger } from "./logger.js";
+import { systemDialogs } from "./secrets/dialog.js";
+import { MigrationOffer } from "./secrets/migrate.js";
+import { systemStore } from "./secrets/store.js";
+import { verifyPassword } from "./secrets/verify.js";
 
 const SHUTDOWN_TIMEOUT_MS = 8_000;
 
@@ -15,8 +19,18 @@ async function main(): Promise<void> {
       "Адрес 1С без HTTPS: логин и пароль идут открытым текстом. Если сеть не защищена, используйте https://",
     );
   }
-  const ctx = new ServerContext(cfg);
-  if (cfg.http) return runHttp(ctx, cfg.http);
+  if (cfg.http) return runHttp(new ServerContext(cfg), cfg.http);
+  // Окна — только у локального сервера: за компьютером сидит тот, чей это пароль.
+  const dialogs = systemDialogs();
+  const store = systemStore();
+  const migration = new MigrationOffer(cfg.connections, { store, dialogs, verify: verifyPassword });
+  const ctx = new ServerContext(cfg, {
+    store,
+    dialogs,
+    onConnected: () =>
+      void migration.offer().catch((err) => logger.warn({ err: String(err) }, "Перенос пароля")),
+  });
+  ctx.passwordNotice = () => migration.notice();
   const server = createServer(ctx);
 
   const transport = new StdioServerTransport();

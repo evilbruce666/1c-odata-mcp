@@ -116,13 +116,19 @@ describe("ошибки конфигурации понятны и не раск�
 
   // Без пароля zod писал «Invalid input: expected string, received undefined».
   it.each([
-    ["ODATA_PASSWORD", { ODATA_BASE_URL: "https://host/db/odata/standard.odata/", ODATA_USERNAME: "u" }],
     ["ODATA_USERNAME", { ODATA_BASE_URL: "https://host/db/odata/standard.odata/", ODATA_PASSWORD: "p" }],
   ])("не задан %s — по-русски, с именем переменной", (name, env) => {
     const m = message(env);
     expect(m).toContain(name);
     expect(m).toContain("не задан");
     expect(m).not.toMatch(/Invalid input|expected string/);
+  });
+
+  // С хранилищем паролей старт без пароля — норма: он находится при первом запросе (test/passwords.test.ts).
+  it.each([undefined, ""])("пароль %j — не ошибка старта, база без пароля", (ODATA_PASSWORD) => {
+    const c = parseConfig({ ODATA_BASE_URL: "https://host/db/odata/", ODATA_USERNAME: "u", ODATA_PASSWORD });
+    expect(c.connections[0]!.password).toBeUndefined();
+    expect(c.connections[0]!.passwordEnv).toBe("ODATA_PASSWORD");
   });
 
   it("сообщение не отсылает к .env: конфиг часто задан в блоке env клиента", () => {
@@ -138,7 +144,6 @@ describe("некорректный адрес базы — прежнее пон
       parseConfig({
         ODATA_BASE_URL: "https://h/a/odata/standard.odata/",
         ODATA_DB_B_BASE_URL: url,
-        ODATA_DB_B_USERNAME: "u",
         READ_ONLY: "maybe",
       });
     } catch (e) {
@@ -146,7 +151,7 @@ describe("некорректный адрес базы — прежнее пон
     }
     expect(m).toMatch(/Некорректная конфигурация/);
     expect(m).toMatch(/база "b": baseUrl должен быть валидным URL/);
-    expect(m).toContain("не задан ODATA_DB_B_PASSWORD");
+    expect(m).toContain("не задан ODATA_DB_B_USERNAME");
     expect(m).toContain("READ_ONLY");
   });
 });
