@@ -52,10 +52,16 @@ const quoted = (text: string) => `'${text.replace(/'/g, "''")}'`;
  * Путь к остаткам. Period — начало следующего дня, как у Хозрасчётного: остаток на конец asOf без потери движений
  * последней секунды. Condition — отбор на стороне 1С, без него она отдала бы остатки всех складов.
  */
-export function balancePath(register: string, asOf?: string, condition?: string): string {
+export function balancePath(
+  register: string,
+  asOf?: string,
+  condition?: string,
+  dimensions?: readonly string[],
+): string {
   const params = [
     ...(asOf ? [`Period=datetime'${nextDay(asOf)}T00:00:00'`] : []),
     ...(condition ? [`Condition=${quoted(condition)}`] : []),
+    ...(dimensions?.length ? [`Dimensions='${dimensions.join(",")}'`] : []),
   ];
   return params.length ? `${register}/Balance(${params.join(",")})` : `${register}/Balance`;
 }

@@ -12,11 +12,82 @@ import { balancePath } from "./stock.js";
 /**
  * Остатки с суммами в Управлении торговлей (1.1): регистр накопления «Себестоимость товаров». В УТ нет Хозрасчётного,
  * а «Товары на складах» хранит только количество; стоимость запаса — здесь, по ключу аналитики учёта номенклатуры
- * (товар, место хранения). Сумма — в валюте регламентированного учёта (СтоимостьРегл). Проверено на копии УТ 11.5
+ * (товар, место хранения). Сумма — в валюте регламентированного учёта, со всеми частями себестоимости (costParts). Проверено на копии УТ 11.5
  * (21.11.2026): $expand ключа аналитики отдаёт товар и склад за один проход; количество сходится с «Товарами на
  * складах» с точностью до товаров вне складов (в пути, у комиссионера).
  */
 export const COST_REGISTER = "AccumulationRegister_СебестоимостьТоваров";
+/**
+ * Из чего складывается себестоимость в УТ, КА и ERP: материалы, доп. расходы, труд и накладные — отдельные ресурсы
+ * регистров. Живая КА 2.6 (24.12.2026): у изделия 1 200 материалов, 3 250 труда и 1 500 аренды цеха в «Стоимости»
+ * только материалы. У торговых баз труд и накладные нулевые.
+ */
+const COST_PARTS = {
+  withVat: [
+    "Стоимость",
+    "ДопРасходы",
+    "Трудозатраты",
+    "ПостатейныеПостоянныеСНДС",
+    "ПостатейныеПеременныеСНДС",
+  ],
+  exVat: [
+    "СтоимостьБезНДС",
+    "ДопРасходыБезНДС",
+    "Трудозатраты",
+    "ПостатейныеПостоянныеБезНДС",
+    "ПостатейныеПеременныеБезНДС",
+  ],
+  regulated: [
+    "СтоимостьРегл",
+    "ДопРасходыРегл",
+    "ТрудозатратыРегл",
+    "ПостатейныеПостоянныеРегл",
+    "ПостатейныеПеременныеРегл",
+  ],
+} as const;
+
+/** Себестоимость строки оборотов в копейках: все части; которых в строке нет, те нулевые. */
+export const costCentsOf = (r: ODataEntity, kind: keyof typeof COST_PARTS, suffix: string): number =>
+  Math.round(COST_PARTS[kind].reduce((t, f) => t + num(r[f + suffix]), 0) * 100);
+
+/** Части себестоимости, которые есть в регистре этой базы: в старых релизах каких-то может не быть. */
+export async function costParts(
+  conn: Connection,
+  register: string,
+  kind: keyof typeof COST_PARTS,
+): Promise<readonly string[]> {
+  const known = (await conn.getMetadata()).entities.get(`${register}_RecordType`)?.properties;
+  return COST_PARTS[kind].filter((f) => !known?.length || known.some((p) => p.name === f));
+}
+
+/** Поля себестоимости в оборотах регистра продаж: с НДС и без, без повторов. */
+export async function costTurnovers(conn: Connection, register: string): Promise<string[]> {
+  const parts = [
+    ...(await costParts(conn, register, "withVat")),
+    ...(await costParts(conn, register, "exVat")),
+  ];
+  return [...new Set(parts)].map((f) => `${f}Turnover`);
+}
+
+/**
+ * Поля, которые нужно читать построчно: труд и накладные — только если они в этих данных есть. У торговой базы они
+ * нулевые, а лишние поля в каждой строке замедляли отчёт в полтора раза (копия рабочей УТ: 13 с вместо 9), поэтому сначала
+ * — один свёрнутый запрос probe. Не ответил — читаются все.
+ */
+export async function usedCostFields(
+  conn: Connection,
+  probe: string,
+  fields: readonly string[],
+): Promise<string[]> {
+  const extra = fields.filter((f) => /^(Трудозатраты|Постатейные)/.test(f));
+  if (!extra.length) return [...fields];
+  const rows = await conn.client
+    .getCollection<ODataEntity>(`${probe}?$format=json&$select=${encodeURIComponent(extra.join(","))}`)
+    .then((r) => r.value)
+    .catch(() => undefined);
+  return fields.filter((f) => !extra.includes(f) || !rows || rows.some((r) => num(r[f]) !== 0));
+}
+
 const KEY = "АналитикаУчетаНоменклатуры";
 const KEYS_CATALOG = "Catalog_КлючиАналитикиУчетаНоменклатуры";
 const COST_CALC = "Document_РасчетСебестоимостиТоваров";
@@ -45,19 +116,21 @@ export async function readTradeCost(
     conn,
     `cost-balance:${args.asOf ?? ""}:${args.orgKey ?? ""}`,
     callPageStart() === 0,
-    async () =>
-      (
+    async () => {
+      const condition = args.orgKey ? `Организация_Key eq guid'${args.orgKey}'` : undefined;
+      const parts = await usedCostFields(
+        conn,
+        balancePath(COST_REGISTER, args.asOf, condition, ["РазделУчета"]),
+        (await costParts(conn, COST_REGISTER, "regulated")).map((f) => `${f}Balance`),
+      );
+      return (
         await fetchAllForAggregation(
           conn,
-          balancePath(
-            COST_REGISTER,
-            args.asOf,
-            args.orgKey ? `Организация_Key eq guid'${args.orgKey}'` : undefined,
-          ),
+          balancePath(COST_REGISTER, args.asOf, condition),
           {
             select: [
               "КоличествоBalance",
-              "СтоимостьРеглBalance",
+              ...parts,
               `${KEY}/Номенклатура_Key`,
               `${KEY}/МестоХранения`,
               `${KEY}/МестоХранения_Type`,
@@ -66,7 +139,8 @@ export async function readTradeCost(
           },
           `себестоимость на ${args.asOf ?? "сейчас"}`,
         )
-      ).rows,
+      ).rows;
+    },
   );
   const lines = new Map<string, StockLine>();
   for (const r of rows) {
@@ -84,7 +158,7 @@ export async function readTradeCost(
       cents: 0,
     };
     line.quantity += num(r["КоличествоBalance"]);
-    line.cents += Math.round(num(r["СтоимостьРеглBalance"]) * 100);
+    line.cents += costCentsOf(r, "regulated", "Balance");
     lines.set(k, line);
   }
   const lastCalc = await lastCostCalculation(conn, args.asOf);

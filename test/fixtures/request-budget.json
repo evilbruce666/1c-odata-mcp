@@ -24,7 +24,7 @@
   "read.analytics.get_purchases_report": 1,
   "read.analytics.get_sales": 1,
   "read.analytics.get_sales_breakdown": 2,
-  "read.analytics.get_sales_register": 6,
+  "read.analytics.get_sales_register": 7,
   "read.analytics.get_sales_report": 2,
   "read.analytics.get_taxes_paid": 3,
   "read.analytics.get_unpaid_invoices": 6,

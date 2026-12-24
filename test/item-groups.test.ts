@@ -108,7 +108,8 @@ function data(counter: { balance: number; turnovers: number; wholeCatalog: numbe
       return balance;
     }
     if (q.fn === "Turnovers") {
-      counter.turnovers++;
+      // Свёрнутая проба себестоимости (без $expand) — не построчное чтение.
+      if (q.params.has("$expand")) counter.turnovers++;
       return SALES;
     }
     if (q.base === "Document_ОтчетОРозничныхПродажах") return [];

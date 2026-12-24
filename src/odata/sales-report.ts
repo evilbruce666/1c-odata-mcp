@@ -7,6 +7,7 @@ import { tradeAccounting } from "./configuration.js";
 import { requireEntity } from "./publication.js";
 import { entitySetOfType, refOf } from "./settlements-aging.js";
 import { SALES_REGISTER, unfEmployeeUsers } from "./item-sales.js";
+import { costCentsOf, costTurnovers } from "./trade-cost.js";
 
 /**
  * Разрезы продаж (1.1) — одна модель для Управления торговлей и Бухгалтерии.
@@ -208,8 +209,8 @@ export interface TradeRegisterSpec {
   quantity: string;
   amount: string;
   amountExVat: string;
-  cost?: readonly string[];
-  costExVat?: readonly string[];
+  /** Себестоимость — из регистра продаж (все части — trade-cost.ts); у закупок её нет. */
+  cost?: true;
   discount?: readonly string[];
   /** Возвраты, которые регистр хранит с плюсом: amount — вычитать ли и суммы, а не только количество. */
   returns?: ReadonlyMap<string, { amount: boolean }>;
@@ -222,8 +223,7 @@ export const SALES_SPEC: TradeRegisterSpec = {
   quantity: "КоличествоTurnover",
   amount: "СуммаВыручкиTurnover",
   amountExVat: "СуммаВыручкиБезНДСTurnover",
-  cost: ["СтоимостьTurnover", "ДопРасходыTurnover"],
-  costExVat: ["СтоимостьБезНДСTurnover", "ДопРасходыБезНДСTurnover"],
+  cost: true,
   // Скидки (ручная и автоматическая) — в той же валюте, что выручка: на копии УТ за октябрь ручная 1,17 млн.
   discount: ["СуммаРучнойСкидкиTurnover", "СуммаАвтоматическойСкидкиTurnover"],
 };
@@ -311,8 +311,7 @@ export async function readTradeReport(
     spec.quantity,
     spec.amount,
     spec.amountExVat,
-    ...(spec.cost ?? []),
-    ...(spec.costExVat ?? []),
+    ...(spec.cost ? await costTurnovers(conn, register) : []),
     ...(spec.discount ?? []),
   ];
   const lower = (xs?: readonly string[]) =>
@@ -381,8 +380,8 @@ export async function readTradeReport(
         quantity: num(r[spec.quantity]) * (back ? -1 : 1) + 0,
         revenueCents: signed(Math.round(num(r[spec.amount]) * 100))!,
         revenueExVatCents: signed(Math.round(num(r[spec.amountExVat]) * 100))!,
-        costCents: signed(sum(r, spec.cost)),
-        costExVatCents: signed(sum(r, spec.costExVat)),
+        costCents: spec.cost && signed(costCentsOf(r, "withVat", "Turnover")),
+        costExVatCents: spec.cost && signed(costCentsOf(r, "exVat", "Turnover")),
         discountCents: signed(sum(r, spec.discount)),
       });
     }

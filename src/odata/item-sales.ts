@@ -10,6 +10,7 @@ import { nextDay, num, readByRefs } from "./accounting.js";
 import { requireEntity } from "./publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or } from "./query.js";
 import { entitySetOfType, localToday, refOf } from "./settlements-aging.js";
+import { costCentsOf, costTurnovers, usedCostFields } from "./trade-cost.js";
 import { WAREHOUSE_BATCH, qty } from "./stock.js";
 
 /**
@@ -64,12 +65,6 @@ const SELECT = [
   "КоличествоTurnover",
   "СуммаВыручкиTurnover",
   "СуммаВыручкиБезНДСTurnover",
-  // Себестоимость (1.1): ресурсы регистра — строк не прибавляют. В той же валюте, что и выручка (управленческой):
-  // с НДС — «Стоимость», без НДС — «СтоимостьБезНДС»; плюс дополнительные расходы.
-  "СтоимостьTurnover",
-  "СтоимостьБезНДСTurnover",
-  "ДопРасходыTurnover",
-  "ДопРасходыБезНДСTurnover",
 ];
 
 /** Строки оборотов; при складах — пачками, отбор на стороне 1С. Пачки не пересекаются, строки не задваиваются. */
@@ -195,6 +190,11 @@ async function readItemSalesFresh(
   if (await unfRetail(conn))
     return readUnfSales(conn, { from, to, warehouses, withBuyer, withManager, withDepartment });
   const register = await requireEntity(conn, [SALES_REGISTER], SALES_LABEL);
+  const cost = await usedCostFields(
+    conn,
+    turnoversPath(register, from, to, undefined, ["ХозяйственнаяОперация"]),
+    await costTurnovers(conn, register),
+  );
   const read = async (condition?: string) =>
     (
       await fetchAllForAggregation(
@@ -203,6 +203,8 @@ async function readItemSalesFresh(
         {
           select: [
             ...SELECT,
+            // Себестоимость (1.1) — ресурсы: строк не прибавляют. Валюта та же, что у выручки (управленческая).
+            ...cost,
             ...(withBuyer ? PARTNER_SELECT : []),
             ...(withManager ? ["Менеджер_Key"] : []),
             ...(withDepartment ? ["Подразделение_Key"] : []),
@@ -246,7 +248,7 @@ export interface SalesRow {
    */
   revenueCents: number;
   revenueExVatCents: number;
-  /** Себестоимость с НДС и без НДС в копейках (стоимость и доп. расходы), нетто: возвраты уменьшают. */
+  /** Себестоимость с НДС и без НДС в копейках (материалы, доп. расходы, труд, накладные), нетто: возвраты уменьшают. */
   costCents: number;
   costExVatCents: number;
 }
@@ -276,10 +278,8 @@ export function toSalesRows(rows: readonly ODataEntity[], warehouseSets: readonl
       quantity: num(r["КоличествоTurnover"]),
       revenueCents: Math.round(num(r["СуммаВыручкиTurnover"]) * 100),
       revenueExVatCents: Math.round(num(r["СуммаВыручкиБезНДСTurnover"]) * 100),
-      costCents: Math.round((num(r["СтоимостьTurnover"]) + num(r["ДопРасходыTurnover"])) * 100),
-      costExVatCents: Math.round(
-        (num(r["СтоимостьБезНДСTurnover"]) + num(r["ДопРасходыБезНДСTurnover"])) * 100,
-      ),
+      costCents: costCentsOf(r, "withVat", "Turnover"),
+      costExVatCents: costCentsOf(r, "exVat", "Turnover"),
     };
   });
 }

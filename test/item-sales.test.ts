@@ -243,7 +243,7 @@ describe("get_sales_register: итоги совпадают с ручным ра
   it("период целиком: начало в 00:00:00, конец — сам день в 23:59:59, а не полночь следующего", async () => {
     const { call, seen } = await setup();
     await call({ from: "2026-10-01", to: "2026-10-31" });
-    const q = seen.find((x) => x.fn === "Turnovers")!;
+    const q = seen.find((x) => x.fn === "Turnovers" && x.params.has("$expand"))!;
     expect(q.args["StartPeriod"]).toBe("datetime'2026-10-01T00:00:00'");
     expect(q.args["EndPeriod"]).toBe("datetime'2026-10-31T23:59:59'");
     expect(turnoversPath("R", "2026-12-31", "2026-12-31")).toContain(
@@ -261,7 +261,7 @@ describe("get_sales_register: итоги совпадают с ручным ра
       expect.objectContaining({ warehouseRef: W(4), quantity: 2, positions: 1 }),
     ]);
     expect(s.warehouseFilter?.map((w) => w.type)).toEqual(["РозничныйМагазин", "ОптовыйСклад"]);
-    const condition = seen.find((x) => x.fn === "Turnovers")!.args["Condition"]!;
+    const condition = seen.find((x) => x.fn === "Turnovers" && x.params.has("$expand"))!.args["Condition"]!;
     expect(condition).toContain(`Склад eq cast(guid'${W(1)}', 'Catalog_Склады')`);
     expect(condition).not.toContain(W(2));
     expect(fake.violations).toEqual([]);
@@ -421,7 +421,9 @@ describe("get_sales_register: без продаж своим организац�
     expect([base.totalQuantity, base.sold, base.returns]).toEqual([7, 8, 1]);
     expect(base.excludedOwnOrganizations).toBeUndefined();
     // Без флага покупатель не запрашивается: лишнее измерение — лишние строки.
-    expect(seen.find((q) => q.fn === "Turnovers")!.params.get("$expand")).toBe("АналитикаУчетаНоменклатуры");
+    expect(seen.find((q) => q.fn === "Turnovers" && q.params.has("$expand"))!.params.get("$expand")).toBe(
+      "АналитикаУчетаНоменклатуры",
+    );
 
     const s = (await call({ excludeOwnOrganizations: true })).structuredContent as Sales & {
       revenue: number;
@@ -586,7 +588,9 @@ describe("1.1: продажи по менеджерам (managers, byManager)", 
     expect(by[M2]).toEqual([5, sum((x) => x.Менеджер_Key === M2)]);
     expect(by["-"]![0]).toBe(3);
     expect(s.byManager.reduce((t, m) => t + m.revenue, 0)).toBeCloseTo(s.revenue, 2);
-    expect(seen.find((q) => q.fn === "Turnovers")!.params.get("$select")).toContain("Менеджер_Key");
+    expect(
+      seen.find((q) => q.fn === "Turnovers" && q.params.has("$expand"))!.params.get("$select"),
+    ).toContain("Менеджер_Key");
   });
 
   it("managers: только продажи этих менеджеров; без параметров менеджер из регистра не читается", async () => {
@@ -597,7 +601,9 @@ describe("1.1: продажи по менеджерам (managers, byManager)", 
     expect(r.structuredContent.totalQuantity).toBe(5);
     const plain = await setup("ut11", { sales: withManagers as typeof SALES });
     await plain.call();
-    expect(plain.seen.find((q) => q.fn === "Turnovers")!.params.get("$select")).not.toContain("Менеджер_Key");
+    expect(
+      plain.seen.find((q) => q.fn === "Turnovers" && q.params.has("$expand"))!.params.get("$select"),
+    ).not.toContain("Менеджер_Key");
     void seen;
   });
 });
@@ -619,14 +625,16 @@ describe("1.1: продажи по подразделениям (departments, by
     const by = Object.fromEntries(s.byDepartment.map((d) => [d.departmentRef, d.quantity]));
     expect(by).toEqual({ [D1]: q(D1), [D2]: q(D2) });
     expect(s.byDepartment.reduce((t, d) => t + d.revenue, 0)).toBeCloseTo(s.revenue, 2);
-    expect(seen.find((x) => x.fn === "Turnovers")!.params.get("$select")).toContain("Подразделение_Key");
+    expect(
+      seen.find((x) => x.fn === "Turnovers" && x.params.has("$expand"))!.params.get("$select"),
+    ).toContain("Подразделение_Key");
     const only = await call({ departments: [D2] });
     expect(only.structuredContent.totalQuantity).toBe(q(D2));
     const plain = await setup("ut11", { sales: withDeps as typeof SALES });
     await plain.call();
-    expect(plain.seen.find((x) => x.fn === "Turnovers")!.params.get("$select")).not.toContain(
-      "Подразделение_Key",
-    );
+    expect(
+      plain.seen.find((x) => x.fn === "Turnovers" && x.params.has("$expand"))!.params.get("$select"),
+    ).not.toContain("Подразделение_Key");
   });
 });
 
@@ -658,8 +666,8 @@ describe("1.1: маржа — себестоимость и валовая пр�
     expect(s.byOperation.reduce((t, o) => t + o["margin"]!, 0)).toBeCloseTo(s["margin"]!, 2);
     expect(String(s["note"])).toContain("cost и margin");
     // Ресурсы себестоимости — тем же запросом, без лишнего измерения.
-    expect(seen.find((q) => q.fn === "Turnovers")!.params.get("$select")).toContain(
-      "СтоимостьБезНДСTurnover",
-    );
+    expect(
+      seen.find((q) => q.fn === "Turnovers" && q.params.has("$expand"))!.params.get("$select"),
+    ).toContain("СтоимостьБезНДСTurnover");
   });
 });
