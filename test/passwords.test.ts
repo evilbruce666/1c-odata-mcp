@@ -458,6 +458,7 @@ describe("команды login, logout, migrate", () => {
     expect(await c.run(["migrate", "--yes"])).toBe(1);
     expect(readFileSync(good, "utf8")).toBe(json(undefined));
     expect(readFileSync(stale, "utf8")).toBe(json("старый"));
+    expect(c.text()).toContain("проверяю пароль в 1С: default…");
     expect(c.text()).toContain("не приняла пароль");
     expect(c.text()).toContain("Пропущено");
     expect(c.text()).not.toMatch(/старый|секрет/);

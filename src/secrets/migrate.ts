@@ -16,9 +16,16 @@ export const plainConnections = (entry: PlainEntry): ConnectionConfig[] =>
  * Переносит пароли одной записи из файла настроек в хранилище ОС. Порядок не даёт потерять пароль: 1С его приняла →
  * записан и прочитан обратно → только после этого убран из файла.
  */
-export async function moveEntry(entry: PlainEntry, store: SecretStore, verify: Verify): Promise<void> {
+export async function moveEntry(
+  entry: PlainEntry,
+  store: SecretStore,
+  verify: Verify,
+  progress: (line: string) => void = () => undefined,
+): Promise<void> {
   const connections = plainConnections(entry);
   for (const conn of connections) {
+    // 1С отвечает секунды, а баз бывает несколько: без этой строки команда выглядит зависшей.
+    progress(`  проверяю пароль в 1С: ${conn.label ?? conn.name}…`);
     const verdict = await verify(conn, conn.password!);
     if (verdict !== "ok")
       throw new Error(

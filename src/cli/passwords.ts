@@ -186,7 +186,7 @@ async function migrate(args: readonly string[], io: PasswordCliIo, store: Secret
   let ok = true;
   for (const e of entries) {
     try {
-      await moveEntry(e, store, io.verify);
+      await moveEntry(e, store, io.verify, io.print);
       io.print(`Готово: ${e.path}, запись «${e.name}»`);
     } catch (error) {
       ok = false;
