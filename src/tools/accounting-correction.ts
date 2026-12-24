@@ -98,6 +98,27 @@ async function findBasis(conn: Connection, basisRef: string): Promise<{ side: Si
   return refuse(`Основание ${basisRef} не найдено ни среди реализаций, ни среди поступлений.`);
 }
 
+/**
+ * Почему такой документ коннектор не считает. Одно правило для создания и для сверки: чего не умеем посчитать, того и не
+ * судим — корректировку, заведённую в 1С, проверка не должна объявить ошибочной (ревью 24.12).
+ */
+function outOfScope(side: Side, basis: ODataEntity): string | undefined {
+  const kind = String(basis["ВидОперации"] ?? "");
+  if (kind && !side.kinds.includes(kind))
+    return `Операция документа «${kind}»: коннектор корректирует только товары и услуги.`;
+  if (rowsOf(basis, "АгентскиеУслуги").length)
+    return "В документе есть агентские услуги: их расчёты идут с принципалом.";
+  if (rowsOf(basis, "СведенияПрослеживаемости").length) return "В документе прослеживаемые товары.";
+  const rate = num(basis["КурсВзаиморасчетов"]);
+  if (rate && rate !== 1) return "Документ в валюте или условных единицах.";
+  // У этих сумм свои значения «до» и свой расчёт: цена розницы и ставка акциза.
+  if (rowsOf(basis, "Товары").some((r) => cents(r["СуммаВРознице"]) || cents(r["СуммаАкциза"])))
+    return "В строках есть розничные суммы или акциз.";
+  if (!rowsOf(basis, "Товары").length && !rowsOf(basis, "Услуги").length)
+    return "В документе нет строк товаров и услуг.";
+  return undefined;
+}
+
 /** Строка обязана сходиться сама с собой: новая сумма считается тем же правилом — количество × цена, НДС по ставке. */
 function ruleOf(old: Row, where: string, includesVat: boolean): (quantity: number, price: number) => Row {
   const [quantity, sum] = [num(old["Количество"]), num(old["Сумма"])];
@@ -139,14 +160,8 @@ export async function createAccountingCorrection(
     refuse("Корректировка в этой базе устроена иначе: значений «до изменения» в строках нет.");
   if (basis["Posted"] !== true)
     refuse("Основание не проведено: просто исправьте его, корректировка не нужна.");
-  const kind = String(basis["ВидОперации"] ?? "");
-  if (kind && !side.kinds.includes(kind))
-    refuse(`Операция документа «${kind}»: коннектор корректирует только товары и услуги. ${IN_1C}`);
-  if (rowsOf(basis, "АгентскиеУслуги").length)
-    refuse(`В документе есть агентские услуги: их расчёты идут с принципалом. ${IN_1C}`);
-  if (rowsOf(basis, "СведенияПрослеживаемости").length) refuse(`В документе прослеживаемые товары. ${IN_1C}`);
-  const rate = num(basis["КурсВзаиморасчетов"]);
-  if (rate && rate !== 1) refuse(`Документ в валюте или условных единицах. ${IN_1C}`);
+  const reason = outOfScope(side, basis);
+  if (reason) refuse(`${reason} ${IN_1C}`);
   const link = `${side.link} eq cast(${odataGuid(refGuid(a.basisRef))}, '${side.basis}')`;
   const previous = (
     await conn.client.getCollection<ODataEntity>(
@@ -157,7 +172,10 @@ export async function createAccountingCorrection(
     refuse(
       `У документа уже есть корректировка № ${String(previous["Number"]).trim()} от ${String(previous["Date"]).slice(0, 10)}: исправьте её, если она не проведена, а повторную оформите в 1С.`,
     );
-  const date = await docDate(conn, a.date);
+  let date = await docDate(conn, a.date);
+  // День указан без времени: корректировка того же дня — сразу после документа, а не раньше него.
+  if (date.slice(0, 10) === String(basis["Date"]).slice(0, 10) && date < String(basis["Date"]))
+    date = String(basis["Date"]).slice(0, 19);
   if (date < String(basis["Date"]))
     refuse(`Дата корректировки раньше документа (${String(basis["Date"]).slice(0, 10)}).`);
   if (date.slice(0, 4) !== String(basis["Date"]).slice(0, 4))
@@ -221,7 +239,7 @@ export async function createAccountingCorrection(
           Номенклатура_Type: "StandardODATA.Catalog_Номенклатура",
         });
       row[side.flag] = true;
-      if (cents(old["СуммаНДС"])) vat = true;
+      if (cents(old["СуммаНДС"]) || cents(next["СуммаНДС"])) vat = true;
       total += gross(next);
       if (c) {
         change += gross(next) - gross(old);
@@ -276,24 +294,24 @@ export async function verifyAccountingCorrection(
   if (!side || !(await props(conn, `${entitySet}_Услуги`)).has("ЦенаДоИзменения")) return undefined;
   const guid = refGuid(docRef);
   try {
-    const p = await getDocumentPostings(conn, entitySet, guid);
     const doc = await conn.client.getEntity<ODataEntity>(`${entitySet}(${odataGuid(guid)})?$format=json`);
+    const basisSet = String(doc[`${side.link}_Type`] ?? "").replace(/^StandardODATA\./, "");
+    const basis =
+      basisSet === side.basis
+        ? await conn.client.getEntity<ODataEntity>(
+            `${side.basis}(${odataGuid(refGuid(String(doc[side.link])))})?$format=json`,
+          )
+        : undefined;
+    // Не наш случай — обычный ответ с проводками, без суждения о сумме.
+    if (!basis || outOfScope(side, basis) || doc["КорректироватьБУиНУ"] !== true) return undefined;
+    if (rowsOf(doc, "АгентскиеУслуги").length) return undefined;
+    const p = await getDocumentPostings(conn, entitySet, guid);
     // У корректировки поступления счёта расчётов нет: он — в самом поступлении.
     const field = "СчетУчетаРасчетовСКонтрагентом_Key";
-    const holder =
-      field in doc
-        ? doc
-        : await conn.client.getEntity<ODataEntity>(
-            `${side.basis}(${odataGuid(refGuid(String(doc[side.link])))})${buildQuery({ select: [field] })}`,
-          );
-    const account = String(holder[field] ?? "");
+    const account = String((field in doc ? doc : basis)[field] ?? "");
     // Аванс и долг — субсчета одного счёта: 62.01 и 62.02 сверяются вместе.
     const code = [...(await accountsByRef(conn, [account])).values()][0]?.code.split(".")[0];
-    if (!code)
-      return {
-        movementsVerified: false,
-        movementsNote: "Счёт расчётов документа не прочитан: проводки не сверены.",
-      };
+    if (!code) return undefined;
     const plusVat = doc["СуммаВключаетНДС"] === false;
     const want = !post
       ? 0
