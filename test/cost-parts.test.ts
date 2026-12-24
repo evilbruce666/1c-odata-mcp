@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Connection } from "../src/context.js";
-import { hasProductionCost } from "../src/odata/trade-cost.js";
+import { hasProductionCost, readTradeCost } from "../src/odata/trade-cost.js";
 import { g, mini1C, type Row } from "./helpers/mini-1c.js";
 
 /**
@@ -115,6 +115,7 @@ describe.each(["ka26", "ut11"] as const)("себестоимость со все
   it.each([
     ["ошибка", () => json(400, {})],
     ["пустой ответ", () => json(200, { value: [] })],
+    ["ответ без строк", () => json(200, {})],
   ])("проба не удалась: %s", async (_, probe) => {
     const s = base();
     honest(probe);
@@ -165,4 +166,28 @@ it("труда и накладных в базе нет — лишние пол�
   expect(reads[1]).toContain("ДопРасходыРеглBalance");
   expect(reads[1]).not.toContain("Трудозатраты");
   expect(s.fake.violations).toEqual([]);
+});
+
+it("в регистре нет «ДопРасходыРегл» — остаток читается без него, а не падает", async () => {
+  const row = {
+    АналитикаУчетаНоменклатуры: key,
+    КоличествоBalance: 1,
+    СтоимостьРеглBalance: 70,
+    ТрудозатратыРеглBalance: 0,
+  };
+  const s = mini1C("ut11", {}, { "AccumulationRegister_СебестоимостьТоваров/Balance": [row] });
+  const conn = s.fake.ctx.db();
+  const meta = await conn.getMetadata();
+  const e = meta.entities.get("AccumulationRegister_СебестоимостьТоваров_RecordType")!;
+  vi.spyOn(conn, "getMetadata").mockResolvedValue({
+    ...meta,
+    entities: new Map(meta.entities).set("AccumulationRegister_СебестоимостьТоваров_RecordType", {
+      ...e,
+      properties: e.properties.filter((p) => p.name !== "ДопРасходыРегл"),
+    }),
+  });
+  const seen = honest();
+  const r = await readTradeCost(conn, { byWarehouse: false });
+  expect(r.lines[0]!.cents).toBe(7000);
+  expect(seen.map((u) => decodeURIComponent(u)).join()).not.toContain("ДопРасходыРегл");
 });

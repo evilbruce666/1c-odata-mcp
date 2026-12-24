@@ -83,7 +83,7 @@ export async function hasProductionCost(
   if (!extra.length) return false;
   const rows = await conn.client
     .getCollection<ODataEntity>(`${probe}?$format=json&$select=${encodeURIComponent(extra.join(","))}`)
-    .then((r) => r.value)
+    .then((r) => r.value ?? [])
     .catch(() => []);
   return !rows.length || rows.some((r) => extra.some((f) => num(r[f]) !== 0));
 }
@@ -118,6 +118,11 @@ export async function readTradeCost(
     callPageStart() === 0,
     async () => {
       const condition = args.orgKey ? `Организация_Key eq guid'${args.orgKey}'` : undefined;
+      // «ДопРасходыРегл» коннектор раньше не читал: в релизе без него остаток считается по материалам, а не отказом 1С.
+      const known = (await conn.getMetadata()).entities.get(`${COST_REGISTER}_RecordType`)?.properties;
+      const base = baseCostFields("regulated", "Balance").filter(
+        (f) => !known?.length || known.some((p) => `${p.name}Balance` === f),
+      );
       const whole = await hasProductionCost(
         conn,
         COST_REGISTER,
@@ -134,7 +139,7 @@ export async function readTradeCost(
             : {
                 select: [
                   "КоличествоBalance",
-                  ...baseCostFields("regulated", "Balance"),
+                  ...base,
                   `${KEY}/Номенклатура_Key`,
                   `${KEY}/МестоХранения`,
                   `${KEY}/МестоХранения_Type`,
