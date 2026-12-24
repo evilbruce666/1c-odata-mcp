@@ -8,6 +8,7 @@ import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
 import { tradeWriting } from "../odata/configuration.js";
 import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
+import { dealForDocument } from "./deals.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 import { partnerOf } from "./trade-counterparty.js";
 import {
@@ -233,6 +234,8 @@ export interface SalesInput {
   basisRef?: string | undefined;
   /** Реализация по заказу клиента: строки и шапка получают ссылку на заказ. */
   orderRef?: string | undefined;
+  /** Заказ клиента: сделка (CRM), к которой он относится. */
+  dealRef?: string | undefined;
   basisSet?: string | undefined;
   orgBankAccount?: string | undefined;
   /** Реализация услуг (акт): строки — услуги, без склада. */
@@ -665,6 +668,7 @@ export async function createTradeSales(
   }
   if (kind === "customerOrder") {
     head["Статус"] = input.status ?? "КОбеспечению";
+    if (input.dealRef) head["Сделка_Key"] = await dealForDocument(conn, input.dealRef, partner!);
   }
   if (kind === "supplierOrder") {
     head["Статус"] = input.status ?? "НеСогласован";

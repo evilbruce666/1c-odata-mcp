@@ -2,6 +2,7 @@ import { registerExistingBankSettlementTools } from "../tools/existing-bank-sett
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerSupplierCatalogTools } from "../tools/supplier-catalogs.js";
+import { DEALS, registerDealTools } from "../tools/deals.js";
 import { registerDebtAdjustmentTools } from "../tools/debt-adjustment.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
 import { UNF_MONEY_SETS } from "../tools/unf-money.js";
@@ -236,6 +237,7 @@ const PAGE_LISTS: Record<string, PageList> = {
   "read.analytics.get_inventory": { list: "items", countIsTotal: true },
   "read.analytics.get_warehouse_stock": { list: "items", countIsTotal: true },
   "read.analytics.get_open_supplier_orders": { list: "items", countIsTotal: true },
+  "read.crm.get_deals": { list: "items", countIsTotal: true },
   "read.analytics.get_sales_register": { list: "items", countIsTotal: true },
   "read.analytics.get_partner_settlements": { list: "partners", countIsTotal: true },
   "read.catalog.list_warehouses": { list: "items", countIsTotal: true },
@@ -555,6 +557,7 @@ const TRADE_CATALOGS = new Set([
   "Catalog_СоглашенияСПоставщиками",
   "Catalog_Номенклатура",
   "Catalog_ХарактеристикиНоменклатуры",
+  DEALS,
 ]);
 const prices = async (conn: Connection) => (await priceMechanisms(conn)).length > 0;
 const partners = (conn: Connection) => tradeCounterpartySchema(conn);
@@ -632,6 +635,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
                 ? nomenclature(conn)
                 : a.entitySet === "Catalog_НомераГТД" ||
                     a.entitySet === "Catalog_ХарактеристикиНоменклатуры" ||
+                    a.entitySet === DEALS ||
                     a.entitySet === "Document_СборкаТоваров" ||
                     a.entitySet === TRADE_DEBT
                   ? published(String(a.entitySet))(conn)
@@ -648,6 +652,9 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   // Номер ГТД (страна — у элемента) и характеристика (владелец — по карточке позиции) — решает сам инструмент.
   "write.catalog.create_customs_declaration": { applies: () => true, ready: async () => true },
   "write.catalog.create_characteristic": { applies: () => true, ready: async () => true },
+  // Сделки (CRM): публикацию, вид сделки и этапы проверяет сам инструмент.
+  "write.crm.create_deal": { applies: () => true, ready: async () => true },
+  "write.crm.move_deal": { applies: () => true, ready: async () => true },
   "write.catalog.update_nomenclature": { applies: () => true, ready: nomenclature },
   // Правка, копия и поля складских документов УТ — только этих четырёх документов (белый список полей — в trade-edit).
   ...Object.fromEntries(
@@ -875,7 +882,12 @@ const UNF_WRITE: Record<string, TradeWrite> = {
 const NO_ACCOUNTING_SETTINGS =
   "В Рознице и УНФ бухгалтерского учёта нет: счета расчётов 1С ставит сама в карточке контрагента и договора, " +
   "настраивать нечего. Ничего не записано.";
+const NO_DEALS_UNF =
+  "Сделки с клиентами (CRM) есть в Комплексной автоматизации, Управлении торговлей и ERP; в Рознице и УНФ таких " +
+  "справочников нет. Ничего не записано.";
 const UNF_BY_DESIGN: Record<string, string> = {
+  "write.crm.create_deal": NO_DEALS_UNF,
+  "write.crm.move_deal": NO_DEALS_UNF,
   // Замена всех строк собирала строки заново и теряла то, чего нет у общей строки (упаковку, характеристику, ГТД,
   // связь с сериями) — ревью 17.12.2026, два дефекта одного класса. Добавление и удаление строки прежние строки не
   // трогают.
@@ -929,7 +941,7 @@ const TRADE_WRITE_HINT =
   "договоры и соглашения (write.catalog.create_contract, create_agreement), номенклатура и её папки " +
   "(create_nomenclature, update_nomenclature, write.entity.create_folder и move_to_folder для Catalog_Номенклатура), " +
   "характеристики и номера ГТД (create_characteristic, create_customs_declaration), взаимозачёт " +
-  "(write.money.create_debt_adjustment), " +
+  "(write.money.create_debt_adjustment), сделки CRM (write.crm.create_deal, move_deal), " +
   "складские документы (write.warehouse.create_transfer, create_surplus, create_writeoff, create_inventory, create_assembly), " +
   "деньги (write.money.create_cash_receipt, create_cash_payment, create_payment, create_bank_writeoff, " +
   "create_payment_request), продажи и закупки (write.sales.create_customer_order, create_invoice, create_shipment, " +
@@ -1178,6 +1190,7 @@ export function createServer(ctx: ServerContext): McpServer {
       // инструмент, а тот берёт созданный объект из журнала и доделывает шаг.
       const sideEffect =
         (POST_CREATE_STEP.has(name) && args.makeMain === true) ||
+        name === "write.crm.create_deal" ||
         (name === "write.catalog.create_nomenclature" && typeof args.barcode === "string");
       if (args.confirm === true && operationId) {
         let replay: CallToolResult | undefined;
@@ -1324,6 +1337,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerAssemblyTools(server, ctx);
   registerSupplierCatalogTools(server, ctx);
   registerDebtAdjustmentTools(server, ctx);
+  registerDealTools(server, ctx);
   registerPrompts(server, listed);
   registerApps(server);
 

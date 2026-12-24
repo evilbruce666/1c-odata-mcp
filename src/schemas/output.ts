@@ -1073,6 +1073,70 @@ export const getStockResultSchema = z
   })
   .passthrough();
 
+export const dealsResultSchema = z
+  .object({
+    database: z.string(),
+    today: z.string(),
+    count: z.number(),
+    totalAmount: z.number(),
+    customer: z.string().optional(),
+    customerRef: z.string().optional(),
+    byStage: z.array(z.object({ stage: z.string(), count: z.number(), amount: z.number() })),
+    history: z
+      .array(
+        z.object({
+          stage: z.string(),
+          stageRef: z.string(),
+          from: z.string().optional(),
+          to: z.string().optional(),
+          days: z.number().optional(),
+          result: z.string(),
+        }),
+      )
+      .optional(),
+    nextStages: z.array(z.object({ ref: z.string(), name: z.string() })).optional(),
+    ordersAmount: z.number().optional(),
+    orders: z
+      .array(
+        z.object({
+          ref: z.string(),
+          number: z.string(),
+          date: z.string(),
+          posted: z.boolean(),
+          status: z.string(),
+          amount: z.number(),
+          dealRef: z.string().optional(),
+        }),
+      )
+      .optional(),
+    note: z.string().optional(),
+    items: z.array(
+      z
+        .object({
+          ref: z.string(),
+          code: z.string(),
+          name: z.string(),
+          customer: z.string().optional(),
+          customerRef: z.string().optional(),
+          kind: z.string().optional(),
+          status: z.string(),
+          stage: z.string().optional(),
+          stageRef: z.string().optional(),
+          stageSince: z.string().optional(),
+          daysOnStage: z.number().optional(),
+          amount: z.number(),
+          manager: z.string().optional(),
+          managerRef: z.string().optional(),
+          startDate: z.string().optional(),
+          endDate: z.string().optional(),
+          lossReason: z.string().optional(),
+          comment: z.string().optional(),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
 export const getOpenSupplierOrdersResultSchema = z
   .object({
     database: z.string(),

@@ -3874,6 +3874,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       arrivalDate: s("arrivalDate"),
       basisRef: s("basisRef") ?? s("baseDocumentRef"),
       orderRef: s("orderRef"),
+      dealRef: s("dealRef"),
       basisSet: s("baseDocumentEntity"),
       services: opts.services,
       incomingNumber: s("incomingNumber"),
@@ -5442,6 +5443,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             .string()
             .optional()
             .describe("Статус заказа (значение 1С, напр. КОбеспечению, НеСогласован)"),
+          ...(kind === "customerOrder"
+            ? {
+                dealRef: z
+                  .string()
+                  .optional()
+                  .describe(
+                    "Управление торговлей, КА, ERP: Ref_Key открытой сделки этого клиента (read.crm.get_deals)",
+                  ),
+              }
+            : {}),
           ...(kind === "supplierOrder"
             ? {
                 arrivalDate: z

@@ -36,6 +36,7 @@ const ARGS: Record<string, Record<string, unknown>> = {
   },
   "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
   "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
+  "write.crm.create_deal": { name: "Synthetic", customerRef: id },
   "write.money.create_debt_adjustment": {
     operation: "offset",
     debtor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
@@ -127,8 +128,9 @@ const ARGS: Record<string, Record<string, unknown>> = {
 };
 
 /** Инструменты Управления торговлей: в Бухгалтерии они законно отказывают, их журнал проверяется на снимке УТ. */
+/** Сделки — в test/deals.test.ts: на снимках БП и УТ их нет. */
 /** В Бухгалтерии — отказ, а синтетическая номенклатура УТ не ведёт характеристик: запись — в test/characteristic.test.ts. */
-const RETAIL_ONLY = new Set(["write.catalog.create_characteristic"]);
+const RETAIL_ONLY = new Set(["write.catalog.create_characteristic", "write.crm.create_deal"]);
 /**
  * Свой тест сверки: корректировке долга нужны договоры с покупателем и поставщиком, а синтетика снимка отдаёт
  * договор «Прочее» — сверка после таймаута — в test/debt-adjustment.test.ts (снимок БП).

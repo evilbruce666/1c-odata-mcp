@@ -119,9 +119,8 @@ describe("запись в КА", () => {
       if (!(await tradeMoneySet(fake.conn, k))) missed.push(MONEY_DOCS[k]);
     for (const k of Object.keys(STOCK_DOCS) as StockKind[])
       if (!(await tradeStockSet(fake.conn, k))) missed.push(STOCK_DOCS[k]);
-    // Заявка на расходование в этой базе выключена и в состав OData не попала.
     expect(missed.filter((s) => available.has(s))).toEqual([]);
-    expect(missed).toEqual(["Document_ЗаявкаНаРасходованиеДенежныхСредств"]);
+    expect(missed).toEqual([]);
   });
 
   it.each([

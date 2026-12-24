@@ -4,7 +4,7 @@
   "display_name": "1С через OData: Бухгалтерия и Торговля",
   "version": "1.6.0",
   "description": "MCP-сервер для 1С:Предприятие через OData: Бухгалтерия 3.0, Управление торговлей 11, Розница 3.0 и Комплексная автоматизация 2.6 — чтение и запись документов с предпросмотром (склад, деньги, продажи и закупки, цены, справочники) на естественном языке; запись и в режиме сервера (HTTP).",
-  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — полностью: чтение и запись цен, справочников с характеристиками, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — полностью: чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), Комплексная автоматизация 2.6 — полностью: документы как в Управлении торговлей, бухгалтерские отчёты по проводкам (проверено на 2.6.3), ERP 2 — те же инструменты без производства, на живой базе не проверено. По умолчанию только чтение — 102 инструмента и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей и Комплексной автоматизации — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
+  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — полностью: чтение и запись цен, справочников с характеристиками, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — полностью: чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), Комплексная автоматизация 2.6 — полностью: документы как в Управлении торговлей, бухгалтерские отчёты по проводкам (проверено на 2.6.3), ERP 2 — те же инструменты без производства, на живой базе не проверено. По умолчанию только чтение — 105 инструментов и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей и Комплексной автоматизации — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
   "author": {
     "name": "evilbruce666",
     "url": "https://github.com/evilbruce666"
@@ -12626,6 +12626,10 @@
             "description": "Статус заказа (значение 1С, напр. КОбеспечению, НеСогласован)",
             "type": "string"
           },
+          "dealRef": {
+            "description": "Управление торговлей, КА, ERP: Ref_Key открытой сделки этого клиента (read.crm.get_deals)",
+            "type": "string"
+          },
           "confirm": {
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
@@ -18808,6 +18812,552 @@
             "type": "string"
           },
           "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read.crm.get_deals",
+      "title": "Сделки с клиентами (CRM)",
+      "description": "Воронка и карточки сделок. Комплексная автоматизация 2 (проверено на КА 2.6), Управление торговлей 11 и ERP 2 (по схеме); в 1С должны быть включены «Сделки с клиентами» и «Управление сделками». В Бухгалтерии и Рознице сделок нет — отказ. По умолчанию — открытые: byStage — сколько сделок и на какую сумму на каждом этапе (в порядке этапов), items — сами сделки: клиент, этап, с какого дня (stageSince) и сколько дней на нём (daysOnStage), потенциальная сумма (amount), менеджер; дольше всех без движения — первыми. customerRef — сделки и заказы одного клиента; dealRef — одна сделка: history — пройденные этапы с датами, nextStages — что впереди, orders — заказы по ней (ordersAmount — сумма проведённых). minDaysOnStage — застрявшие. Взаиморасчёты с клиентом — get_partner_settlements, цепочка документов — get_deal_history.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "dealRef": {
+            "description": "Ref_Key сделки: подробно одна сделка",
+            "type": "string",
+            "minLength": 1
+          },
+          "customerRef": {
+            "description": "Ref_Key партнёра или контрагента",
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "default": "open",
+            "description": "open — в работе (по умолчанию), won — выиграны, lost — проиграны, all — все",
+            "type": "string",
+            "enum": [
+              "open",
+              "won",
+              "lost",
+              "all"
+            ]
+          },
+          "stage": {
+            "description": "Этап: название или Ref_Key",
+            "type": "string",
+            "minLength": 1
+          },
+          "managerRef": {
+            "description": "Ref_Key ответственного (list_users)",
+            "type": "string",
+            "minLength": 1
+          },
+          "minDaysOnStage": {
+            "description": "Только сделки, стоящие на этапе не меньше N дней",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "default": 100,
+            "description": "Сколько сделок вернуть",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 500
+          },
+          "offset": {
+            "default": 0,
+            "description": "С какой строки начать (0 — с начала); значение из nextOffset прошлого ответа",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "today": {
+            "type": "string"
+          },
+          "count": {
+            "type": "number"
+          },
+          "totalAmount": {
+            "type": "number"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "customerRef": {
+            "type": "string"
+          },
+          "byStage": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "stage": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "number"
+                },
+                "amount": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "stage",
+                "count",
+                "amount"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "stage": {
+                  "type": "string"
+                },
+                "stageRef": {
+                  "type": "string"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "days": {
+                  "type": "number"
+                },
+                "result": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "stage",
+                "stageRef",
+                "result"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "nextStages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "ordersAmount": {
+            "type": "number"
+          },
+          "orders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "posted": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "dealRef": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "number",
+                "date",
+                "posted",
+                "status",
+                "amount"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "note": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "customer": {
+                  "type": "string"
+                },
+                "customerRef": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "stage": {
+                  "type": "string"
+                },
+                "stageRef": {
+                  "type": "string"
+                },
+                "stageSince": {
+                  "type": "string"
+                },
+                "daysOnStage": {
+                  "type": "number"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "manager": {
+                  "type": "string"
+                },
+                "managerRef": {
+                  "type": "string"
+                },
+                "startDate": {
+                  "type": "string"
+                },
+                "endDate": {
+                  "type": "string"
+                },
+                "lossReason": {
+                  "type": "string"
+                },
+                "comment": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "code",
+                "name",
+                "status",
+                "amount"
+              ],
+              "additionalProperties": {}
+            }
+          }
+        },
+        "required": [
+          "database",
+          "today",
+          "count",
+          "totalAmount",
+          "byStage",
+          "items"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.crm.create_deal",
+      "title": "Создать сделку с клиентом",
+      "description": "Заводит сделку (CRM) и ставит её на первый этап. Комплексная автоматизация 2 (проверено на КА 2.6), Управление торговлей 11 и ERP 2 (по схеме); в 1С должны быть включены «Сделки с клиентами» и «Управление сделками». В Бухгалтерии и Рознице сделок нет — отказ. Только для видов сделок с ручным переходом по этапам. Заказы к сделке — параметр dealRef в write.sales.create_customer_order. По умолчанию предпросмотр; создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Название сделки"
+          },
+          "customerRef": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Ref_Key партнёра или контрагента"
+          },
+          "kind": {
+            "description": "Вид сделки: название или Ref_Key (один в базе — сам)",
+            "type": "string",
+            "minLength": 1
+          },
+          "agreementRef": {
+            "description": "Ref_Key соглашения с клиентом",
+            "type": "string",
+            "minLength": 1
+          },
+          "managerRef": {
+            "description": "Ref_Key ответственного (list_users)",
+            "type": "string",
+            "minLength": 1
+          },
+          "amount": {
+            "description": "Потенциальная сумма продажи",
+            "type": "number",
+            "minimum": 0
+          },
+          "comment": {
+            "description": "Комментарий",
+            "type": "string",
+            "maxLength": 1000
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "name",
+          "customerRef"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.crm.move_deal",
+      "title": "Сменить этап или закрыть сделку",
+      "description": "Переводит сделку (CRM) на другой этап (stage) или закрывает её (close: won — выиграна, lost — проиграна, с причиной lossReason). Комплексная автоматизация 2 (проверено на КА 2.6), Управление торговлей 11 и ERP 2 (по схеме); в 1С должны быть включены «Сделки с клиентами» и «Управление сделками». В Бухгалтерии и Рознице сделок нет — отказ. Только вперёд: возврат назад стёр бы в 1С даты более поздних этапов, поэтому на него — отказ. Этапы можно пропускать: о пропущенных скажет предпросмотр, дат им не ставится. date — когда этап сменился на самом деле (по умолчанию сегодня). Этапы сделки — read.crm.get_deals с dealRef. По умолчанию предпросмотр; запись — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "dealRef": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Ref_Key сделки"
+          },
+          "stage": {
+            "description": "Новый этап: название или Ref_Key",
+            "type": "string",
+            "minLength": 1
+          },
+          "close": {
+            "description": "Закрыть сделку: won — выиграна, lost — проиграна",
+            "type": "string",
+            "enum": [
+              "won",
+              "lost"
+            ]
+          },
+          "lossReason": {
+            "description": "Причина проигрыша: название или Ref_Key",
+            "type": "string",
+            "minLength": 1
+          },
+          "date": {
+            "description": "Дата перехода или закрытия YYYY-MM-DD, не позже сегодня",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dealRef"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "willPatch": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "updated": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "readbackNote": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
             "type": "string"
           },
           "description": {

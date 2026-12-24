@@ -293,6 +293,36 @@
       "path": "items[].purpose",
       "category": "free_text",
       "when": "maybe"
+    },
+    {
+      "tool": "read.crm.get_deals",
+      "path": "customer",
+      "category": "counterparty",
+      "when": "individual"
+    },
+    {
+      "tool": "read.crm.get_deals",
+      "path": "items[].customer",
+      "category": "counterparty",
+      "when": "individual"
+    },
+    {
+      "tool": "read.crm.get_deals",
+      "path": "items[].name",
+      "category": "free_text",
+      "when": "maybe"
+    },
+    {
+      "tool": "read.crm.get_deals",
+      "path": "items[].manager",
+      "category": "employee",
+      "when": "always"
+    },
+    {
+      "tool": "read.crm.get_deals",
+      "path": "items[].comment",
+      "category": "free_text",
+      "when": "maybe"
     }
   ],
   "rawTools": {

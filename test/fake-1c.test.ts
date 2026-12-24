@@ -268,6 +268,9 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.purchase.create_supplier_order": "документ Управления торговлей",
   // В синтетике у всех объектов одна ссылка: комплект совпал с комплектующим. Тело — test/assembly.test.ts.
   "write.warehouse.create_assembly": "своим комплектующим",
+  // Снимок Бухгалтерии: сделок там нет. Запись — test/deals.test.ts.
+  "write.crm.create_deal": "есть в Комплексной автоматизации",
+  "write.crm.move_deal": "есть в Комплексной автоматизации",
   // Снимок Бухгалтерии: характеристик там нет — отказ с заменой.
   "write.catalog.create_characteristic": "характеристик номенклатуры нет",
   // Синтетика отвечает строкой на любой отбор: номер «уже есть». Тело — test/supplier-catalogs.test.ts.
@@ -302,6 +305,7 @@ type Tools = Record<
 const TOOL_SCHEMA: Record<string, FakeSchema> = {
   "read.analytics.get_warehouse_stock": "ut11",
   "read.analytics.get_open_supplier_orders": "ut11",
+  "read.crm.get_deals": "ka26",
   "read.analytics.get_last_purchase_prices": "ut11",
   "read.analytics.get_sales_register": "ut11",
   "read.analytics.get_prices": "ut11",
@@ -464,6 +468,8 @@ const TRADE_REGISTERS = [
 
 /** Запись, проверенная для Управления торговлей (TRADE_WRITE в src/mcp/server.ts): её допуск — отдельным тестом ниже. */
 const TRADE_WRITE_TOOLS = new Set([
+  "write.crm.create_deal",
+  "write.crm.move_deal",
   "write.warehouse.create_assembly",
   "write.money.create_debt_adjustment",
   "write.catalog.create_customs_declaration",
