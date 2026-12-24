@@ -26,6 +26,7 @@ import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { requirePublished, requireEntity } from "../odata/publication.js";
 import {
   accountsByCode,
+  readByRefs,
   accountsByRef,
   nomenclatureAccountsByWarehouses,
   nomenclatureAccountsMany,
@@ -139,11 +140,15 @@ import {
   createTradeInventory,
   createTradeSurplus,
   createTradeTransfer,
+  createTradeConsumption,
   createTradeWriteoff,
   stockInAccountingBaseRefusal,
   tradeStockSet,
   verifyStockMovements,
 } from "./trade-warehouse.js";
+import { createTradeAdvance, tradeAdvanceSet, verifyTradeAdvance } from "./trade-advance.js";
+import { verifyTradeCorrection } from "./trade-correction.js";
+import { verifyTradeReport } from "./commission.js";
 import { STOCK_DOCS as STOCK_SET } from "./trade-warehouse.js";
 import {
   SERVICE_ANALYTIC_FIELDS,
@@ -1064,6 +1069,63 @@ const otherSection = (s: Section): Section => (s === "Товары" ? "Услу�
 const AGENT_SECTION = "АгентскиеУслуги";
 const agentRows = (doc: Record<string, unknown>): Array<Record<string, unknown>> =>
   (doc[AGENT_SECTION] as Array<Record<string, unknown>> | undefined) ?? [];
+
+/**
+ * Строки «Агентские услуги» акта Бухгалтерии: комитент, договор с ним и счёт 76.09, как во всех 2634 таких строках рабочей
+ * базы. Договор обязателен и должен быть с комитентом: иначе проводка ушла бы на чужой договор.
+ */
+async function agentServiceRows(
+  conn: Connection,
+  set: string,
+  orgKey: string,
+  lines: ReadonlyArray<
+    GoodsLine & { principalRef?: string | undefined; principalContractRef?: string | undefined }
+  >,
+  strayContract: boolean,
+): Promise<Array<Record<string, unknown>>> {
+  if (strayContract)
+    throw new InputError("principalContractRef — только вместе с principalRef. Ничего не записано.");
+  if (!lines.length) return [];
+  if (!(await conn.getMetadata()).entities.has(`${set}_${AGENT_SECTION}`))
+    throw new InputError(
+      "В реализации этой базы нет таблицы «Агентские услуги»: включите продажу услуг комитентов в 1С. Ничего не записано.",
+    );
+  const contracts = await readByRefs(
+    conn,
+    "Catalog_ДоговорыКонтрагентов",
+    lines.flatMap((l) => (l.principalContractRef ? [l.principalContractRef.toLowerCase()] : [])),
+    ["Ref_Key", "Owner_Key", "Организация_Key", "ВидДоговора", "DeletionMark"],
+  );
+  const account = (await accountsByCode(conn, ["76.09"])).get("76.09");
+  if (!account) throw new InputError("Счёт 76.09 не найден в плане счетов. Ничего не записано.");
+  return lines.map((l, i) => {
+    const c = l.principalContractRef ? contracts.get(l.principalContractRef.toLowerCase()) : undefined;
+    const why = !l.principalContractRef
+      ? "укажите principalContractRef — договор с комитентом"
+      : !c || c["DeletionMark"] === true
+        ? `договор ${l.principalContractRef} не найден или помечен на удаление`
+        : String(c["Owner_Key"]).toLowerCase() !== l.principalRef!.toLowerCase()
+          ? "договор — не этого комитента"
+          : c["Организация_Key"] !== orgKey
+            ? "договор — другой организации"
+            : c["ВидДоговора"] !== "СКомитентом"
+              ? `вид договора «${String(c["ВидДоговора"])}», а нужен «С комитентом»`
+              : undefined;
+    if (why) throw new InputError(`Строка комитента ${i + 1}: ${why}. Ничего не записано.`);
+    return clean({
+      LineNumber: i + 1,
+      Номенклатура_Key: l.nomenclatureRef,
+      Содержание: l.content,
+      Количество: l.quantity,
+      Цена: l.price,
+      Сумма: lineSum(l),
+      СтавкаНДС: l.vatRate,
+      Контрагент_Key: l.principalRef,
+      ДоговорКонтрагента_Key: l.principalContractRef,
+      СчетРасчетов_Key: account,
+    });
+  });
+}
 
 /** Сумма строк, которые правка таблицы section не трогает: вторая табличная часть и агентские услуги. */
 const untouchedTotal = (doc: Record<string, unknown>, section: Section): number =>
@@ -3371,6 +3433,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Розница и УНФ: Ref_Key товара или услуги, с которой взять счета учёта (без него — из папки folder, если у " +
               "всех позиций того же типа там одни счета; иначе отказ)",
           ),
+        principalRef: z
+          .string()
+          .trim()
+          .regex(GUID_RE, "Ref_Key (GUID)")
+          .optional()
+          .describe(
+            "Управление торговлей, КА, ERP: Ref_Key контрагента-принципала — услуга продаётся по агентской схеме; вид номенклатуры (kind) должен быть для таких услуг",
+          ),
         barcode: barcodeField.describe(
           "Розница и Управление торговлей: штрихкод позиции — после создания пишется в регистр «Штрихкоды номенклатуры». " +
             "Штрихкод у другой позиции — отказ до записи",
@@ -3396,6 +3466,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       unit,
       vatRate,
       accountsFromRef,
+      principalRef,
       barcode,
       uniqueArticle,
       confirm,
@@ -3452,6 +3523,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         async function createNomenclatureCore() {
           const parentRef = await folderRefOf(conn, set, folder);
+          if (principalRef && !(await tradeNomenclatureSchema(conn, set)))
+            return fail(
+              "principalRef — только для Управления торговлей, КА и ERP. В Бухгалтерии комитент указывается в строке акта (write.sales.create_act, lines[].principalRef). Ничего не создано.",
+            );
           if (await unfRetail(conn))
             return createUnfNomenclature(
               conn,
@@ -3467,7 +3542,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             return createTradeNomenclature(
               conn,
               set,
-              { name, fullName, article, parentRef, isService, kind, unit, vatRate },
+              { name, fullName, article, parentRef, isService, kind, unit, vatRate, principalRef },
               confirm,
             );
           const payload = clean({
@@ -3658,6 +3733,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .boolean()
           .optional()
           .describe("Расчёты по договорам контрагентов (по умолчанию да — так почти у всех соглашений)"),
+        agency: z
+          .boolean()
+          .optional()
+          .describe(
+            "true — агентское соглашение с принципалом (side=supplier): мы продаём его услуги. date обязательна и не позже первой продажи",
+          ),
+        rewardPercent: z
+          .number()
+          .min(0)
+          .max(100)
+          .optional()
+          .describe("Агентское соглашение: вознаграждение, % от продаж"),
         confirm: confirmField,
       }),
       outputSchema: createResultSchema,
@@ -4037,7 +4124,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               ? ((await verifyPriceMovements(conn, entitySet, ref, post)) ??
                 (await verifyStockMovements(conn, entitySet, ref, post)) ??
                 (await verifyMoneyMovements(conn, entitySet, ref, post)) ??
-                (await verifySalesMovements(conn, entitySet, ref, post)))
+                (await verifySalesMovements(conn, entitySet, ref, post)) ??
+                (await verifyTradeAdvance(conn, entitySet, ref, post)) ??
+                (await verifyTradeReport(conn, entitySet, ref, post)) ??
+                (await verifyTradeCorrection(conn, entitySet, ref, post)))
               : undefined;
           return ok({ ...result, ...movements });
         }
@@ -4092,6 +4182,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyStockMovements(conn, entitySet, guid, post)) ??
           (await verifyMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifySalesMovements(conn, entitySet, guid, post)) ??
+          (await verifyTradeAdvance(conn, entitySet, guid, post)) ??
+          (await verifyTradeReport(conn, entitySet, guid, post)) ??
+          (await verifyTradeCorrection(conn, entitySet, guid, post)) ??
           (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
@@ -4601,7 +4694,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "1С); субконто по плану счетов, без обязательной статьи — отказ. Счёт материала строки — из регистра счетов " +
         "номенклатуры или materialAccount, иначе отказ. Себестоимость 1С считает при проведении: Дт счёт затрат Кт 10. " +
         "Документ НЕПРОВЕДЁННЫЙ; провести — post_document. Правка строк не поддерживается: ошибочный документ пометьте " +
-        "на удаление и создайте заново. dry-run/confirm.",
+        "на удаление и создайте заново. Управление торговлей, КА и ERP: «Внутреннее потребление товаров», операция " +
+        "«Списание товаров по требованию» — вместо счетов статья расходов expenseItem; после проведения сверяются " +
+        "движения по складу, строки правятся инструментами строк документа. dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
@@ -4613,7 +4708,17 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         expenseAccount: z
           .string()
           .min(1)
-          .describe("Счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key"),
+          .optional()
+          .describe(
+            "Бухгалтерия, обязательно: счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key",
+          ),
+        expenseItem: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Управление торговлей, КА, ERP, обязательно: статья расходов — название, код или Ref_Key. НЕ выбирайте сами — уточните у пользователя",
+          ),
         costItem: z.string().optional().describe("Статья затрат — название, код или Ref_Key"),
         itemGroup: z.string().optional().describe("Номенклатурная группа — если её требует счёт (20.01)"),
         department: z.string().optional().describe("Подразделение затрат — название, код или Ref_Key"),
@@ -4632,6 +4737,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 .describe(
                   "Счёт учёта материала (10.01, 10.06…) — если его нет в регистре счетов номенклатуры",
                 ),
+              characteristicRef: characteristicRefField,
             }),
           )
           .min(1)
@@ -4648,6 +4754,41 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ...a,
           lines: a.lines.map((l) => ({ ...l, nomenclatureRef: l.nomenclatureRef.replace(/[{}]/g, "") })),
         };
+        if (await tradeStockSet(conn, "consumption")) {
+          const used = [
+            ...(["expenseAccount", "costItem", "itemGroup"] as const).filter((k) => a[k] !== undefined),
+            ...(a.lines.some((l) => l.materialAccount) ? ["lines[].materialAccount"] : []),
+          ];
+          if (used.length)
+            return fail(
+              `В Управлении торговлей, КА и ERP у внутреннего потребления нет счетов и статей затрат Бухгалтерии: уберите ${used.join(", ")} и задайте expenseItem — статью расходов. Ничего не записано.`,
+            );
+          if (!a.expenseItem)
+            return fail(
+              "Управление торговлей: для внутреннего потребления нужна статья расходов (expenseItem) — уточните у пользователя. Ничего не записано.",
+            );
+          return createTradeConsumption(
+            conn,
+            {
+              organization: a.organization,
+              department: a.department,
+              warehouse: await tradeWarehouse(conn, a.warehouse),
+              expenseItem: a.expenseItem,
+              date: a.date,
+              comment: a.comment,
+              lines: a.lines,
+            },
+            a.confirm,
+          );
+        }
+        if (a.expenseItem)
+          return fail(
+            "expenseItem — статья расходов Управления торговлей и КА. В Бухгалтерии — expenseAccount и costItem. Ничего не записано.",
+          );
+        if (namesCharacteristic(a.lines)) return fail(NO_CHARACTERISTICS_BP);
+        const { expenseAccount } = a;
+        if (!expenseAccount)
+          return fail("Укажите expenseAccount — счёт затрат (26, 44.01…). Ничего не записано.");
         const set = await requireEntity(conn, WRITE_DOCUMENTS.requisition, "Документ «Требование-накладная»");
         const md = await conn.getMetadata();
         const props = (n: string) => new Set(md.entities.get(n)?.properties.map((x) => x.name) ?? []);
@@ -4663,7 +4804,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const [analytics] = await serviceRowAccounts(
           conn,
           org.key,
-          [{ ...a, nomenclatureRef: a.lines[0]!.nomenclatureRef, vatRate: "БезНДС" }],
+          [{ ...a, expenseAccount, nomenclatureRef: a.lines[0]!.nomenclatureRef, vatRate: "БезНДС" }],
           new Set([...head, ...rowProps]),
           (sets, label, query) => resolveCatalogItem(conn, sets, label, query),
           "ПринимаетсяКВычету",
@@ -4743,6 +4884,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "create_bank_writeoff, create_payout_order или create_cash_payment с operationKind подотчётного лица. Розница и УНФ: " +
         "person — сотрудник (справочник «Сотрудники»), строка — номенклатура-услуга nomenclatureRef, сумма и НДС; счетов, " +
         "статей, подразделения и склада там нет (их параметры — отказ); после проведения сверяются расчёты с подотчётником. " +
+        "Управление торговлей, КА и ERP: строка — статья расходов expenseItem вместо счёта; после проведения сверяется " +
+        "сумма, списанная с подотчётного лица; товары — не здесь, а поступлением. " +
         "dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
@@ -4796,6 +4939,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 .describe(
                   "Бухгалтерия, обязательно: счёт затрат — код как в 1С (26, 44.01, 20.01, 25) или Ref_Key. В Рознице счетов нет — не задаётся",
                 ),
+              expenseItem: z
+                .string()
+                .min(1)
+                .optional()
+                .describe(
+                  "Управление торговлей, КА, ERP, обязательно: статья расходов — название, код или Ref_Key. НЕ выбирайте сами — уточните у пользователя",
+                ),
               costItem: z.string().optional().describe("Статья затрат — название, код или Ref_Key"),
               itemGroup: z
                 .string()
@@ -4820,7 +4970,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             ...(a.warehouse !== undefined ? ["warehouse"] : []),
             ...new Set(
               a.expenses.flatMap((e) =>
-                (["expenseAccount", "costItem", "itemGroup", "department"] as const)
+                (["expenseAccount", "expenseItem", "costItem", "itemGroup", "department"] as const)
                   .filter((k) => e[k] !== undefined)
                   .map((k) => `expenses[].${k}`),
               ),
@@ -4844,13 +4994,36 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             a.confirm,
           );
         }
+        if (await tradeAdvanceSet(conn)) {
+          const used = [
+            ...(a.warehouse !== undefined ? ["warehouse"] : []),
+            ...new Set(
+              a.expenses.flatMap((e) =>
+                (["expenseAccount", "costItem", "itemGroup", "department", "nomenclatureRef"] as const)
+                  .filter((k) => e[k] !== undefined)
+                  .map((k) => `expenses[].${k}`),
+              ),
+            ),
+          ];
+          if (used.length)
+            return fail(
+              `В Управлении торговлей, КА и ERP у авансового отчёта нет того, что задают ${used.join(", ")}: уберите их; вместо счёта — expenses[].expenseItem (статья расходов), подразделение — одно на документ. Ничего не записано.`,
+            );
+          return createTradeAdvance(conn, a, a.confirm);
+        }
+        if (a.expenses.some((e) => e.expenseItem !== undefined))
+          return fail(
+            "expenseItem — статья расходов Управления торговлей и КА. В Бухгалтерии — expenseAccount и costItem. Ничего не записано.",
+          );
         const noAccount = a.expenses.map((e, i) => (e.expenseAccount ? 0 : i + 1)).filter(Boolean);
         if (noAccount.length)
           return fail(
             `Укажите expenseAccount — счёт затрат (26, 44.01…) в строках ${noAccount.join(", ")}. Ничего не записано.`,
           );
         if (await tradeMoneySet(conn, "request"))
-          return fail("Авансовый отчёт коннектор создаёт только в Бухгалтерии. Ничего не записано.");
+          return fail(
+            "«Авансовый отчёт» не опубликован в составе OData или устроен иначе. Ничего не записано.",
+          );
         const set = await requireEntity(conn, WRITE_DOCUMENTS.advanceReport, "Документ «Авансовый отчёт»");
         const rowProps = new Set(
           (await conn.getMetadata()).entities.get(`${set}_Прочее`)?.properties.map((x) => x.name) ?? [],
@@ -6370,6 +6543,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Счета доходов/расходов при необходимости задаются явно (напр. 90.01.2 / 90.02.2). " +
         "dry-run/confirm. Контрагент — покупатель; позиции — услуги-номенклатура." +
         " " +
+        "Услуги комитентов (агентская схема) в Бухгалтерии — строки с principalRef и principalContractRef, их можно смешивать со своими; что продано без отчёта комитенту — read.analytics.get_commission_pending. " +
         "Товары со склада — create_shipment; акт производственных услуг Бухгалтерии с номенклатурной группой — create_services_act; только счёт на оплату — create_invoice. В Управлении торговлей услуги оформляются этим инструментом (реализацией).",
       inputSchema: z.object({
         database: databaseField,
@@ -6397,7 +6571,29 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         orgBankAccount: orgBankAccountField,
         invoiceRef: invoiceRefField,
         orderRef: orderRefField,
-        lines: z.array(lineObject).min(1).describe("Позиции-услуги"),
+        lines: z
+          .array(
+            lineObject.extend({
+              principalRef: z
+                .string()
+                .trim()
+                .regex(GUID_RE, "Ref_Key (GUID)")
+                .optional()
+                .describe(
+                  "Бухгалтерия: Ref_Key контрагента-комитента — услуга продаётся от его имени (таблица «Агентские услуги»)",
+                ),
+              principalContractRef: z
+                .string()
+                .trim()
+                .regex(GUID_RE, "Ref_Key (GUID)")
+                .optional()
+                .describe(
+                  "Бухгалтерия: Ref_Key договора с комитентом (вид «С комитентом»); обязателен с principalRef",
+                ),
+            }),
+          )
+          .min(1)
+          .describe("Позиции-услуги"),
         ...tradeSalesFields,
         confirm: confirmField,
       }),
@@ -6424,6 +6620,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const conn = ctx.db(database);
         if (invoiceRef && (await tradeSalesSet(conn, "shipment"))) return fail(TRADE_INVOICE_REF);
         // В УТ услуги продаются реализацией: акт выполненных работ эта конфигурация через OData не проводит.
+        if (
+          lines.some((l) => l.principalRef ?? l.principalContractRef) &&
+          (await tradeSalesSet(conn, "shipment"))
+        )
+          return fail(
+            "principalRef в строке — только для Бухгалтерии. В Управлении торговлей, КА и ERP принципал указан в карточке услуги: заведите её write.catalog.create_nomenclature с principalRef. Ничего не записано.",
+          );
         const trade = await tradeSales(
           conn,
           "shipment",
@@ -6446,23 +6649,40 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
         const org = await resolveOrg(conn, organization);
         const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const { settlement, lineAccountsFor } = await goodsAccounts(conn, org.key, lines, "service", {
-          income: incomeAccount,
-          expense: expenseAccount,
-        });
-        const rows = buildGoodsRows(lines, lineAccountsFor);
+        const own = lines.filter((l) => !l.principalRef);
+        const agent = await agentServiceRows(
+          conn,
+          set,
+          org.key,
+          lines.filter((l) => l.principalRef),
+          lines.some((l) => !l.principalRef && l.principalContractRef),
+        );
+        const { settlement, lineAccountsFor } = await goodsAccounts(
+          conn,
+          org.key,
+          own.length ? own : lines,
+          "service",
+          {
+            income: incomeAccount,
+            expense: expenseAccount,
+          },
+        );
+        const rows = own.length ? buildGoodsRows(own, lineAccountsFor) : [];
         const payload = clean({
           Date: await docDate(conn, date),
           Posted: false,
-          ВидОперации: configuredOperationKind(conn.cfg, "salesAct", operationKind),
+          ВидОперации: agent.length
+            ? (operationKind ?? "ПродажаКомиссия")
+            : configuredOperationKind(conn.cfg, "salesAct", operationKind),
           Организация_Key: org.key,
           Контрагент_Key: counterpartyRef,
           ДоговорКонтрагента_Key: contractRef,
           СчетУчетаРасчетовСКонтрагентом_Key: settlement,
           БанковскийСчетОрганизации_Key: bank,
           СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
-          Услуги: rows,
+          СуммаДокумента: rowsTotal([...rows, ...agent]),
+          ...(rows.length ? { Услуги: rows } : {}),
+          ...(agent.length ? { [AGENT_SECTION]: agent } : {}),
         });
         const invoiceKey = await invoiceLinkOf(conn, set, invoiceRef, org.key, counterpartyRef);
         return createOrPreview(conn, set, withInvoiceLink(payload, "Услуги", invoiceKey), confirm);

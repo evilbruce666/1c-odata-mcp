@@ -124,13 +124,10 @@ describe("запись в КА", () => {
   });
 
   it.each([
-    [
-      "write.entity.update_entity",
-      { entitySet: "Document_АвансовыйОтчет", ref: ID, fields: { Комментарий: "x" } },
-    ],
-    ["write.document.copy_document", { entitySet: "Document_АвансовыйОтчет", ref: ID }],
-    ["write.document.post_document", { entitySet: "Document_АвансовыйОтчет", ref: ID, post: true }],
-    ["write.entity.mark_for_deletion", { entitySet: "Document_АвансовыйОтчет", ref: ID, mark: true }],
+    ["write.entity.update_entity", { entitySet: "Document_ЧекККМ", ref: ID, fields: { Комментарий: "x" } }],
+    ["write.document.copy_document", { entitySet: "Document_ЧекККМ", ref: ID }],
+    ["write.document.post_document", { entitySet: "Document_ЧекККМ", ref: ID, post: true }],
+    ["write.entity.mark_for_deletion", { entitySet: "Document_ЧекККМ", ref: ID, mark: true }],
   ])("%s по документу вне списка — отказ, ни одной записи", async (name, args) => {
     const { fake, call } = base();
     const r = await call(name, args);

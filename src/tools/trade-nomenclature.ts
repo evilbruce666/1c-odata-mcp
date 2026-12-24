@@ -181,6 +181,8 @@ export interface TradeNomenclatureInput {
   kind?: string | undefined;
   unit?: string | undefined;
   vatRate?: string | undefined;
+  /** Контрагент-принципал: услуга продаётся по агентской схеме. */
+  principalRef?: string | undefined;
 }
 
 export async function createTradeNomenclature(
@@ -211,6 +213,8 @@ export async function createTradeNomenclature(
       `isService=true, а вид «${String(kindRow["Description"])}» — ${String(kindRow["ТипНоменклатуры"])}: выберите вид ` +
         "услуг. Ничего не создано.",
     );
+  const agent = input.principalRef ? await agentFields(conn, kindRow, input.principalRef) : undefined;
+  if (typeof agent === "string") return fail(agent);
   const unitNotes: string[] = [];
   const unit = await resolveUnit(conn, set, input.unit ?? "796", unitNotes);
   if (typeof unit === "string") return fail(unit);
@@ -237,11 +241,68 @@ export async function createTradeNomenclature(
     ЕдиницаДляОтчетов_Key: String(unit["Ref_Key"]),
     КоэффициентЕдиницыДляОтчетов: 1,
     СтавкаНДС_Key: String(rate["Ref_Key"]),
+    ...agent,
   };
   const notes = [
     ...unitNotes,
     `Вид «${String(kindRow["Description"])}», единица «${String(unit["Description"])}», ставка НДС «${String(rate["Description"])}»` +
       (input.vatRate ? "." : " — основная действующая."),
   ];
-  return createCore(conn, set, payload, confirm, notes, () => undefined);
+  if (agent)
+    notes.push(
+      "Услуга принципала: её продажа — не ваша выручка, а долг перед ним. Нужно агентское соглашение с датой не позже первой продажи (create_agreement, agency=true).",
+    );
+  return createCore(conn, set, payload, confirm, notes, (created) =>
+    agent && isEmpty(created["Принципал"])
+      ? "1С не сохранила принципала: такая услуга продастся как своя. Пометьте позицию на удаление и проверьте вид номенклатуры в 1С."
+      : undefined,
+  );
+}
+
+const AGENT_KIND = "Партнером";
+const CONTROL = "РеквизитыДляКонтроляНоменклатуры";
+
+/**
+ * Поля услуги принципала. КА молча стирает принципала, если у вида номенклатуры другая особенность учёта или в его таблице
+ * контролируемых реквизитов нет строки «Принципал» (живая КА 2.6, 24.12.2026): отказ до записи, вид настраивают в 1С.
+ */
+async function agentFields(
+  conn: Connection,
+  kindRow: ODataEntity,
+  principalRef: string,
+): Promise<Record<string, unknown> | string> {
+  const has = (e: string, f: string) => meta.entities.get(e)?.properties.some((p) => p.name === f);
+  const meta = await conn.getMetadata();
+  if (!has("Catalog_Номенклатура", "Принципал") || !has(KINDS, "ОсобенностьУчета") || !has(KINDS, CONTROL))
+    return "principalRef: в номенклатуре этой базы нет принципала — агентских услуг она не ведёт. Ничего не создано.";
+  const kind = await conn.client.getEntity<ODataEntity>(
+    `${KINDS}(${odataGuid(String(kindRow["Ref_Key"]))})?$format=json`,
+  );
+  const name = `«${String(kindRow["Description"])}»`;
+  if (kind["ОсобенностьУчета"] !== AGENT_KIND)
+    return (
+      `Вид номенклатуры ${name} — не для услуг принципала: 1С сотрёт принципала. Выберите вид, у которого в 1С указано ` +
+      "«Услуга продаётся по агентской схеме» партнёром, или заведите такой. Ничего не создано."
+    );
+  const rows = (kind[CONTROL] as Array<Record<string, unknown>> | undefined) ?? [];
+  if (!rows.some((r) => r["ИмяРеквизита"] === "Принципал"))
+    return (
+      `У вида номенклатуры ${name} в контролируемых реквизитах нет «Принципал»: 1С сотрёт его в карточке. Откройте вид в ` +
+      "1С, запишите его заново (реквизит появится) и повторите. Ничего не создано."
+    );
+  const guid = principalRef.replace(/[{}']/g, "");
+  const cp = (
+    await conn.client.getCollection<ODataEntity>(
+      `Catalog_Контрагенты${buildQuery({ filter: and(cmp("Ref_Key", "eq", odataGuid(guid)), "DeletionMark eq false"), select: ["Ref_Key", "Партнер_Key"], top: 1 })}`,
+    )
+  ).value[0];
+  if (!cp || isEmpty(cp["Партнер_Key"]))
+    return `Принципал ${principalRef} не найден среди контрагентов, помечен на удаление или без партнёра. Ничего не создано.`;
+  return {
+    ОсобенностьУчета: AGENT_KIND,
+    Принципал: cp["Партнер_Key"],
+    Принципал_Type: "StandardODATA.Catalog_Партнеры",
+    Контрагент: cp["Ref_Key"],
+    Контрагент_Type: "StandardODATA.Catalog_Контрагенты",
+  };
 }

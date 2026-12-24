@@ -37,6 +37,17 @@ const ARGS: Record<string, Record<string, unknown>> = {
   "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
   "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
   "write.crm.create_deal": { name: "Synthetic", customerRef: id },
+  "write.sales.create_commission_report": { principalRef: id },
+  "write.counterparty.create_reconciliation_act": {
+    counterpartyRef: id,
+    from: "2026-01-01",
+    to: "2026-02-01",
+  },
+  "write.document.create_correction": {
+    basisRef: id,
+    reason: "mistake",
+    lines: [{ lineNumber: 1, price: 5 }],
+  },
   "write.money.create_debt_adjustment": {
     operation: "offset",
     debtor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
@@ -130,7 +141,14 @@ const ARGS: Record<string, Record<string, unknown>> = {
 /** Инструменты Управления торговлей: в Бухгалтерии они законно отказывают, их журнал проверяется на снимке УТ. */
 /** Сделки — в test/deals.test.ts: на снимках БП и УТ их нет. */
 /** В Бухгалтерии — отказ, а синтетическая номенклатура УТ не ведёт характеристик: запись — в test/characteristic.test.ts. */
-const RETAIL_ONLY = new Set(["write.catalog.create_characteristic", "write.crm.create_deal"]);
+const RETAIL_ONLY = new Set([
+  "write.catalog.create_characteristic",
+  "write.crm.create_deal",
+  // Отчёт, акт и корректировка: синтетике нечего отчитывать и сверять — test/commission.test.ts, test/trade-docs.test.ts.
+  "write.sales.create_commission_report",
+  "write.counterparty.create_reconciliation_act",
+  "write.document.create_correction",
+]);
 /**
  * Свой тест сверки: корректировке долга нужны договоры с покупателем и поставщиком, а синтетика снимка отдаёт
  * договор «Прочее» — сверка после таймаута — в test/debt-adjustment.test.ts (снимок БП).

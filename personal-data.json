@@ -323,6 +323,24 @@
       "path": "items[].comment",
       "category": "free_text",
       "when": "maybe"
+    },
+    {
+      "tool": "read.analytics.get_commission_pending",
+      "path": "principals[].principal",
+      "category": "counterparty",
+      "when": "individual"
+    },
+    {
+      "tool": "read.analytics.get_commission_pending",
+      "path": "items[].principal",
+      "category": "counterparty",
+      "when": "individual"
+    },
+    {
+      "tool": "read.crm.get_deals",
+      "path": "files[].name",
+      "category": "free_text",
+      "when": "maybe"
     }
   ],
   "rawTools": {

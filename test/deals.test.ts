@@ -393,6 +393,31 @@ describe("move_deal", () => {
   });
 });
 
+describe("update_deal", () => {
+  const UPDATE = "write.crm.update_deal";
+  it("меняет только названные поля открытой сделки и перечитывает их", async () => {
+    const s = setup();
+    const r = await s.call(UPDATE, { dealRef: DEAL, amount: 5, probability: 70, confirm: true });
+    expect(r.sc["verified"], r.text).toBe(true);
+    expect(s.writes).toEqual([
+      {
+        method: "PATCH",
+        set: DEALS,
+        body: { ПотенциальнаяСуммаПродажи: 5, ВероятностьУспешногоЗавершения: 70 },
+      },
+    ]);
+  });
+  it.each([
+    [{ dealRef: WON, amount: 5 }, "закрыта"],
+    [{ dealRef: DEAL }, "что изменить"],
+    [{ dealRef: DEAL, managerRef: g("d", 9) }, "не найден"],
+  ])("отказ: %j", async (args, text) => {
+    const s = setup();
+    expect((await s.call(UPDATE, { ...args, confirm: true })).text).toContain(text);
+    expect(s.writes).toEqual([]);
+  });
+});
+
 describe("create_deal", () => {
   const args = { name: "Цех", customerRef: CP, kind: "Проект", amount: 300, managerRef: USER };
   it("предпросмотр не пишет; создание ставит первый этап; повтор не создаёт вторую", async () => {

@@ -46,6 +46,20 @@ const SETTINGS_UPDATE = { mode: "update", singleWriter: true, accounts: { custom
 
 /** Аргументы, которые не подобрать по имени поля. Новый инструмент обычно сюда не нужен. */
 const OVERRIDES: Record<string, Record<string, unknown>> = {
+  "write.document.create_correction": {
+    basisRef: id,
+    reason: "mistake",
+    lines: [{ lineNumber: 1, price: 5 }],
+  },
+  "write.sales.create_commission_report": {
+    principalRef: id,
+    rewardPercent: 10,
+    rewardAmount: undefined,
+    lines: undefined,
+    from: undefined,
+    to: undefined,
+    date: undefined,
+  },
   // В схеме они необязательны (в УТ бывают операции без контрагента), в Бухгалтерии — обязательны.
   "write.money.create_payment": { counterpartyRef: id, contractRef: id },
   // Товары (lines) или услуги (services) — одно из двух; услуги проверяет test/purchase-services.test.ts.
@@ -271,6 +285,11 @@ const EXPECTED_ERRORS: Record<string, string> = {
   // Снимок Бухгалтерии: сделок там нет. Запись — test/deals.test.ts.
   "write.crm.create_deal": "есть в Комплексной автоматизации",
   "write.crm.move_deal": "есть в Комплексной автоматизации",
+  "write.crm.update_deal": "есть в Комплексной автоматизации",
+  // Синтетика: продаж комитента нет, обороты нулевые. Тела — test/commission.test.ts и test/trade-docs.test.ts.
+  "write.sales.create_commission_report": "нет продаж без отчёта",
+  "write.counterparty.create_reconciliation_act": "сверять нечего",
+  "write.document.create_correction": "в Управлении торговлей, КА и ERP",
   // Снимок Бухгалтерии: характеристик там нет — отказ с заменой.
   "write.catalog.create_characteristic": "характеристик номенклатуры нет",
   // Синтетика отвечает строкой на любой отбор: номер «уже есть». Тело — test/supplier-catalogs.test.ts.
@@ -470,6 +489,12 @@ const TRADE_REGISTERS = [
 const TRADE_WRITE_TOOLS = new Set([
   "write.crm.create_deal",
   "write.crm.move_deal",
+  "write.crm.update_deal",
+  "write.sales.create_commission_report",
+  "write.counterparty.create_reconciliation_act",
+  "write.document.create_correction",
+  "write.money.create_advance_report",
+  "write.warehouse.create_requisition",
   "write.warehouse.create_assembly",
   "write.money.create_debt_adjustment",
   "write.catalog.create_customs_declaration",

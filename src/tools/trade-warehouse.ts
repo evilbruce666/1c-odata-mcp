@@ -28,6 +28,7 @@ export const STOCK_DOCS = {
   surplus: "Document_ОприходованиеИзлишковТоваров",
   writeoff: "Document_СписаниеНедостачТоваров",
   inventory: "Document_ПересчетТоваров",
+  consumption: "Document_ВнутреннееПотребление",
 } as const;
 export type StockKind = keyof typeof STOCK_DOCS;
 const STOCK_REGISTER = "AccumulationRegister_ТоварыНаСкладах";
@@ -84,6 +85,7 @@ const HEADER: Record<StockKind, readonly string[]> = {
   ],
   writeoff: ["Организация_Key", "Склад_Key", "СтатьяРасходов", "ПересчетТоваров_Key"],
   inventory: ["Склад_Key", "Статус", "УчетныеДанныеЗаполнены"],
+  consumption: ["Организация_Key", "Склад_Key", "ХозяйственнаяОперация", "ПотреблениеДляДеятельности"],
 };
 const ROWS: Record<StockKind, readonly string[]> = {
   transfer: ["Номенклатура_Key", "Количество", "КоличествоУпаковок"],
@@ -96,6 +98,7 @@ const ROWS: Record<StockKind, readonly string[]> = {
     "КоличествоУпаковок",
     "КоличествоУпаковокФакт",
   ],
+  consumption: ["Номенклатура_Key", "Количество", "КоличествоУпаковок", "СтатьяРасходов"],
 };
 
 /**
@@ -223,30 +226,38 @@ function refuseSeries(lines: readonly StockLine[], what: string): void {
  * организации оно одно во всех перемещениях копии рабочей базы. Берётся из последнего проведённого перемещения той
  * же организации, с заметкой; нет такого — поле пустое, тоже с заметкой (решение владельца, 21.11.2026).
  */
-async function transferVatActivity(conn: Connection, org: string): Promise<{ value?: string; note: string }> {
+async function vatActivity(
+  conn: Connection,
+  org: string,
+  kind: "transfer" | "consumption",
+): Promise<{ value?: string; note: string }> {
+  const [set, field, of, many] =
+    kind === "transfer"
+      ? [STOCK_DOCS.transfer, VAT_ACTIVITY, "перемещения", "перемещений"]
+      : [STOCK_DOCS.consumption, "ПотреблениеДляДеятельности", "внутреннего потребления", "таких документов"];
   const meta = await conn.getMetadata();
-  if (!meta.entities.get(STOCK_DOCS.transfer)?.properties.some((p) => p.name === VAT_ACTIVITY))
-    return { note: "Налогообложение НДС перемещения в этой схеме не опубликовано — не заполняется." };
+  if (!meta.entities.get(set)?.properties.some((p) => p.name === field))
+    return { note: `Налогообложение НДС ${of} в этой схеме не опубликовано — не заполняется.` };
   const last = (
     await conn.client.getCollection<ODataEntity>(
-      `${STOCK_DOCS.transfer}${buildQuery({
+      `${set}${buildQuery({
         filter: `${cmp("Организация_Key", "eq", odataGuid(org))} and Posted eq true and DeletionMark eq false`,
         orderby: "Date desc",
         top: 1,
-        select: ["Number", "Date", VAT_ACTIVITY],
+        select: ["Number", "Date", field],
       })}`,
     )
   ).value[0];
-  const value = String(last?.[VAT_ACTIVITY] ?? "");
+  const value = String(last?.[field] ?? "");
   if (!last || !value)
     return {
       note:
-        "Налогообложение НДС перемещения («ПеремещениеПодДеятельность») не заполнено: у организации нет проведённых " +
-        "перемещений, откуда его взять. Проверьте документ в 1С.",
+        `Налогообложение НДС ${of} («${field}») не заполнено: у организации нет проведённых ` +
+        `${many}, откуда его взять. Проверьте документ в 1С.`,
     };
   return {
     value,
-    note: `Налогообложение НДС «${value}» — как в последнем проведённом перемещении организации № ${String(last["Number"])} от ${String(last["Date"]).slice(0, 10)}.`,
+    note: `Налогообложение НДС «${value}» — как в последнем проведённом документе этого вида у организации № ${String(last["Number"])} от ${String(last["Date"]).slice(0, 10)}.`,
   };
 }
 
@@ -258,6 +269,8 @@ async function transferVatActivity(conn: Connection, org: string): Promise<{ val
 export function stockRows(
   kind: Exclude<StockKind, "inventory">,
   lines: readonly StockLine[],
+  /** Поля, одинаковые у всех строк: статья расходов внутреннего потребления. */
+  common: Record<string, unknown> = {},
 ): { Товары: Array<Record<string, unknown>>; Серии?: Array<Record<string, unknown>> } {
   const Товары = lines.map((l, i) => ({
     LineNumber: i + 1,
@@ -272,6 +285,8 @@ export function stockRows(
           ...(l.seriesRef ? SERIES_IN_TABLE : {}),
         }
       : {}),
+    ...(kind === "consumption" ? { КоличествоУпаковок: l.quantity } : {}),
+    ...common,
     ...(kind === "surplus" ? { Цена: l.price!, Сумма: round2(l.quantity * l.price!) } : {}),
   }));
   const series = kind === "transfer" ? lines.filter((l) => l.seriesRef) : [];
@@ -354,7 +369,7 @@ export async function createTradeTransfer(
   if (input.lines.some((l) => l.price))
     notes.push("Цена в перемещении Управления торговлей не указывается: 1С берёт себестоимость сама.");
   const org = await resolveOrgRef(conn, input.organization);
-  const activity = await transferVatActivity(conn, org);
+  const activity = await vatActivity(conn, org, "transfer");
   notes.push(activity.note);
   const built = stockRows("transfer", input.lines);
   const payload = {
@@ -481,6 +496,69 @@ export async function createTradeWriteoff(
   );
 }
 
+export interface ConsumptionInput {
+  organization?: string | undefined;
+  department?: string | undefined;
+  warehouse: string;
+  expenseItem: string;
+  date?: string | undefined;
+  comment?: string | undefined;
+  lines: StockLine[];
+}
+
+/** Статья расходов строки внутреннего потребления; поле составное, тип рядом. */
+const expenseField = (ref: string) => ({
+  СтатьяРасходов: ref,
+  СтатьяРасходов_Type: `StandardODATA.${EXPENSE_ITEMS}`,
+});
+
+/**
+ * Внутреннее потребление («Списание товаров по требованию») — в УТ, КА и ERP вместо требования-накладной. Статья расходов
+ * в форме 1С стоит в строке; здесь одна на документ. Виды запасов и ключи аналитики 1С заполняет при проведении.
+ */
+export async function createTradeConsumption(
+  conn: Connection,
+  input: ConsumptionInput,
+  confirm: boolean,
+): Promise<CallToolResult> {
+  const item = await resolveCatalogItem(conn, [EXPENSE_ITEMS], "Статья расходов", input.expenseItem);
+  const org = await resolveOrgRef(conn, input.organization);
+  const activity = await vatActivity(conn, org, "consumption");
+  const department = await departmentOf(conn, input.department);
+  const built = stockRows("consumption", input.lines, expenseField(item.ref));
+  const notes = [
+    ...(department.note ? [department.note] : []),
+    activity.note,
+    ...(await stockLineNotes(conn, "consumption", input.lines, SERIES_IN_1C)),
+  ];
+  const payload = {
+    Date: await docDate(conn, input.date),
+    Posted: false,
+    Организация_Key: org,
+    ...department.field,
+    Склад_Key: input.warehouse,
+    ХозяйственнаяОперация: "СписаниеТоваровПоТребованию",
+    ...(activity.value ? { ПотреблениеДляДеятельности: activity.value } : {}),
+    ...(input.comment ? { Комментарий: input.comment } : {}),
+    ...built,
+  };
+  return createCore(conn, STOCK_DOCS.consumption, payload, confirm, notes, (created) =>
+    rowsSavedNote(0, built.Товары, created),
+  );
+}
+
+/** Статья и аналитика прежних строк — для новых при правке; разные в одном документе — не угадываем, чья она. */
+export function consumptionExpense(rows: readonly Record<string, unknown>[]): Record<string, unknown> {
+  const fields = ["СтатьяРасходов", "СтатьяРасходов_Type", "АналитикаРасходов", "АналитикаРасходов_Type"];
+  const own = rows.map((r) => Object.fromEntries(fields.filter((f) => f in r).map((f) => [f, r[f]])));
+  if (new Set(own.map((o) => JSON.stringify(o))).size > 1)
+    throw new InputError(
+      "В строках документа разные статьи расходов: какую поставить новой строке, не определить. Создайте отдельный " +
+        "документ (write.warehouse.create_requisition). Ничего не записано.",
+    );
+  return own[0] ?? {};
+}
+
 export interface InventoryInput {
   organization?: string | undefined;
   warehouse: string;
@@ -574,7 +652,7 @@ export function expectedStockMoves(kind: StockKind, doc: ODataEntity): StockMove
   const sides: Array<[Direction, string]> =
     kind === "surplus"
       ? [["Receipt", ref(doc["Склад_Key"])]]
-      : kind === "writeoff"
+      : kind === "writeoff" || kind === "consumption"
         ? [["Expense", ref(doc["Склад_Key"])]]
         : kind === "transfer"
           ? doc["Статус"] === "Принято"
@@ -635,6 +713,7 @@ export function compareStockMoves(
 const ORDER_SCHEME: Record<Exclude<StockKind, "inventory">, Array<[string, string]>> = {
   surplus: [["Склад_Key", "ПриОтраженииИзлишковНедостач"]],
   writeoff: [["Склад_Key", "ПриОтраженииИзлишковНедостач"]],
+  consumption: [["Склад_Key", "ПриОтгрузке"]],
   transfer: [
     ["СкладОтправитель_Key", "ПриОтгрузке"],
     ["СкладПолучатель_Key", "ПриПоступлении"],

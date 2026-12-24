@@ -19,15 +19,15 @@ async function connect(env: Record<string, string>) {
 describe("фильтр инструментов", () => {
   it("по умолчанию видны все, и при READ_ONLY=true тоже: предпросмотр записи остаётся", async () => {
     const { names, client } = await connect({});
-    expect(names).toHaveLength(105);
-    expect(names.filter((n) => n.startsWith("write."))).toHaveLength(56);
+    expect(names).toHaveLength(110);
+    expect(names.filter((n) => n.startsWith("write."))).toHaveLength(60);
     expect((await client.listPrompts()).prompts).toHaveLength(PROMPTS.length);
     expect(client.getInstructions()).not.toContain("TOOLS_");
   });
 
   it("TOOLS_PROFILE=read: только чтение, запись нельзя вызвать", async () => {
     const { names, client } = await connect({ TOOLS_PROFILE: "read" });
-    expect(names).toHaveLength(49);
+    expect(names).toHaveLength(50);
     expect(names.every((n) => n.startsWith("read."))).toBe(true);
     expect(client.getInstructions()).toContain("TOOLS_PROFILE=read");
     await expect(client.callTool({ name: "write.sales.create_invoice", arguments: {} })).rejects.toThrow(

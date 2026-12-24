@@ -34,6 +34,7 @@ const COUNTERPARTIES = "Catalog_Контрагенты";
 const AGREEMENTS = "Catalog_СоглашенияСКлиентами";
 const USERS = "Catalog_Пользователи";
 const ORDERS = "Document_ЗаказКлиента";
+const FILES = "Catalog_СделкиСКлиентамиПрисоединенныеФайлы";
 /** Только у этого вида сделки этап меняет человек; остальные ведёт бизнес-процесс 1С или этапов у них нет. */
 const MANUAL_KIND = "СделкиСРучнымПереходомПоЭтапам";
 const OPEN = "ВРаботе";
@@ -331,6 +332,7 @@ async function getDeals(conn: Connection, q: DealsQuery): Promise<CallToolResult
       })),
       nextStages: d["Закрыта"] === true ? [] : (kind?.stages.filter((s) => !passed.has(s.ref)) ?? []),
     };
+    detail["files"] = await dealFiles(conn, key(d["Ref_Key"]));
     if (kind && !kind.manual)
       notes.push("Этапы сделки этого вида ведёт сама 1С: сменить этап коннектором нельзя.");
   }
@@ -357,6 +359,30 @@ async function getDeals(conn: Connection, q: DealsQuery): Promise<CallToolResult
     ...(notes.length ? { note: notes.join(" ") } : {}),
     items,
   });
+}
+
+/** Файлы сделки: только названия — содержимое в OData двоичное, открывают его в 1С. */
+async function dealFiles(conn: Connection, deal: string) {
+  if (!(await conn.available()).has(FILES)) return [];
+  const fields = new Set((await conn.getMetadata()).entities.get(FILES)?.properties.map((p) => p.name) ?? []);
+  const { rows } = await fetchAll<ODataEntity>(
+    conn.client,
+    FILES,
+    {
+      select: [
+        "Ref_Key",
+        "Description",
+        ...["Расширение", "ДатаСоздания", "Размер"].filter((f) => fields.has(f)),
+      ],
+      filter: and("DeletionMark eq false", `ВладелецФайла_Key eq ${odataGuid(deal)}`),
+    },
+    MAX_ORDERS,
+    MAX_ORDERS,
+  );
+  return rows.map((r) => ({
+    name: `${String(r["Description"] ?? "")}${r["Расширение"] ? `.${String(r["Расширение"])}` : ""}`,
+    ...(dayOf(r["ДатаСоздания"]) ? { date: dayOf(r["ДатаСоздания"]) } : {}),
+  }));
 }
 
 /** Заказы сделки или клиента: новые первыми, помеченные не входят, непроведённые в сумму не входят. */
@@ -516,6 +542,51 @@ async function createDeal(conn: Connection, a: CreateDeal): Promise<CallToolResu
       ],
     });
   }
+}
+
+interface UpdateDeal {
+  dealRef: string;
+  name?: string | undefined;
+  amount?: number | undefined;
+  probability?: number | undefined;
+  managerRef?: string | undefined;
+  comment?: string | undefined;
+  confirm: boolean;
+}
+
+/** Поля карточки открытой сделки. Клиент, вид и статус здесь не меняются: от них зависят этапы и заказы. */
+async function updateDeal(conn: Connection, a: UpdateDeal): Promise<CallToolResult> {
+  const deal = await readDeal(conn, a.dealRef);
+  const title = `«${String(deal["Description"])}»`;
+  if (deal["Закрыта"] === true) refuse(`Сделка ${title} закрыта.`);
+  if (a.managerRef && !(await namesBy(conn, USERS, [refGuid(a.managerRef)])).size)
+    refuse(`Пользователь ${a.managerRef} не найден: список — read.catalog.list_users.`);
+  const fields = {
+    ...(a.name === undefined ? {} : { Description: a.name.trim() }),
+    ...(a.amount === undefined ? {} : { ПотенциальнаяСуммаПродажи: a.amount }),
+    ...(a.probability === undefined ? {} : { ВероятностьУспешногоЗавершения: a.probability }),
+    ...(a.managerRef === undefined ? {} : { Ответственный_Key: refGuid(a.managerRef).toLowerCase() }),
+    ...(a.comment === undefined ? {} : { Комментарий: a.comment.trim() }),
+  };
+  if (!Object.keys(fields).length)
+    refuse("Укажите, что изменить: name, amount, probability, managerRef или comment.");
+  const ref = key(deal["Ref_Key"]);
+  const notes = [`Сделка ${title}: меняются поля ${Object.keys(fields).join(", ")}.`];
+  if (!a.confirm) return preview(conn, DEALS, ref, fields, notes);
+  await conn.client.patch(`${DEALS}(${odataGuid(ref)})?$format=json`, fields);
+  const saved = await conn.client.getEntity<ODataEntity>(`${DEALS}(${odataGuid(ref)})?$format=json`);
+  const lost = Object.entries(fields)
+    .filter(([k, v]) => String(saved[k]) !== String(v))
+    .map(([k]) => k);
+  return ok({
+    updated: true,
+    verified: !lost.length,
+    database: conn.cfg.name,
+    entitySet: DEALS,
+    ref,
+    ...(lost.length ? { readbackNote: `1С не сохранила: ${lost.join(", ")}. Проверьте сделку в 1С.` } : {}),
+    notes,
+  });
 }
 
 interface MoveDeal {
@@ -728,7 +799,7 @@ export function registerDealTools(server: McpServer, ctx: ServerContext): void {
         "сами сделки: клиент, этап, с какого дня (stageSince) и сколько дней на нём (daysOnStage), потенциальная сумма " +
         "(amount), менеджер; дольше всех без движения — первыми. customerRef — сделки и заказы одного клиента; dealRef — " +
         "одна сделка: history — пройденные этапы с датами, nextStages — что впереди, orders — заказы по ней " +
-        "(ordersAmount — сумма проведённых). minDaysOnStage — застрявшие. Взаиморасчёты с клиентом — " +
+        "(ordersAmount — сумма проведённых), files — названия приложенных файлов (содержимое — в 1С). minDaysOnStage — застрявшие. Взаиморасчёты с клиентом — " +
         "get_partner_settlements, цепочка документов — get_deal_history.",
       inputSchema: z.object({
         database: databaseField,
@@ -781,6 +852,30 @@ export function registerDealTools(server: McpServer, ctx: ServerContext): void {
       outputSchema: createResultSchema,
     },
     ({ database, ...a }) => guard("write.crm.create_deal", async () => createDeal(ctx.db(database), a)),
+  );
+
+  server.registerTool(
+    "write.crm.update_deal",
+    {
+      title: "Изменить карточку сделки",
+      description:
+        "Меняет поля открытой сделки (CRM): название, потенциальная сумма, вероятность, ответственный, комментарий. " +
+        SCOPE +
+        "Этап и закрытие — write.crm.move_deal; клиента и вид сделки меняют в 1С. По умолчанию предпросмотр; запись — при " +
+        "confirm=true.",
+      inputSchema: z.object({
+        database: databaseField,
+        dealRef: z.string().trim().min(1).describe("Ref_Key сделки"),
+        name: z.string().trim().min(1).max(100).optional().describe("Новое название"),
+        amount: z.number().min(0).optional().describe("Потенциальная сумма продажи"),
+        probability: z.number().int().min(0).max(100).optional().describe("Вероятность успеха, %"),
+        managerRef: z.string().trim().min(1).optional().describe("Ref_Key ответственного (list_users)"),
+        comment: z.string().trim().max(1000).optional().describe("Комментарий (заменяет прежний)"),
+        confirm: confirmField,
+      }),
+      outputSchema: patchResultSchema,
+    },
+    ({ database, ...a }) => guard("write.crm.update_deal", async () => updateDeal(ctx.db(database), a)),
   );
 
   server.registerTool(

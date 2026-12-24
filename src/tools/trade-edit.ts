@@ -7,6 +7,7 @@ import { refuseLostCharacteristics, seriesWithout, withNotes } from "./character
 import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write.js";
 import {
   STOCK_DOCS,
+  consumptionExpense,
   seriesSavedNote,
   stockLineNotes,
   stockRows,
@@ -109,7 +110,7 @@ function priceRefusal(kind: StockKind, lines: readonly StockLine[]): string | un
       return `Оприходование излишков: укажите price в строках ${missing.join(", ")} — коннектор цену не подставляет.`;
   }
   if (kind !== "transfer" && lines.some((l) => l.seriesRef))
-    return "Серии в оприходовании и списании Управления торговлей пока не поддержаны: 1С сбросила бы серию без ошибки.";
+    return "Серии в оприходовании, списании и внутреннем потреблении Управления торговлей пока не поддержаны: 1С сбросила бы серию без ошибки.";
   return undefined;
 }
 
@@ -133,7 +134,11 @@ export async function replaceTradeLines(
   if (doc["Posted"] === true) return fail(POSTED);
   await refuseLostCharacteristics(conn, rowsOf(doc, "Товары"), lines);
   const notes = await editNotes(conn, kind, lines);
-  const built = stockRows(kind, lines);
+  const built = stockRows(
+    kind,
+    lines,
+    kind === "consumption" ? consumptionExpense(rowsOf(doc, "Товары")) : undefined,
+  );
   // Серии перемещения заменяются вместе со строками: прежние без новых строк означали бы чужие серии.
   const fields: Row = { Товары: built.Товары, ...(kind === "transfer" ? { Серии: built.Серии ?? [] } : {}) };
   // Как у Бухгалтерии: замена строк — без журнала операций (у инструмента нет operationId), сохранённое
@@ -167,7 +172,7 @@ export async function addTradeLine(
   if (doc["Posted"] === true) return fail(POSTED);
   const before = rowsOf(doc, "Товары");
   const notes = await editNotes(conn, kind, [line]);
-  const built = stockRows(kind, [line]);
+  const built = stockRows(kind, [line], kind === "consumption" ? consumptionExpense(before) : undefined);
   const fields: Row = { Товары: renumber([...before, ...built.Товары]) };
   const series = rowsOf(doc, "Серии");
   if (built.Серии) fields["Серии"] = renumber([...series, ...built.Серии]);
@@ -234,6 +239,7 @@ const EDITABLE: Record<StockKind, readonly string[]> = {
   surplus: ["Склад_Key", "ВидЦены_Key", "СтатьяДоходов_Key", "ПересчетТоваров_Key"],
   writeoff: ["Склад_Key", "СтатьяРасходов", "СтатьяРасходов_Type", "ПересчетТоваров_Key"],
   inventory: ["Склад_Key", "Статус"],
+  consumption: ["Склад_Key", "ПотреблениеДляДеятельности"],
 };
 const COMMON = ["Комментарий", "Date", "Подразделение_Key", "Ответственный_Key"] as const;
 const editable = (kind: StockKind) => new Set<string>([...COMMON, ...EDITABLE[kind]]);

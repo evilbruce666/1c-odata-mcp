@@ -96,7 +96,7 @@ export interface SalesLine {
   /** Поступление: Ref_Key номера ГТД строки (найден по customsDeclaration в create_purchase). */
   customsDeclarationKey?: string | undefined;
 }
-const RATE: Record<string, { percent: number; name: string }> = {
+export const RATE: Record<string, { percent: number; name: string }> = {
   БезНДС: { percent: 0, name: "Без НДС" },
   НДС0: { percent: 0, name: "0%" },
   НДС5: { percent: 5, name: "5%" },
@@ -111,7 +111,7 @@ const refuse = (text: string): never => {
   throw new InputError(`${text} Ничего не записано.`);
 };
 
-async function rateRefs(conn: Connection, lines: readonly SalesLine[]): Promise<Map<string, string>> {
+export async function rateRefs(conn: Connection, lines: readonly SalesLine[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const code of new Set(lines.map((l) => l.vatRate))) {
     const r = RATE[code];
@@ -180,7 +180,7 @@ function rows(
  * как в последнем проведённом документе этого вида у организации (у организации оно одно), с заметкой; нет такого —
  * отказ с просьбой указать.
  */
-async function vatTaxation(
+export async function vatTaxation(
   conn: Connection,
   set: string,
   org: string,
@@ -256,7 +256,7 @@ const AGREEMENTS: Record<"client" | "supplier", string> = {
  * Соглашение: задано — как есть; нет — единственное действующее соглашение партнёра с организацией (как договор по
  * умолчанию в Бухгалтерии), с заметкой; несколько или ни одного — отказ со списком.
  */
-async function agreementOf(
+export async function agreementOf(
   conn: Connection,
   side: "client" | "supplier",
   partner: string,

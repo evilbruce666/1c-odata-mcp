@@ -543,7 +543,7 @@ const PARTY_REGISTER: Record<Party, { register: string; direction: "Receipt" | "
   refund: { register: "AccumulationRegister_РасчетыСКлиентами", direction: "Receipt" },
 };
 
-async function recordsOf(
+export async function recordsOf(
   conn: Connection,
   register: string,
   set: string,

@@ -2,6 +2,9 @@ import { registerExistingBankSettlementTools } from "../tools/existing-bank-sett
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerSupplierCatalogTools } from "../tools/supplier-catalogs.js";
+import { CORRECTION_SETS, registerCorrectionTools, tradeCorrectionSide } from "../tools/trade-correction.js";
+import { registerReconciliationActTools } from "../tools/reconciliation-act.js";
+import { TRADE_REPORT, registerCommissionTools, tradeReportSet } from "../tools/commission.js";
 import { DEALS, registerDealTools } from "../tools/deals.js";
 import { registerDebtAdjustmentTools } from "../tools/debt-adjustment.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
@@ -45,6 +48,7 @@ import {
 import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
+import { TRADE_ADVANCE, tradeAdvanceSet } from "../tools/trade-advance.js";
 import { STOCK_DOCS, tradeStockSchema } from "../tools/trade-warehouse.js";
 import { MONEY_DOCS, tradeMoneySet, type MoneyKind } from "../tools/trade-money.js";
 import { SALES_DOCS, tradeSalesSet, type SalesKind } from "../tools/trade-sales.js";
@@ -237,6 +241,7 @@ const PAGE_LISTS: Record<string, PageList> = {
   "read.analytics.get_inventory": { list: "items", countIsTotal: true },
   "read.analytics.get_warehouse_stock": { list: "items", countIsTotal: true },
   "read.analytics.get_open_supplier_orders": { list: "items", countIsTotal: true },
+  "read.analytics.get_commission_pending": { list: "items", countIsTotal: true },
   "read.crm.get_deals": { list: "items", countIsTotal: true },
   "read.analytics.get_sales_register": { list: "items", countIsTotal: true },
   "read.analytics.get_partner_settlements": { list: "partners", countIsTotal: true },
@@ -585,6 +590,14 @@ const salesOf = (conn: Connection, a: Record<string, unknown>) =>
   sales(SALES_SETS.get(String(a.entitySet))!)(conn);
 /** Взаимозачёт задолженности УТ: проведение и пометка (создание — write.money.create_debt_adjustment). */
 const TRADE_DEBT = "Document_ВзаимозачетЗадолженности";
+/** Документы УТ, которые только проводят и помечают: правки и копии для них нет. */
+const POST_ONLY = new Map<string, (conn: Connection) => Promise<boolean>>([
+  [TRADE_ADVANCE, async (conn) => (await tradeAdvanceSet(conn)) !== undefined],
+  [TRADE_REPORT, async (conn) => (await tradeReportSet(conn)) !== undefined],
+  ...CORRECTION_SETS.map(
+    (set) => [set, async (conn: Connection) => (await tradeCorrectionSide(conn, set)) !== undefined] as const,
+  ),
+]);
 const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.pricing.create_price_setting": { applies: () => true, ready: prices },
   "write.warehouse.create_assembly": {
@@ -598,19 +611,22 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
       a.entitySet === PRICE_DOC ||
       a.entitySet === "Document_СборкаТоваров" ||
       a.entitySet === TRADE_DEBT ||
+      POST_ONLY.has(String(a.entitySet)) ||
       STOCK_SETS.has(String(a.entitySet)) ||
       MONEY_SETS.has(String(a.entitySet)) ||
       SALES_SETS.has(String(a.entitySet)),
     ready: (conn, a) =>
-      a.entitySet === PRICE_DOC
-        ? prices(conn)
-        : a.entitySet === "Document_СборкаТоваров" || a.entitySet === TRADE_DEBT
-          ? published(String(a.entitySet))(conn)
-          : MONEY_SETS.has(String(a.entitySet))
-            ? moneyOf(conn, a)
-            : SALES_SETS.has(String(a.entitySet))
-              ? salesOf(conn, a)
-              : stock(String(a.entitySet))(conn),
+      POST_ONLY.has(String(a.entitySet))
+        ? POST_ONLY.get(String(a.entitySet))!(conn)
+        : a.entitySet === PRICE_DOC
+          ? prices(conn)
+          : a.entitySet === "Document_СборкаТоваров" || a.entitySet === TRADE_DEBT
+            ? published(String(a.entitySet))(conn)
+            : MONEY_SETS.has(String(a.entitySet))
+              ? moneyOf(conn, a)
+              : SALES_SETS.has(String(a.entitySet))
+                ? salesOf(conn, a)
+                : stock(String(a.entitySet))(conn),
   },
   // Пометка — и для справочников, которые в УТ создаются (ошибочно созданного контрагента и партнёра убрать).
   "write.entity.mark_for_deletion": {
@@ -618,28 +634,31 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
       a.entitySet === PRICE_DOC ||
       a.entitySet === "Document_СборкаТоваров" ||
       a.entitySet === TRADE_DEBT ||
+      POST_ONLY.has(String(a.entitySet)) ||
       TRADE_CATALOGS.has(String(a.entitySet)) ||
       STOCK_SETS.has(String(a.entitySet)) ||
       MONEY_SETS.has(String(a.entitySet)) ||
       SALES_SETS.has(String(a.entitySet)),
     ready: (conn, a) =>
-      a.entitySet === PRICE_DOC
-        ? prices(conn)
-        : MONEY_SETS.has(String(a.entitySet))
-          ? moneyOf(conn, a)
-          : SALES_SETS.has(String(a.entitySet))
-            ? salesOf(conn, a)
-            : STOCK_SETS.has(String(a.entitySet))
-              ? stock(String(a.entitySet))(conn)
-              : a.entitySet === NOMENCLATURE
-                ? nomenclature(conn)
-                : a.entitySet === "Catalog_НомераГТД" ||
-                    a.entitySet === "Catalog_ХарактеристикиНоменклатуры" ||
-                    a.entitySet === DEALS ||
-                    a.entitySet === "Document_СборкаТоваров" ||
-                    a.entitySet === TRADE_DEBT
-                  ? published(String(a.entitySet))(conn)
-                  : partners(conn),
+      POST_ONLY.has(String(a.entitySet))
+        ? POST_ONLY.get(String(a.entitySet))!(conn)
+        : a.entitySet === PRICE_DOC
+          ? prices(conn)
+          : MONEY_SETS.has(String(a.entitySet))
+            ? moneyOf(conn, a)
+            : SALES_SETS.has(String(a.entitySet))
+              ? salesOf(conn, a)
+              : STOCK_SETS.has(String(a.entitySet))
+                ? stock(String(a.entitySet))(conn)
+                : a.entitySet === NOMENCLATURE
+                  ? nomenclature(conn)
+                  : a.entitySet === "Catalog_НомераГТД" ||
+                      a.entitySet === "Catalog_ХарактеристикиНоменклатуры" ||
+                      a.entitySet === DEALS ||
+                      a.entitySet === "Document_СборкаТоваров" ||
+                      a.entitySet === TRADE_DEBT
+                    ? published(String(a.entitySet))(conn)
+                    : partners(conn),
   },
   "write.counterparty.create_counterparty": { applies: () => true, ready: partners },
   "write.counterparty.create_partner": { applies: () => true, ready: partners },
@@ -653,8 +672,13 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.catalog.create_customs_declaration": { applies: () => true, ready: async () => true },
   "write.catalog.create_characteristic": { applies: () => true, ready: async () => true },
   // Сделки (CRM): публикацию, вид сделки и этапы проверяет сам инструмент.
+  // Отчёт комитенту: регистры и соглашение проверяет сам инструмент.
+  "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
+  "write.document.create_correction": { applies: () => true, ready: async () => true },
+  "write.sales.create_commission_report": { applies: () => true, ready: async () => true },
   "write.crm.create_deal": { applies: () => true, ready: async () => true },
   "write.crm.move_deal": { applies: () => true, ready: async () => true },
+  "write.crm.update_deal": { applies: () => true, ready: async () => true },
   "write.catalog.update_nomenclature": { applies: () => true, ready: nomenclature },
   // Правка, копия и поля складских документов УТ — только этих четырёх документов (белый список полей — в trade-edit).
   ...Object.fromEntries(
@@ -710,12 +734,17 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.money.create_payment": { applies: () => true, ready: money("bankIn") },
   "write.money.create_bank_writeoff": { applies: () => true, ready: money("bankOut") },
   "write.money.create_payment_request": { applies: () => true, ready: money("request") },
+  "write.money.create_advance_report": {
+    applies: () => true,
+    ready: async (conn) => (await tradeAdvanceSet(conn)) !== undefined,
+  },
   // Платёжное поручение в УТ — отказ с указанием заявки и списания (сам инструмент объясняет).
   "write.money.create_payout_order": { applies: () => true, ready: money("request") },
   "write.warehouse.create_transfer": { applies: () => true, ready: stock(STOCK_DOCS.transfer) },
   "write.warehouse.create_surplus": { applies: () => true, ready: stock(STOCK_DOCS.surplus) },
   "write.warehouse.create_writeoff": { applies: () => true, ready: stock(STOCK_DOCS.writeoff) },
   "write.warehouse.create_inventory": { applies: () => true, ready: stock(STOCK_DOCS.inventory) },
+  "write.warehouse.create_requisition": { applies: () => true, ready: stock(STOCK_DOCS.consumption) },
   // Папки — только номенклатуры: у контрагентов УТ иерархии нет (решение владельца — отказ).
   "write.entity.create_folder": { applies: (a) => a.entitySet === NOMENCLATURE, ready: nomenclature },
   "write.entity.move_to_folder": { applies: (a) => a.entitySet === NOMENCLATURE, ready: nomenclature },
@@ -742,6 +771,10 @@ const unfPrices = async (conn: Connection) =>
 const UNF_WRITE: Record<string, TradeWrite> = {
   "write.counterparty.create_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
   "write.counterparty.create_partner": { applies: () => true, ready: async () => true },
+  // Отчёт комитенту и акт сверки: отказ с причиной даёт сам инструмент.
+  "write.sales.create_commission_report": { applies: () => true, ready: async () => true },
+  "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
+  "write.document.create_correction": { applies: () => true, ready: async () => true },
   "write.catalog.create_contract": { applies: () => true, ready: published("Catalog_ДоговорыКонтрагентов") },
   // Поля и контактная информация контрагента в Рознице — те же, что в Бухгалтерии: общая ветка.
   "write.counterparty.update_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
@@ -888,6 +921,7 @@ const NO_DEALS_UNF =
 const UNF_BY_DESIGN: Record<string, string> = {
   "write.crm.create_deal": NO_DEALS_UNF,
   "write.crm.move_deal": NO_DEALS_UNF,
+  "write.crm.update_deal": NO_DEALS_UNF,
   // Замена всех строк собирала строки заново и теряла то, чего нет у общей строки (упаковку, характеристику, ГТД,
   // связь с сериями) — ревью 17.12.2026, два дефекта одного класса. Добавление и удаление строки прежние строки не
   // трогают.
@@ -941,11 +975,11 @@ const TRADE_WRITE_HINT =
   "договоры и соглашения (write.catalog.create_contract, create_agreement), номенклатура и её папки " +
   "(create_nomenclature, update_nomenclature, write.entity.create_folder и move_to_folder для Catalog_Номенклатура), " +
   "характеристики и номера ГТД (create_characteristic, create_customs_declaration), взаимозачёт " +
-  "(write.money.create_debt_adjustment), сделки CRM (write.crm.create_deal, move_deal), " +
-  "складские документы (write.warehouse.create_transfer, create_surplus, create_writeoff, create_inventory, create_assembly), " +
+  "(write.money.create_debt_adjustment), сделки CRM (write.crm.create_deal, update_deal, move_deal), " +
+  "складские документы (write.warehouse.create_transfer, create_surplus, create_writeoff, create_inventory, create_assembly, create_requisition — внутреннее потребление), " +
   "деньги (write.money.create_cash_receipt, create_cash_payment, create_payment, create_bank_writeoff, " +
-  "create_payment_request), продажи и закупки (write.sales.create_customer_order, create_invoice, create_shipment, " +
-  "create_act, create_issued_invoice; write.purchase.create_purchase, create_supplier_order, create_received_invoice; " +
+  "create_payment_request, create_advance_report), продажи и закупки (write.sales.create_customer_order, create_invoice, create_shipment, " +
+  "create_act, create_issued_invoice, create_commission_report; write.purchase.create_purchase, create_supplier_order, create_received_invoice; " +
   "write.warehouse.create_return_to_supplier, create_return_from_customer); для этих документов — правка строк, " +
   "copy_document, update_entity, post_document и mark_for_deletion. Розница и кассы ККМ — нет.";
 
@@ -1338,6 +1372,9 @@ export function createServer(ctx: ServerContext): McpServer {
   registerSupplierCatalogTools(server, ctx);
   registerDebtAdjustmentTools(server, ctx);
   registerDealTools(server, ctx);
+  registerCommissionTools(server, ctx);
+  registerReconciliationActTools(server, ctx);
+  registerCorrectionTools(server, ctx);
   registerPrompts(server, listed);
   registerApps(server);
 

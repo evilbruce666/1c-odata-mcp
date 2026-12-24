@@ -426,7 +426,7 @@ export function reconciliationLines(entries: readonly CardEntry[]): Array<{
   return [...lines.values()].filter((l) => l.debit !== 0 || l.credit !== 0);
 }
 
-async function reconciliation(
+export async function reconciliation(
   conn: Connection,
   o: {
     organization?: string | undefined;
@@ -436,6 +436,8 @@ async function reconciliation(
     to: string;
     offset: number;
     snapshot?: string | undefined;
+    /** Все строки без страниц — для документа «Акт сверки». */
+    whole?: boolean;
   },
 ) {
   const t0 = Date.now();
@@ -525,8 +527,8 @@ async function reconciliation(
 
   const notes = [
     "Это данные организации для акта сверки: дебет — отгрузки покупателю и оплаты поставщику, кредит — " +
-      "оплаты покупателя и поступления от поставщика. Документ «Акт сверки» в 1С заполняется кнопкой " +
-      "формы и печатается из 1С — через OData его не создать.",
+      "оплаты покупателя и поступления от поставщика. Документ «Акт сверки» в Бухгалтерии создаёт " +
+      "write.counterparty.create_reconciliation_act, печатают его из 1С.",
   ];
   if (closing !== closingRegister) {
     notes.push(
@@ -552,6 +554,7 @@ async function reconciliation(
       ...(doc.number ? { number: doc.number, printNumber: printNumber(doc.number) } : {}),
       ...(l.recorder ? { documentRef: l.recorder } : {}),
       ...(l.contract ? { contract: names.name(l.contract) } : {}),
+      ...(o.whole && l.contract ? { contractRef: l.contract.ref } : {}),
       ...(l.debit ? { debit: rub(l.debit) } : {}),
       ...(l.credit ? { credit: rub(l.credit) } : {}),
     };
@@ -597,11 +600,11 @@ async function reconciliation(
     snapshot: o.snapshot,
     tracksChanges: true,
   });
-  if (pageNote) notes.push(pageNote);
+  if (pageNote && !o.whole) notes.push(pageNote);
   return {
     ...head,
     ...page,
-    lines: items,
+    lines: o.whole ? allLines : items,
     note: notes.join(" "),
     scan: { rowsScanned: moves.meta.rowsScanned, windows: moves.meta.chunks, elapsedMs: Date.now() - t0 },
   };
@@ -1003,8 +1006,8 @@ export function registerCardTools(server: McpServer, ctx: ServerContext): void {
         "дебет, кредит; printNumber — номер как в печатной форме), обороты, разбивка по договорам, организация. " +
         "Проверяются счета 60, 62 и 76 (без 76.АВ/76.ВА), в accounts — те, где есть движения или остатки; зачёт аванса " +
         "внутри расчётов с тем же контрагентом в строки не попадает, как в акте сверки 1С. counterpartyRef — " +
-        "Ref_Key из find_counterparty, contractRef — только один договор. Сам документ «Акт сверки» " +
-        "печатается из 1С. Сальдо, обороты и byContract — по всему периоду; строки большого акта идут страницами: " +
+        "Ref_Key из find_counterparty, contractRef — только один договор. Сам документ «Акт сверки» создаёт " +
+        "write.counterparty.create_reconciliation_act (Бухгалтерия), печатают его из 1С. Сальдо, обороты и byContract — по всему периоду; строки большого акта идут страницами: " +
         "читайте дальше с offset=nextOffset, пока он есть; truncated без nextOffset значит, что продолжения нет.",
       inputSchema: z.object({
         database: databaseField,

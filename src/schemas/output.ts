@@ -1073,6 +1073,42 @@ export const getStockResultSchema = z
   })
   .passthrough();
 
+export const commissionPendingResultSchema = z
+  .object({
+    database: z.string(),
+    to: z.string().optional(),
+    count: z.number(),
+    totalAmount: z.number(),
+    principals: z.array(
+      z.object({
+        principal: z.string(),
+        principalRef: z.string().optional(),
+        amount: z.number(),
+        lines: z.number(),
+        oldestSale: z.string().optional(),
+      }),
+    ),
+    note: z.string().optional(),
+    items: z.array(
+      z
+        .object({
+          kind: z.enum(["services", "goods"]),
+          principal: z.string(),
+          item: z.string().optional(),
+          itemRef: z.string().optional(),
+          quantity: z.number().optional(),
+          amount: z.number(),
+          saleRef: z.string().optional(),
+          saleNumber: z.string().optional(),
+          saleDate: z.string().optional(),
+          partial: z.boolean().optional(),
+          agreementRef: z.string().optional(),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
 export const dealsResultSchema = z
   .object({
     database: z.string(),
@@ -1095,6 +1131,7 @@ export const dealsResultSchema = z
       )
       .optional(),
     nextStages: z.array(z.object({ ref: z.string(), name: z.string() })).optional(),
+    files: z.array(z.object({ name: z.string(), date: z.string().optional() })).optional(),
     ordersAmount: z.number().optional(),
     orders: z
       .array(

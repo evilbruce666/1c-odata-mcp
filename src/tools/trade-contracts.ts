@@ -125,6 +125,9 @@ export interface AgreementInput {
   priceKindRef?: string | undefined;
   pricesIncludeVat?: boolean | undefined;
   useContracts?: boolean | undefined;
+  /** Агентское соглашение с принципалом: он поставщик услуг, которые мы продаём от его имени. */
+  agency?: boolean | undefined;
+  rewardPercent?: number | undefined;
 }
 
 export async function createAgreement(
@@ -144,6 +147,14 @@ export async function createAgreement(
     );
   if (input.side === "supplier" && input.priceKindRef)
     return fail("priceKindRef — только для соглашения с клиентом (вид цен продажи). Ничего не создано.");
+  if (input.agency && input.side !== "supplier")
+    return fail("agency=true — только при side=supplier: принципал в 1С — поставщик. Ничего не создано.");
+  if (input.agency && !input.date)
+    return fail(
+      "Агентское соглашение: укажите date — не позже первой продажи услуг принципала. С более поздней датой 1С запишет продажу без соглашения, и отчёт комитенту не проведётся. Ничего не создано.",
+    );
+  if (input.rewardPercent !== undefined && !input.agency)
+    return fail("rewardPercent — только у агентского соглашения (agency=true). Ничего не создано.");
   const org = await resolveOrgRef(conn, input.organization);
   const cur = await rub(conn, input.currency);
   const day = input.date ? `${input.date}T00:00:00` : await previewDay(conn);
@@ -178,6 +189,16 @@ export async function createAgreement(
           ХозяйственнаяОперация: "ЗакупкаУПоставщика",
           ВариантПриемкиТоваров: "РазделенаТолькоПоНакладным",
           СпособДоставки: "СиламиПоставщикаДоНашегоСклада",
+          ...(input.agency
+            ? {
+                Дата: day,
+                ХозяйственнаяОперация: "ОказаниеАгентскихУслуг",
+                СпособРасчетаВознаграждения: "ПроцентОтСуммыПродажи",
+                ПроцентВознаграждения: input.rewardPercent ?? 0,
+                УдержатьВознаграждение: true,
+                ИспользоватьУказанныеАгентскиеУслуги: false,
+              }
+            : {}),
         };
   return createCore(conn, set, payload, confirm, [], () => undefined);
 }
