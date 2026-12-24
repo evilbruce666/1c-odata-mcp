@@ -147,6 +147,7 @@ import {
   verifyStockMovements,
 } from "./trade-warehouse.js";
 import { createTradeAdvance, tradeAdvanceSet, verifyTradeAdvance } from "./trade-advance.js";
+import { verifyAccountingCorrection } from "./accounting-correction.js";
 import { verifyTradeCorrection } from "./trade-correction.js";
 import { verifyTradeReport } from "./commission.js";
 import { STOCK_DOCS as STOCK_SET } from "./trade-warehouse.js";
@@ -4131,7 +4132,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 (await verifySalesMovements(conn, entitySet, ref, post)) ??
                 (await verifyTradeAdvance(conn, entitySet, ref, post)) ??
                 (await verifyTradeReport(conn, entitySet, ref, post)) ??
-                (await verifyTradeCorrection(conn, entitySet, ref, post)))
+                (await verifyTradeCorrection(conn, entitySet, ref, post)) ??
+                (await verifyAccountingCorrection(conn, entitySet, ref, post)))
               : undefined;
           return ok({ ...result, ...movements });
         }
@@ -4189,6 +4191,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           (await verifyTradeAdvance(conn, entitySet, guid, post)) ??
           (await verifyTradeReport(conn, entitySet, guid, post)) ??
           (await verifyTradeCorrection(conn, entitySet, guid, post)) ??
+          (await verifyAccountingCorrection(conn, entitySet, guid, post)) ??
           (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
           (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??

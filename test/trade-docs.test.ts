@@ -450,16 +450,16 @@ describe("корректировка (УТ)", () => {
     expect(await check([{ RecordType: "Receipt", Сумма: 30 }])).toMatchObject({ movementsVerified: false });
   });
 
-  it("Бухгалтерия — отказ", async () => {
+  it("Розница — отказ", async () => {
     expect(
       (
-        await mini1C("bp30", {}).call(NAME, {
+        await mini1C("rtl30", {}).call(NAME, {
           basisRef: g("f", 1),
           reason: "mistake",
           lines: [{ lineNumber: 1, price: 1 }],
         })
       ).text,
-    ).toContain("В Бухгалтерии и Рознице — в 1С");
+    ).toContain("В Рознице и УНФ корректировку коннектор не создаёт");
   });
 });
 

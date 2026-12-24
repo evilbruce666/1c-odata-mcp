@@ -290,7 +290,8 @@ const EXPECTED_ERRORS: Record<string, string> = {
   // Синтетика: продаж комитента нет, обороты нулевые. Тела — test/commission.test.ts и test/trade-docs.test.ts.
   "write.sales.create_commission_report": "нет продаж без отчёта",
   "write.counterparty.create_reconciliation_act": "сверять нечего",
-  "write.document.create_correction": "в Управлении торговлей, КА и ERP",
+  // Тело — test/accounting-correction.test.ts.
+  "write.document.create_correction": "синтетическое основание не проходит проверки",
   // Снимок Бухгалтерии: характеристик там нет — отказ с заменой.
   "write.catalog.create_characteristic": "характеристик номенклатуры нет",
   // Синтетика отвечает строкой на любой отбор: номер «уже есть». Тело — test/supplier-catalogs.test.ts.

@@ -8,6 +8,7 @@ import { tradeWriting, unfRetail } from "../odata/configuration.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, odataGuid, refGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
+import { createAccountingCorrection, type Section } from "./accounting-correction.js";
 import { databaseField, fail, guard } from "./_shared.js";
 import { recordsOf, vatPercent } from "./trade-money.js";
 import { round2 } from "./trade-sales.js";
@@ -138,6 +139,7 @@ async function lineRule(conn: Connection, old: Row, where: string, includesVat: 
 
 interface Change {
   lineNumber: number;
+  section?: Section | undefined;
   price?: number | undefined;
   quantity?: number | undefined;
 }
@@ -165,9 +167,12 @@ async function createCorrection(
   },
   confirm: boolean,
 ): Promise<CallToolResult> {
-  if ((await unfRetail(conn)) || !(await tradeWriting(conn)))
-    return fail(
-      "Корректировку коннектор создаёт в Управлении торговлей, КА и ERP. В Бухгалтерии и Рознице — в 1С («Корректировка реализации», «Корректировка поступления»). Ничего не записано.",
+  if (await unfRetail(conn))
+    return fail("В Рознице и УНФ корректировку коннектор не создаёт: оформите её в 1С. Ничего не записано.");
+  if (!(await tradeWriting(conn))) return createAccountingCorrection(conn, a, confirm);
+  if (a.lines.some((l) => l.section === "services"))
+    refuse(
+      "section — только для Бухгалтерии: в Управлении торговлей, КА и ERP у документа одна таблица строк.",
     );
   const { side, doc: basis } = await findBasis(conn, a.basisRef);
   await requireEntity(
@@ -361,22 +366,36 @@ export function registerCorrectionTools(server: McpServer, ctx: ServerContext): 
     {
       title: "Создать корректировку реализации или приобретения",
       description:
-        "Управление торговлей, КА, ERP: корректировка проведённой реализации или приобретения товаров — когда документ " +
+        "Корректировка проведённой реализации или поступления (в УТ, КА, ERP — приобретения) — когда документ " +
         "уже отдан партнёру и исправлять сам документ нельзя. Вид документа определяется по основанию basisRef. В lines — " +
-        "только изменённые строки: номер строки основания и НОВОЕ значение price или quantity (не разница). Продажа — " +
-        "только цена, закупка — цена или количество. Скидки в документе или сумма строки не из цены и количества — отказ с причиной. Если корректировка уже была, новая считается от неё. reason: " +
+        "только изменённые строки: номер строки основания и НОВОЕ значение price или quantity (не разница). УТ, КА, ERP: " +
+        "продажа — только цена, закупка — цена или количество; если корректировка уже была, новая считается от неё. " +
+        "Бухгалтерия: товары и услуги, цена или количество; повторная корректировка, документ прошлого года, агентские услуги — в 1С. " +
+        "Скидки или сумма строки не из цены и количества — отказ с причиной. reason: " +
         "agreement — по согласованию сторон, mistake — исправление ошибки; НЕ выбирайте сами — уточните у пользователя. " +
         "После проведения сверяются расчёты с партнёром. Корректировочный счёт-фактура — в 1С. НЕПРОВЕДЁННЫЙ; провести — " +
-        "post_document. В Бухгалтерии и Рознице — отказ. dry-run/confirm.",
+        "post_document. В Рознице — отказ. dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
-        basisRef: z.string().trim().min(1).describe("Ref_Key проведённой реализации или приобретения"),
+        basisRef: z
+          .string()
+          .trim()
+          .min(1)
+          .describe("Ref_Key проведённой реализации, поступления или приобретения"),
         lines: z
           .array(
             z.object({
               lineNumber: z.number().int().positive().describe("Номер строки в документе-основании"),
               price: z.number().min(0).optional().describe("Новая цена"),
-              quantity: z.number().min(0).optional().describe("Новое количество (только закупка)"),
+              quantity: z
+                .number()
+                .min(0)
+                .optional()
+                .describe("Новое количество (в УТ, КА, ERP — только закупка)"),
+              section: z
+                .enum(["goods", "services"])
+                .optional()
+                .describe("Бухгалтерия: таблица строки, если в документе есть и товары, и услуги"),
             }),
           )
           .min(1)
