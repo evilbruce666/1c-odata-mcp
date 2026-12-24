@@ -239,6 +239,8 @@ export function unreadablePasswords(paths: readonly string[] = knownConfigs()): 
     let text: string;
     try {
       text = read(expandHome(path));
+      // Закомментированный пример (как в .env.example) — не пароль.
+      if (kindOf(path) !== "json") text = text.replace(/^\s*#.*$/gm, "");
     } catch {
       return false;
     }

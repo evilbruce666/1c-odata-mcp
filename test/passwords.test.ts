@@ -490,6 +490,14 @@ describe("команды login, logout, migrate", () => {
     expect(c.text()).not.toContain("не найдено");
   });
 
+  it("migrate: .env из шаблона — примеры в комментариях не считаются паролем", async () => {
+    const example = readFileSync(".env.example", "utf8");
+    const path = file(".env", example.replace(/^ODATA_PASSWORD=.*$/m, ""));
+    const c = cli();
+    expect(await c.run(["migrate", "--config", path])).toBe(0);
+    expect(c.text()).not.toContain("Не разобрано");
+  });
+
   it("migrate: нечего переносить — 0, опечатка в пути — ошибка", async () => {
     expect(await cli().run(["migrate"])).toBe(0);
     expect(await cli().run(["migrate", "--config", join(dir, "нет.json")])).toBe(1);
