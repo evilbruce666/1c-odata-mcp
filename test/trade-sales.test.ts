@@ -1505,7 +1505,7 @@ describe("реализация по заказу клиента (orderRef)", () 
       const count = () => (body()["Товары"] as unknown[]).length;
       for (const op of chain) {
         const was = body()["РеализацияПоЗаказам"];
-        let text = "";
+        let text: string;
         if (op === "add")
           text = await step(s, "write.document.add_document_line", {
             ...args,
