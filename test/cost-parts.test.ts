@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Connection } from "../src/context.js";
-import { costParts } from "../src/odata/trade-cost.js";
+import { hasProductionCost } from "../src/odata/trade-cost.js";
 import { g, mini1C, type Row } from "./helpers/mini-1c.js";
 
 /**
@@ -31,6 +31,35 @@ const parts = (suffix: string): Row =>
   );
 const [WITH_VAT, EX_VAT] = [1220 + 3250 + 1100 + 500 + 100, 1200 + 3250 + 1000 + 400 + 90];
 const key = { Номенклатура_Key: ITEM, МестоХранения: WH, МестоХранения_Type: "StandardODATA.Catalog_Склады" };
+
+/**
+ * Настоящая 1С отдаёт только поля из $select, а подделка — строку целиком: забытое поле тест бы не заметил (ревью 24.12).
+ * Обёртка обрезает ответ и запоминает адреса; probe подменяет ответ на свёрнутый запрос.
+ */
+const honest = (probe?: () => Response) => {
+  const seen: string[] = [];
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", async (u: string | URL, i?: RequestInit) => {
+    const url = String(u);
+    const text = decodeURIComponent(url);
+    if (!/\/(Turnovers|Balance)/.test(text)) return inner(u, i);
+    seen.push(url);
+    if (probe && !text.includes("$expand")) return probe();
+    const res = await inner(u, i);
+    const select = new URL(url).searchParams.get("$select");
+    if (!select || !res.ok) return res;
+    const keep = new Set(select.split(",").map((f) => f.split("/")[0]!));
+    const body = (await res.json()) as { value: Row[] };
+    const value = body.value.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => keep.has(k))));
+    return new Response(JSON.stringify({ ...body, value }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  return seen;
+};
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 describe.each(["ka26", "ut11"] as const)("себестоимость со всеми частями (%s)", (schema) => {
   const base = () =>
@@ -68,6 +97,7 @@ describe.each(["ka26", "ut11"] as const)("себестоимость со все
     ["read.analytics.get_sales_report", { ...period, groupBy: ["item"] }],
   ])("%s", async (tool, args) => {
     const s = base();
+    const seen = honest();
     const r = await s.call(tool, args);
     expect(r.isError, r.text).toBe(false);
     expect((r.sc["items"] as Row[])[0], r.text).toMatchObject({
@@ -77,43 +107,59 @@ describe.each(["ka26", "ut11"] as const)("себестоимость со все
       marginExVat: 9000 - EX_VAT,
     });
     expect(s.fake.violations).toEqual([]);
+    // Предел строки запроса IIS по умолчанию — 2048 знаков.
+    for (const u of seen) expect(new URL(u).search.length, decodeURIComponent(u)).toBeLessThan(2048);
+  });
+
+  // Не узнали, есть ли труд, — читаем всё: заниженная себестоимость хуже лишних полей.
+  it.each([
+    ["ошибка", () => json(400, {})],
+    ["пустой ответ", () => json(200, { value: [] })],
+  ])("проба не удалась: %s", async (_, probe) => {
+    const s = base();
+    honest(probe);
+    const r = await s.call("read.analytics.get_sales_register", period);
+    expect((r.sc["items"] as Row[])[0], r.text).toMatchObject({ cost: WITH_VAT, costExVat: EX_VAT });
   });
 
   it("read.analytics.get_inventory — в регламентированном учёте", async () => {
     const s = base();
+    honest();
     const r = await s.call("read.analytics.get_inventory", {});
     expect(r.sc["totalAmount"], r.text).toBe(EX_VAT);
     expect(s.fake.violations).toEqual([]);
   });
 });
 
-it("частей, которых в регистре этого релиза нет, коннектор не запрашивает", async () => {
-  const conn = {
-    getMetadata: async () => ({
-      entities: new Map([["R_RecordType", { properties: [{ name: "Стоимость" }, { name: "ДопРасходы" }] }]]),
-    }),
-  } as unknown as Connection;
-  expect(await costParts(conn, "R", "withVat")).toEqual(["Стоимость", "ДопРасходы"]);
-  expect(await costParts(conn, "Неизвестный", "withVat")).toHaveLength(5);
+it("в старом релизе частей производства в регистре нет — проба не нужна", async () => {
+  const conn = (names: string[]) =>
+    ({
+      getMetadata: async () => ({
+        entities: new Map([["R_RecordType", { properties: names.map((name) => ({ name })) }]]),
+      }),
+      client: { getCollection: async () => ({ value: [{ ТрудозатратыTurnover: 5 }] }) },
+    }) as unknown as Connection;
+  const ask = (names: string[]) =>
+    hasProductionCost(conn(names), "R", "R/Turnovers", ["withVat"], "Turnover");
+  expect(await ask(["Стоимость", "ДопРасходы"])).toBe(false);
+  expect(await ask(["Стоимость", "Трудозатраты"])).toBe(true);
 });
 
 it("труда и накладных в базе нет — лишние поля построчно не читаются, сумма та же", async () => {
-  const seen: string[] = [];
   const row = {
     АналитикаУчетаНоменклатуры: key,
     КоличествоBalance: 1,
     СтоимостьРеглBalance: 70,
+    ТрудозатратыРеглBalance: 0,
     ДопРасходыРеглBalance: 5,
   };
   const s = mini1C("ut11", {}, { "AccumulationRegister_СебестоимостьТоваров/Balance": [row] });
-  const inner = globalThis.fetch;
-  vi.stubGlobal("fetch", (u: string | URL, i?: RequestInit) => {
-    seen.push(decodeURIComponent(String(u)));
-    return inner(u, i);
-  });
+  const seen = honest();
   const r = await s.call("read.analytics.get_inventory", {});
   expect(r.sc["totalAmount"], r.text).toBe(75);
-  const reads = seen.filter((u) => u.includes("СебестоимостьТоваров/Balance"));
+  const reads = seen
+    .map((u) => decodeURIComponent(u))
+    .filter((u) => u.includes("СебестоимостьТоваров/Balance"));
   expect(reads).toHaveLength(2);
   expect(reads[0]).toContain("Dimensions='РазделУчета'");
   expect(reads[1]).toContain("ДопРасходыРеглBalance");

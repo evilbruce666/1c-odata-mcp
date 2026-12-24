@@ -180,8 +180,9 @@ describe("get_sales_report в Управлении торговлей", () => {
       [D1, 300, 110],
       [D2, 50, 10],
     ]);
-    const q = seen.find((x) => x.fn === "Turnovers")!;
-    expect(q.args["Dimensions"]).toBe("Подразделение");
+    // Первым идёт свёрнутый вопрос, есть ли в базе труд и накладные.
+    const dims = seen.filter((x) => x.fn === "Turnovers").map((x) => x.args["Dimensions"]);
+    expect(dims).toEqual(["ХозяйственнаяОперация", "Подразделение"]);
     expect(fake.violations).toEqual([]);
   });
 

@@ -50,42 +50,42 @@ const COST_PARTS = {
 export const costCentsOf = (r: ODataEntity, kind: keyof typeof COST_PARTS, suffix: string): number =>
   Math.round(COST_PARTS[kind].reduce((t, f) => t + num(r[f + suffix]), 0) * 100);
 
-/** Части себестоимости, которые есть в регистре этой базы: в старых релизах каких-то может не быть. */
-export async function costParts(
-  conn: Connection,
-  register: string,
-  kind: keyof typeof COST_PARTS,
-): Promise<readonly string[]> {
-  const known = (await conn.getMetadata()).entities.get(`${register}_RecordType`)?.properties;
-  return COST_PARTS[kind].filter((f) => !known?.length || known.some((p) => p.name === f));
-}
+/** Все части себестоимости: поля регистра с суффиксом виртуальной таблицы. */
+export const allCostFields = (kinds: readonly (keyof typeof COST_PARTS)[], suffix: string): string[] => [
+  ...new Set(kinds.flatMap((k) => COST_PARTS[k].map((f) => f + suffix))),
+];
 
-/** Поля себестоимости в оборотах регистра продаж: с НДС и без, без повторов. */
-export async function costTurnovers(conn: Connection, register: string): Promise<string[]> {
-  const parts = [
-    ...(await costParts(conn, register, "withVat")),
-    ...(await costParts(conn, register, "exVat")),
-  ];
-  return [...new Set(parts)].map((f) => `${f}Turnover`);
-}
+/** Из строк, прочитанных без $select, — только нужные поля: строки живут в кэше страниц. */
+export const pickFields = (rows: readonly ODataEntity[], fields: readonly string[]): ODataEntity[] =>
+  rows.map((r) => Object.fromEntries(fields.filter((f) => f in r).map((f) => [f, r[f]])) as ODataEntity);
+
+/** Материалы и доп. расходы — есть у любой базы, остальное — только у производства. */
+export const baseCostFields = (kind: keyof typeof COST_PARTS, suffix: string): string[] =>
+  COST_PARTS[kind].slice(0, 2).map((f) => f + suffix);
 
 /**
- * Поля, которые нужно читать построчно: труд и накладные — только если они в этих данных есть. У торговой базы они
- * нулевые, а лишние поля в каждой строке замедляли отчёт в полтора раза (копия рабочей УТ: 13 с вместо 9), поэтому сначала
- * — один свёрнутый запрос probe. Не ответил — читаются все.
+ * Есть ли в этих данных труд и накладные: один свёрнутый запрос probe. Нет — отчёт читает прежние поля. Есть — читает
+ * строки целиком, без $select: перечень всех полей удлинил бы адрес за 2048 знаков, предел IIS по умолчанию (ревью
+ * 24.12). Не ответил или ответил пусто — считаем, что есть: лишние поля дешевле заниженной себестоимости.
  */
-export async function usedCostFields(
+export async function hasProductionCost(
   conn: Connection,
+  register: string,
   probe: string,
-  fields: readonly string[],
-): Promise<string[]> {
-  const extra = fields.filter((f) => /^(Трудозатраты|Постатейные)/.test(f));
-  if (!extra.length) return [...fields];
+  kinds: readonly (keyof typeof COST_PARTS)[],
+  suffix: string,
+): Promise<boolean> {
+  const known = (await conn.getMetadata()).entities.get(`${register}_RecordType`)?.properties;
+  // В старых релизах каких-то полей в регистре может не быть.
+  const extra = [...new Set(kinds.flatMap((k) => COST_PARTS[k].slice(2)))]
+    .filter((f) => !known?.length || known.some((p) => p.name === f))
+    .map((f) => f + suffix);
+  if (!extra.length) return false;
   const rows = await conn.client
     .getCollection<ODataEntity>(`${probe}?$format=json&$select=${encodeURIComponent(extra.join(","))}`)
     .then((r) => r.value)
-    .catch(() => undefined);
-  return fields.filter((f) => !extra.includes(f) || !rows || rows.some((r) => num(r[f]) !== 0));
+    .catch(() => []);
+  return !rows.length || rows.some((r) => extra.some((f) => num(r[f]) !== 0));
 }
 
 const KEY = "АналитикаУчетаНоменклатуры";
@@ -118,28 +118,35 @@ export async function readTradeCost(
     callPageStart() === 0,
     async () => {
       const condition = args.orgKey ? `Организация_Key eq guid'${args.orgKey}'` : undefined;
-      const parts = await usedCostFields(
+      const whole = await hasProductionCost(
         conn,
+        COST_REGISTER,
         balancePath(COST_REGISTER, args.asOf, condition, ["РазделУчета"]),
-        (await costParts(conn, COST_REGISTER, "regulated")).map((f) => `${f}Balance`),
+        ["regulated"],
+        "Balance",
       );
-      return (
-        await fetchAllForAggregation(
-          conn,
-          balancePath(COST_REGISTER, args.asOf, condition),
-          {
-            select: [
-              "КоличествоBalance",
-              ...parts,
-              `${KEY}/Номенклатура_Key`,
-              `${KEY}/МестоХранения`,
-              `${KEY}/МестоХранения_Type`,
-            ],
-            expand: [KEY],
-          },
-          `себестоимость на ${args.asOf ?? "сейчас"}`,
-        )
-      ).rows;
+      const { rows: read } = await fetchAllForAggregation(
+        conn,
+        balancePath(COST_REGISTER, args.asOf, condition),
+        {
+          ...(whole
+            ? {}
+            : {
+                select: [
+                  "КоличествоBalance",
+                  ...baseCostFields("regulated", "Balance"),
+                  `${KEY}/Номенклатура_Key`,
+                  `${KEY}/МестоХранения`,
+                  `${KEY}/МестоХранения_Type`,
+                ],
+              }),
+          expand: [KEY],
+        },
+        `себестоимость на ${args.asOf ?? "сейчас"}`,
+      );
+      return whole
+        ? pickFields(read, ["КоличествоBalance", KEY, ...allCostFields(["regulated"], "Balance")])
+        : read;
     },
   );
   const lines = new Map<string, StockLine>();

@@ -6,8 +6,8 @@ import { nextDay, num, readByRefs, resolveAccounts, turnoversByAccounts } from "
 import { tradeAccounting } from "./configuration.js";
 import { requireEntity } from "./publication.js";
 import { entitySetOfType, refOf } from "./settlements-aging.js";
-import { SALES_REGISTER, unfEmployeeUsers } from "./item-sales.js";
-import { costCentsOf, costTurnovers } from "./trade-cost.js";
+import { SALES_REGISTER, turnoversPath, unfEmployeeUsers } from "./item-sales.js";
+import { baseCostFields, costCentsOf, hasProductionCost } from "./trade-cost.js";
 
 /**
  * Разрезы продаж (1.1) — одна модель для Управления торговлей и Бухгалтерии.
@@ -311,9 +311,20 @@ export async function readTradeReport(
     spec.quantity,
     spec.amount,
     spec.amountExVat,
-    ...(spec.cost ? await costTurnovers(conn, register) : []),
+    ...(spec.cost ? [...baseCostFields("withVat", "Turnover"), ...baseCostFields("exVat", "Turnover")] : []),
     ...(spec.discount ?? []),
   ];
+  const days = parts.flatMap((b) => [b.from, b.to]).sort();
+  const whole =
+    !!spec.cost &&
+    !!days.length &&
+    (await hasProductionCost(
+      conn,
+      register,
+      turnoversPath(register, days[0]!, days.at(-1)!, undefined, ["ХозяйственнаяОперация"]),
+      ["withVat", "exVat"],
+      "Turnover",
+    ));
   const lower = (xs?: readonly string[]) =>
     xs?.length ? new Set(xs.map((x) => x.replace(/[{}]/g, "").toLowerCase())) : undefined;
   const fw = lower(filter.warehouses);
@@ -337,7 +348,10 @@ export async function readTradeReport(
     const { rows: raw } = await fetchAllForAggregation(
       conn,
       `${register}/Turnovers(${params.join(",")})`,
-      { select: [...select, ...resources], ...(expand.size ? { expand: [...expand] } : {}) },
+      {
+        ...(whole ? {} : { select: [...select, ...resources] }),
+        ...(expand.size ? { expand: [...expand] } : {}),
+      },
       `${b.from}…${b.to}`,
     ).catch((e: unknown) => {
       if (e instanceof AggregateOverflowError)

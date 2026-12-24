@@ -10,7 +10,7 @@ import { nextDay, num, readByRefs } from "./accounting.js";
 import { requireEntity } from "./publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or } from "./query.js";
 import { entitySetOfType, localToday, refOf } from "./settlements-aging.js";
-import { costCentsOf, costTurnovers, usedCostFields } from "./trade-cost.js";
+import { allCostFields, baseCostFields, costCentsOf, hasProductionCost, pickFields } from "./trade-cost.js";
 import { WAREHOUSE_BATCH, qty } from "./stock.js";
 
 /**
@@ -190,30 +190,46 @@ async function readItemSalesFresh(
   if (await unfRetail(conn))
     return readUnfSales(conn, { from, to, warehouses, withBuyer, withManager, withDepartment });
   const register = await requireEntity(conn, [SALES_REGISTER], SALES_LABEL);
-  const cost = await usedCostFields(
+  const whole = await hasProductionCost(
     conn,
+    register,
     turnoversPath(register, from, to, undefined, ["ХозяйственнаяОперация"]),
-    await costTurnovers(conn, register),
+    ["withVat", "exVat"],
+    "Turnover",
   );
-  const read = async (condition?: string) =>
-    (
-      await fetchAllForAggregation(
-        conn,
-        turnoversPath(register, from, to, condition),
-        {
-          select: [
-            ...SELECT,
-            // Себестоимость (1.1) — ресурсы: строк не прибавляют. Валюта та же, что у выручки (управленческая).
-            ...cost,
-            ...(withBuyer ? PARTNER_SELECT : []),
-            ...(withManager ? ["Менеджер_Key"] : []),
-            ...(withDepartment ? ["Подразделение_Key"] : []),
-          ],
-          expand: withBuyer ? [KEY_NAV, PARTNER_NAV] : [KEY_NAV],
-        },
-        `${from}…${to}`,
-      )
-    ).rows;
+  const extra = [
+    ...(withBuyer ? PARTNER_SELECT : []),
+    ...(withManager ? ["Менеджер_Key"] : []),
+    ...(withDepartment ? ["Подразделение_Key"] : []),
+  ];
+  // Поля связанных объектов приходят внутри них: «Ключ/Поле» → «Ключ».
+  const kept = [
+    ...new Set(
+      [...SELECT, ...extra, ...allCostFields(["withVat", "exVat"], "Turnover")].map((f) => f.split("/")[0]!),
+    ),
+  ];
+  const read = async (condition?: string) => {
+    const { rows } = await fetchAllForAggregation(
+      conn,
+      turnoversPath(register, from, to, condition),
+      {
+        ...(whole
+          ? {}
+          : {
+              select: [
+                ...SELECT,
+                // Себестоимость (1.1) — ресурсы: строк не прибавляют. Валюта та же, что у выручки (управленческая).
+                ...baseCostFields("withVat", "Turnover"),
+                ...baseCostFields("exVat", "Turnover"),
+                ...extra,
+              ],
+            }),
+        expand: withBuyer ? [KEY_NAV, PARTNER_NAV] : [KEY_NAV],
+      },
+      `${from}…${to}`,
+    );
+    return whole ? pickFields(rows, kept) : rows;
+  };
   if (!warehouses?.length) return read();
   // Склад в регистре составной: сравнение только через cast, иначе 1С отвечает «несовместимые типы».
   const type = (warehouseSet ?? "Catalog_Склады").replace(/'/g, "");
