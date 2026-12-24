@@ -1143,6 +1143,64 @@ async function builtRows(
   return { ...built, notes };
 }
 
+const ORDER_LINK = ["ЗаказКлиента", "ЗаказКлиента_Type", "КодСтроки"] as const;
+const itemKey = (r: Row) => `${low(r["Номенклатура_Key"])}|${characteristicOf(r)}`;
+
+/**
+ * Связь с заказом у новых строк документа, который меняют: реализация «по заказам» сохраняет ссылку на строку заказа,
+ * заказ — состояние «Отгрузить» с датой. Берётся у прежней строки с той же позицией, каждая — один раз; заказ при этом не
+ * читается. Без неё документ противоречил бы сам себе: признак есть, а строки заказ не закрывают.
+ */
+export function keepOrderState(
+  kind: SalesKind,
+  doc: ODataEntity,
+  before: readonly Row[],
+  added: readonly Row[],
+  replaced: boolean,
+): { rows: Row[]; fields: Row; note?: string } {
+  const byOrder = kind === "shipment" && doc["РеализацияПоЗаказам"] === true;
+  const toShip = (r: Row) => String(r["ВариантОбеспечения"] ?? "").startsWith(TO_SHIP);
+  if (!byOrder && !(kind === "customerOrder" && before.some(toShip))) return { rows: [...added], fields: {} };
+  // Добавленная строка — не из прежних: их связи уже заняты.
+  const free = replaced ? [...before] : [];
+  const uniform = before.every(
+    (r) =>
+      toShip(r) &&
+      r["ВариантОбеспечения"] === before[0]!["ВариантОбеспечения"] &&
+      r["ДатаОтгрузки"] === before[0]!["ДатаОтгрузки"],
+  );
+  let loose = 0;
+  const rows = added.map((r) => {
+    const i = free.findIndex((o) => itemKey(o) === itemKey(r) && (!byOrder || Number(o["КодСтроки"]) > 0));
+    const old = i >= 0 ? free.splice(i, 1)[0]! : undefined;
+    if (byOrder) {
+      if (!old) loose++;
+      return old ? { ...r, ...Object.fromEntries(ORDER_LINK.map((k) => [k, old[k]])) } : r;
+    }
+    const from = old && toShip(old) ? old : !old && uniform ? before[0]! : undefined;
+    if (!from) {
+      loose++;
+      return r;
+    }
+    return { ...r, ВариантОбеспечения: from["ВариантОбеспечения"], ДатаОтгрузки: from["ДатаОтгрузки"] };
+  });
+  if (!loose) return { rows, fields: {} };
+  if (!byOrder)
+    return {
+      rows,
+      fields: {},
+      note: `Строк без состояния «Отгрузить»: ${loose}. Реализация по заказу их не закроет — настройте обеспечение в 1С.`,
+    };
+  // Ни одной строки из заказа не осталось — это уже обычная продажа.
+  if (replaced && loose === rows.length)
+    return {
+      rows,
+      fields: { РеализацияПоЗаказам: false },
+      note: "Позиций заказа в реализации не осталось: признак «по заказам» снят, заказ она не закроет.",
+    };
+  return { rows, fields: {}, note: `Строк не из заказа: ${loose}. Заказ клиента они не закрывают.` };
+}
+
 export type SalesLineOp =
   | { op: "replace"; lines: SalesLine[] }
   | { op: "add"; line: SalesLine }
@@ -1172,16 +1230,20 @@ export async function editTradeSalesLines(
   let next: Row[];
   let nextSeries: Row[] | undefined;
   let notes: string[] = [];
+  let kept: Row = {};
   if (edit.op === "replace") {
     await refuseLostCharacteristics(conn, before, edit.lines);
     const b = await builtRows(conn, kind, doc, edit.lines);
-    next = b.Товары;
-    notes = b.notes;
+    const k = keepOrderState(kind, doc, before, b.Товары, true);
+    next = k.rows;
+    kept = k.fields;
+    notes = [...b.notes, ...(k.note ? [k.note] : [])];
     nextSeries = b.Серии ?? (series.length ? [] : undefined);
   } else if (edit.op === "add") {
     const b = await builtRows(conn, kind, doc, [edit.line]);
-    next = renumber([...before, ...b.Товары]);
-    notes = b.notes;
+    const k = keepOrderState(kind, doc, before, b.Товары, false);
+    next = renumber([...before, ...k.rows]);
+    notes = [...b.notes, ...(k.note ? [k.note] : [])];
     nextSeries = b.Серии ? renumber([...series, ...b.Серии]) : undefined;
   } else {
     if (edit.lineNumber > before.length) refuse(`В документе всего ${before.length} строк(и).`);
@@ -1198,7 +1260,7 @@ export async function editTradeSalesLines(
   }
   const t = totals(doc, next);
   if (typeof t === "string") refuse(t);
-  const fields: Row = { Товары: next, ...(t as Row), ...(nextSeries ? { Серии: nextSeries } : {}) };
+  const fields: Row = { Товары: next, ...kept, ...(t as Row), ...(nextSeries ? { Серии: nextSeries } : {}) };
   return withNotes(await patch(fields, { before: before.length, expected: next.length }), notes);
 }
 
@@ -1236,6 +1298,7 @@ const SALES_NOT_COPIED = new Set([
   "ДокументОснование_Type",
   "ЗаказКлиента",
   "ЗаказКлиента_Type",
+  "РеализацияПоЗаказам",
   "Автор_Key",
   "Автор",
   "ДополнительныеРеквизиты",
@@ -1278,6 +1341,9 @@ export async function copyTradeSales(
   const base = strip(source);
   const payload: Row = {};
   for (const [k, v] of Object.entries(base)) if (!SALES_NOT_COPIED.has(k)) payload[k] = v;
+  // Копия реализации по заказу заказ не закрывает — и расчёты по заказу ей не подходят.
+  if (source["РеализацияПоЗаказам"] === true && payload["ПорядокРасчетов"] === "ПоЗаказам")
+    delete payload["ПорядокРасчетов"];
   const strow = (r: Row) =>
     Object.fromEntries(Object.entries(r).filter(([k]) => !SALES_ROW_NOT_COPIED.has(k)));
   const lines = rowsOf(base as ODataEntity, "Товары").map(strow);
@@ -1305,6 +1371,15 @@ export async function copyTradeSales(
   const date = await docDate(conn, input.date);
   payload["Date"] = date;
   payload["Posted"] = false;
+  // Дата отгрузки образца в прошлом сделала бы копию заказа сразу просроченной.
+  let shipMoved = false;
+  if (kind === "customerOrder")
+    for (const r of [payload, ...lines]) {
+      const ship = String(r["ДатаОтгрузки"] ?? "");
+      if (!ship || ship.startsWith("0001") || ship.slice(0, 10) >= date.slice(0, 10)) continue;
+      r["ДатаОтгрузки"] = DAY(date);
+      shipMoved = true;
+    }
   const plan = rowsOf(base as ODataEntity, "ЭтапыГрафикаОплаты")
     .map(strow)
     .map((p) => ({ ...p, ДатаПлатежа: DAY(date) }));
@@ -1319,6 +1394,7 @@ export async function copyTradeSales(
     confirm,
     [
       "Копия — без объектов расчётов, видов запасов и связей образца: 1С заполнит их при записи; дата оплаты — по новой дате.",
+      ...(shipMoved ? ["Дата отгрузки образца прошла: в копии — дата нового заказа."] : []),
       ...(sent && input.lines?.length
         ? ["Серии скопированы как в образце: если менялось количество, проверьте серии."]
         : []),

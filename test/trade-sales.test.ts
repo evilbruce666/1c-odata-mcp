@@ -1453,6 +1453,66 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect(orderReads).toHaveLength(0);
   });
 
+  /** Реализация и заказ, где связь уже настроена: копия и замена строк не должны оставить документ противоречивым. */
+  const linked = async (s: ReturnType<typeof setup>) => {
+    const order = await postedOrder(s, [line(2, 50), line(1, 70, { nomenclatureRef: SVC })]);
+    const ref = await shipmentOf1C(s, order);
+    Object.assign(s.docs.get(ref.toLowerCase())!.body, {
+      РеализацияПоЗаказам: true,
+      ПорядокРасчетов: "ПоЗаказам",
+    });
+    return { order, ref };
+  };
+  const SALE = "Document_РеализацияТоваровУслуг";
+  const replace = (s: ReturnType<typeof setup>, entitySet: string, ref: string, lines: unknown[]) =>
+    s.call("write.document.update_document_lines", { entitySet, ref, lines });
+  const fieldsOfPreview = (r: { sc: Record<string, unknown> }) =>
+    r.sc["fields"] as Record<string, unknown> & { Товары: Record<string, unknown>[] };
+
+  it("замена строк реализации по заказу: строка той же позиции сохраняет связь, чужая — нет, и это сказано", async () => {
+    const s = setup();
+    const { order, ref } = await linked(s);
+    const same = await replace(s, SALE, ref, [line(1, 50)]);
+    expect(fieldsOfPreview(same).Товары[0], same.text).toMatchObject({ ЗаказКлиента: order, КодСтроки: 1 });
+    expect(fieldsOfPreview(same)).not.toHaveProperty("РеализацияПоЗаказам");
+    const mixed = await replace(s, SALE, ref, [line(1, 50), line(1, 70, { nomenclatureRef: SVC })]);
+    expect(fieldsOfPreview(mixed).Товары[1]).not.toHaveProperty("КодСтроки");
+    expect(mixed.text).toContain("не из заказа: 1");
+    const none = await replace(s, SALE, ref, [line(1, 70, { nomenclatureRef: SVC })]);
+    expect(fieldsOfPreview(none)["РеализацияПоЗаказам"]).toBe(false);
+  });
+
+  it("копия реализации по заказу: ни признака, ни порядка расчётов, ни ссылок", async () => {
+    const s = setup();
+    const { ref } = await linked(s);
+    const p = payloadOf(await s.call("write.document.copy_document", { entitySet: SALE, ref }));
+    for (const k of ["РеализацияПоЗаказам", "ПорядокРасчетов", "ЗаказКлиента"])
+      expect(p).not.toHaveProperty(k);
+    expect((p["Товары"] as Record<string, unknown>[])[0]).not.toHaveProperty("КодСтроки");
+  });
+
+  it("заказ «к отгрузке»: замена и добавление строк сохраняют состояние, копия не бывает сразу просроченной", async () => {
+    const s = setup();
+    const ORDER_SET = "Document_ЗаказКлиента";
+    const { ref } = await s.create("write.sales.create_customer_order", {
+      ...base,
+      lines: [line(2, 50)],
+      shipDate: "2026-01-15",
+    });
+    const state = { ВариантОбеспечения: "Отгрузить", ДатаОтгрузки: "2026-01-15T00:00:00" };
+    const r = await replace(s, ORDER_SET, ref, [line(3, 50), line(1, 70, { nomenclatureRef: SVC })]);
+    expect(fieldsOfPreview(r).Товары, r.text).toEqual([
+      expect.objectContaining(state),
+      expect.objectContaining(state),
+    ]);
+    const c = await s.call("write.document.copy_document", { entitySet: ORDER_SET, ref, date: "2026-03-01" });
+    expect(payloadOf(c)).toMatchObject({
+      ДатаОтгрузки: "2026-03-01T00:00:00",
+      Товары: [{ ВариантОбеспечения: "Отгрузить", ДатаОтгрузки: "2026-03-01T00:00:00" }],
+    });
+    expect(c.text).toContain("Дата отгрузки образца прошла");
+  });
+
   it("закрытый заказ — отказ", async () => {
     const s = setup();
     const order = await postedOrder(s);

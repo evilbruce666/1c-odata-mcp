@@ -206,6 +206,13 @@ export function registerSupplierOrdersTools(server: McpServer, ctx: ServerContex
         database: databaseField,
         warehouses: refs("склада").describe("Ref_Key складов: только строки с этими складами"),
         partners: refs("партнёра").describe("Ref_Key партнёров (в Рознице — контрагентов): только их заказы"),
+        from: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/, "дата — YYYY-MM-DD")
+          .optional()
+          .describe(
+            "Заказы не раньше этой даты YYYY-MM-DD: на большой базе ускоряет чтение; без параметра — все",
+          ),
         overdueOnly: z.boolean().default(false).describe("true — только с датой отгрузки раньше сегодняшней"),
         limit: z.number().int().positive().max(1000).default(200).describe("Сколько строк вернуть"),
       }),

@@ -154,6 +154,7 @@ const UNF_SUPPLIER = {
   key: ORDER_KEY,
   date: "ДатаПоступления",
   what: "незакрытые заказы поставщикам",
+  filter: "КоличествоBalance ne 0",
 } as const;
 export const UNF_CUSTOMER = {
   register: ["AccumulationRegister_ЗаказыПокупателей", "Регистр накопления «Заказы покупателей»"],
@@ -161,6 +162,8 @@ export const UNF_CUSTOMER = {
   key: "ЗаказПокупателя_Key",
   date: "ДатаОтгрузки",
   what: "незакрытые заказы покупателей",
+  // Отгружено больше заказанного — отгружать нечего, и чужой остаток это не уменьшает.
+  filter: "КоличествоBalance gt 0",
 } as const;
 
 export async function readUnfOrderLines(
@@ -175,7 +178,7 @@ export async function readUnfOrderLines(
     balancePath(register),
     {
       select: [side.key, "Номенклатура_Key", "Характеристика_Key", "Склад_Key", "КоличествоBalance"],
-      filter: "КоличествоBalance ne 0",
+      filter: side.filter,
     },
     side.what,
   );

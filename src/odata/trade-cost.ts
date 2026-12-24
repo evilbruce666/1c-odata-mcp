@@ -126,6 +126,7 @@ export async function preliminaryCloseNote(
   conn: Connection,
   from: string | undefined,
   to: string | undefined,
+  orgKey?: string | undefined,
 ): Promise<string | undefined> {
   if (!(await conn.available()).has(COST_CALC)) return undefined;
   const meta = await conn.getMetadata();
@@ -138,15 +139,21 @@ export async function preliminaryCloseNote(
     (from ? ` and Date ge datetime'${from}T00:00:00'` : "");
   const r = await conn.client
     .getCollection<ODataEntity>(
-      `${COST_CALC}?$format=json&$top=100&$orderby=Date desc&$select=Date&$filter=${encodeURIComponent(filter)}`,
+      `${COST_CALC}?$format=json&$top=100&$orderby=Date desc&$select=Date,Организация_Key,Организации&$filter=${encodeURIComponent(filter)}`,
     )
     .catch(() => undefined);
-  const months = [...new Set((r?.value ?? []).map((d) => String(d["Date"]).slice(0, 7)))].sort();
+  // Расчёт бывает на несколько организаций сразу: они — в таблице «Организации».
+  const own = (d: ODataEntity) =>
+    !orgKey ||
+    [d, ...((d["Организации"] as ODataEntity[] | undefined) ?? [])].some(
+      (o) => String(o["Организация_Key"] ?? "").toLowerCase() === orgKey.toLowerCase(),
+    );
+  const months = [...new Set((r?.value ?? []).filter(own).map((d) => String(d["Date"]).slice(0, 7)))].sort();
   if (!months.length) return undefined;
   const shown = months.slice(-6).join(", ");
   return (
-    `ВНИМАНИЕ: за ${months.length > 6 ? `${months.length} мес., последние — ${shown}` : shown} выполнено только предварительное закрытие месяца: затраты производства на изделия ` +
-    "не перенесены, себестоимость своей продукции может быть нулевой, а прибыль — завышенной. Нужно «Окончательное закрытие» в 1С."
+    `ВНИМАНИЕ: за ${months.length > 6 ? `${months.length} мес., последние — ${shown}` : shown} выполнено только предварительное закрытие месяца: себестоимость неполная. Затраты производства на ` +
+    "изделия не перенесены: у своей продукции она может быть нулевой, а прибыль — завышенной. Нужно «Окончательное закрытие» в 1С."
   );
 }
 

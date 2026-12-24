@@ -553,7 +553,9 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
                 : "Бухгалтерия: выручка — Кт 90.01, НДС — Дт 90.03, себестоимость — Дт 90.02 (себестоимость появляется после закрытия месяца).",
         );
         const preliminary =
-          kind === "sales" && trade && !unf ? await preliminaryCloseNote(conn, a.from, a.to) : undefined;
+          kind === "sales" && trade && !unf && callPageStart() === 0
+            ? await preliminaryCloseNote(conn, a.from, a.to, org?.ref)
+            : undefined;
         if (preliminary) notes.push(preliminary);
         if (a.compareWith)
           notes.push(

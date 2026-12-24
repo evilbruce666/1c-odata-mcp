@@ -60,10 +60,11 @@ export async function fetchAllForAggregation(
   opts: { filter?: string | undefined; select?: string[]; orderby?: string; expand?: string[] },
   period?: string,
   pageSize = ANALYTICS_PAGE,
+  hint?: string,
 ): Promise<{ rows: ODataEntity[]; meta: ScanMeta }> {
   const cap = conn.behavior.analyticsMaxRows;
   const { rows } = await fetchAll(conn.client, entitySet, opts, pageSize, cap + 1);
-  if (rows.length > cap) throw new AggregateOverflowError(entitySet, cap, period);
+  if (rows.length > cap) throw new AggregateOverflowError(entitySet, cap, period, hint);
   return { rows, meta: { rowsScanned: rows.length, chunks: 1 } };
 }
 

@@ -101,6 +101,29 @@ describe.each(["ut11", "ka26"] as const)("%s", (schema) => {
     const { sc } = await base(schema, orders, rows).call(TOOL, args);
     expect(items(sc).map((i) => i[0])).toEqual(want);
   });
+  it("перегруз и возврат без «Заказано» строк не дают и чужой остаток не уменьшают", async () => {
+    const extra = [
+      turn(2, 2, "Заказано", 1, 10),
+      turn(2, 2, "Отгружено", 5, 50),
+      turn(3, 2, "Отгружено", -2, -20),
+    ];
+    const { sc } = await base(schema, orders, [...rows, ...extra]).call(TOOL, {});
+    expect(sc).toMatchObject({ count: 3, totalNotShipped: 8.3 });
+  });
+  it("from уходит в запрос началом периода; превышение потолка советует именно его", async () => {
+    const s = base(schema, orders, rows);
+    const urls: string[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", (u: string | URL, i?: RequestInit) => {
+      urls.push(decodeURIComponent(String(u)));
+      return inner(u, i);
+    });
+    await s.call(TOOL, { from: "2026-12-01" });
+    expect(urls.some((u) => u.includes("StartPeriod=datetime'2026-12-01T00:00:00'"))).toBe(true);
+    expect(s.fake.violations).toEqual([]);
+    s.fake.conn.behavior.analyticsMaxRows = 2;
+    expect((await s.call(TOOL, { from: "2026-11-01" })).text).toContain("Укажите from");
+  });
   it("заказы в режиме «как счёт» — сказано, что их здесь нет", async () => {
     const { sc, text } = await base(schema, [order(9, P1, "", { ЭтоЗаказКакСчет: true })], []).call(TOOL, {});
     expect(sc["count"], text).toBe(0);
@@ -160,8 +183,22 @@ describe("предварительное закрытие месяца", () => {
     Posted: true,
     РежимЗакрытияМесяца: mode,
   });
-  const note = (rows: Row[], from: string | undefined, to: string | undefined) =>
-    preliminaryCloseNote(mini1C("ka26", { Document_РасчетСебестоимостиТоваров: rows }).fake.conn, from, to);
+  const note = (rows: Row[], from: string | undefined, to: string | undefined, org?: string) =>
+    preliminaryCloseNote(
+      mini1C("ka26", { Document_РасчетСебестоимостиТоваров: rows }).fake.conn,
+      from,
+      to,
+      org,
+    );
+  it("отбор по организации: чужое предварительное закрытие не мешает, общее — видно", async () => {
+    const [A, B] = [g("b", 1), g("b", 2)];
+    const pre = { ...calc("2026-11-30", "ПредварительноеЗакрытие"), Организация_Key: B };
+    const dates = ["2026-11-01", "2026-11-30"] as const;
+    expect(await note([pre], ...dates, A)).toBeUndefined();
+    expect(await note([pre], ...dates, B)).toContain("2026-11");
+    const shared = { ...pre, Организации: [{ Организация_Key: B }, { Организация_Key: A }] };
+    expect(await note([shared], ...dates, A)).toContain("2026-11");
+  });
   it("документ датирован концом месяца — предупреждение и посреди месяца", async () => {
     const rows = [calc("2026-12-31", "ПредварительноеЗакрытие"), calc("2026-11-30", "ОкончательноеЗакрытие")];
     const n = await note(rows, "2026-12-01", "2026-12-24");
