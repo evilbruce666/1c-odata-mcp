@@ -1060,6 +1060,15 @@ export function sectionRows(doc: Record<string, unknown>, section: Section): Arr
 /** Вторая табличная часть — та, которую сейчас не правим. */
 const otherSection = (s: Section): Section => (s === "Товары" ? "Услуги" : "Товары");
 
+/** Услуги комитентов (агентская схема в Бухгалтерии): правка строк их не меняет, но в сумму документа они входят. */
+const AGENT_SECTION = "АгентскиеУслуги";
+const agentRows = (doc: Record<string, unknown>): Array<Record<string, unknown>> =>
+  (doc[AGENT_SECTION] as Array<Record<string, unknown>> | undefined) ?? [];
+
+/** Сумма строк, которые правка таблицы section не трогает: вторая табличная часть и агентские услуги. */
+const untouchedTotal = (doc: Record<string, unknown>, section: Section): number =>
+  rowsSum([...sectionRows(doc, otherSection(section)), ...agentRows(doc)]);
+
 /**
  * Сумма «Сумма» по строкам. Документ может нести позиции в ОБЕИХ ТЧ (реализация
  * с товарами и услугами), поэтому итог документа = правимая ТЧ + вторая как есть:
@@ -1071,8 +1080,8 @@ export function rowsSum(rows: Array<Record<string, unknown>>): number {
 
 /**
  * Читает документ: организация, проведён ли, заполненная ТЧ и её строки.
- * otherTotal — сумма ВТОРОЙ табличной части: её мы не трогаем, но в
- * СуммаДокумента она входит (у реализации бывают заполнены и «Товары», и «Услуги»).
+ * otherTotal — сумма остальных табличных частей («Товары» или «Услуги», «АгентскиеУслуги»): их мы не трогаем,
+ * но в СуммаДокумента они входят.
  */
 async function getDocInfo(
   conn: Connection,
@@ -1090,6 +1099,8 @@ async function getDocInfo(
   otherTotal: number;
   /** Строк во второй табличной части: у поступления с товарами и услугами сразу правка отказывает. */
   otherCount: number;
+  /** Строк «Агентские услуги»: коннектор их не правит. */
+  agentCount: number;
   /** Счёт покупателю в шапке реализации (Бухгалтерия): новые строки получают ту же ссылку. */
   invoiceKey: string | undefined;
 }> {
@@ -1111,8 +1122,9 @@ async function getDocInfo(
     posted: doc["Posted"] === true,
     lines: sectionRows(doc, section).map(lineFromRow),
     section,
-    otherTotal: rowsSum(sectionRows(doc, otherSection(section))),
+    otherTotal: untouchedTotal(doc, section),
     otherCount: sectionRows(doc, otherSection(section)).length,
+    agentCount: agentRows(doc).length,
     invoiceKey: refOrUndefined(doc["СчетНаОплатуПокупателю_Key"]),
   };
 }
@@ -5327,6 +5339,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         // Отказ по виду документа — раньше совета отменить проведение: иначе пользователь распровёл бы документ впустую.
         const refusal = purchaseEditRefusal(entitySet, info, lines);
         if (refusal) return fail(refusal);
+        if (info.lines.length === 0 && info.agentCount > 0)
+          return fail(
+            "В документе заполнены только «Агентские услуги» (услуги комитентов): их строки коннектор не меняет, а новые " +
+              "строки встали бы рядом как собственные услуги. Измените документ в 1С. Ничего не записано.",
+          );
         if (info.posted) {
           return fail(
             "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
@@ -5353,7 +5370,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           conn,
           entitySet,
           ref,
-          // Вторая ТЧ остаётся как есть, но в сумму документа входит.
+          // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
           { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
           confirm,
         );
@@ -6101,7 +6118,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           conn,
           entitySet,
           ref,
-          // Вторая ТЧ остаётся как есть, но в сумму документа входит.
+          // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
           { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
           confirm,
           { section: info.section, before: info.lines.length, expected: info.lines.length + 1 },
@@ -6213,11 +6230,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           const patched = applyLineOverrides(rows, lines);
           payload[section] = patched;
           const total = totalFromRows(patched);
-          // Вторая ТЧ копируется как есть, но в сумму документа входит.
+          // Остальные ТЧ (в том числе агентские услуги) копируются как есть, но в сумму документа входят.
           if (total !== undefined)
-            payload["СуммаДокумента"] = roundMoney(
-              total + rowsSum(sectionRows(payload, otherSection(section))),
-            );
+            payload["СуммаДокумента"] = roundMoney(total + untouchedTotal(payload, section));
         }
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         Object.assign(payload, fields ?? {});
@@ -6324,7 +6339,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           conn,
           entitySet,
           ref,
-          // Вторая ТЧ остаётся как есть, но в сумму документа входит.
+          // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
           { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
           confirm,
           { section: info.section, before: info.lines.length, expected: kept.length },
