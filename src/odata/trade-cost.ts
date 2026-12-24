@@ -6,6 +6,7 @@ import { callPageStart } from "./call-context.js";
 import { num } from "./accounting.js";
 import { tradeAccounting } from "./configuration.js";
 import type { StockLine } from "./inventory.js";
+import { localToday } from "./settlements-aging.js";
 import { balancePath } from "./stock.js";
 
 /**
@@ -110,6 +111,43 @@ export async function lastCostCalculation(
     .catch(() => undefined);
   const d = r?.value[0]?.["Date"];
   return typeof d === "string" ? d.slice(0, 10) : undefined;
+}
+
+const PRELIMINARY = "ПредварительноеЗакрытие";
+const MODE = "РежимЗакрытияМесяца";
+
+/**
+ * Предупреждение о месяцах периода, закрытых только предварительно. Живая КА 2.6 (24.12.2026): такое закрытие ставит
+ * зелёную отметку, но затраты производства на изделия не переносит — себестоимость продукции 0, а прибыль равна выручке;
+ * окончательное закрытие тех же документов даёт верные суммы. Документ расчёта — один на организацию и месяц, поэтому
+ * режим в нём — последний.
+ */
+export async function preliminaryCloseNote(
+  conn: Connection,
+  from: string | undefined,
+  to: string | undefined,
+): Promise<string | undefined> {
+  if (!(await conn.available()).has(COST_CALC)) return undefined;
+  const meta = await conn.getMetadata();
+  if (!meta.entities.get(COST_CALC)?.properties.some((p) => p.name === MODE)) return undefined;
+  const [y, m] = (to ?? localToday()).split("-").map(Number) as [number, number];
+  // Документ расчёта датирован концом месяца: берётся весь месяц даты «по».
+  const end = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+  const filter =
+    `Posted eq true and ${MODE} eq '${PRELIMINARY}' and Date le datetime'${end}T23:59:59'` +
+    (from ? ` and Date ge datetime'${from}T00:00:00'` : "");
+  const r = await conn.client
+    .getCollection<ODataEntity>(
+      `${COST_CALC}?$format=json&$top=100&$orderby=Date desc&$select=Date&$filter=${encodeURIComponent(filter)}`,
+    )
+    .catch(() => undefined);
+  const months = [...new Set((r?.value ?? []).map((d) => String(d["Date"]).slice(0, 7)))].sort();
+  if (!months.length) return undefined;
+  const shown = months.slice(-6).join(", ");
+  return (
+    `ВНИМАНИЕ: за ${months.length > 6 ? `${months.length} мес., последние — ${shown}` : shown} выполнено только предварительное закрытие месяца: затраты производства на изделия ` +
+    "не перенесены, себестоимость своей продукции может быть нулевой, а прибыль — завышенной. Нужно «Окончательное закрытие» в 1С."
+  );
 }
 
 /**

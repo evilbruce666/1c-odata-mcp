@@ -3793,9 +3793,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     baseDocumentEntity?: unknown;
   };
   const noTradeSales = (a: TradeSalesArgs) => {
-    const used = [...Object.keys(tradeSalesFields), "status", "incomingNumber", "baseDocumentEntity"].filter(
-      (k) => (a as Record<string, unknown>)[k] !== undefined,
-    );
+    const used = [
+      ...Object.keys(tradeSalesFields),
+      "dealRef",
+      "status",
+      "incomingNumber",
+      "baseDocumentEntity",
+    ].filter((k) => (a as Record<string, unknown>)[k] !== undefined);
     if (used.length)
       throw new InputError(
         `Параметры ${used.join(", ")} — только для Управления торговлей. Ничего не записано.`,
@@ -3961,6 +3965,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       basisRef: s("basisRef") ?? s("baseDocumentRef"),
       orderRef: s("orderRef"),
       dealRef: s("dealRef"),
+      shipDate: s("shipDate"),
       basisSet: s("baseDocumentEntity"),
       services: opts.services,
       incomingNumber: s("incomingNumber"),
@@ -4502,13 +4507,20 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     .describe(
       "Управление торговлей: Ref_Key проведённого заказа клиента, который отгружает реализация. Строки " +
         "сопоставляются со строками заказа по номенклатуре; позиции вне заказа, количество сверх строки и закрытый заказ — " +
-        "отказ. Соглашение и договор по умолчанию — из заказа",
+        "отказ. Соглашение, договор, порядок расчётов и сделка — из заказа",
+    );
+  const shipmentDealField = z
+    .string()
+    .optional()
+    .describe(
+      "Управление торговлей, КА, ERP: Ref_Key открытой сделки клиента для продажи без заказа; у продажи по orderRef сделка — из заказа",
     );
   const shipmentDocInput = {
     ...salesDocInput,
     orgBankAccount: orgBankAccountField,
     invoiceRef: invoiceRefField,
     orderRef: orderRefField,
+    dealRef: shipmentDealField,
   };
 
   server.registerTool(
@@ -5623,6 +5635,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                   .describe(
                     "Управление торговлей, КА, ERP: Ref_Key открытой сделки этого клиента (read.crm.get_deals)",
                   ),
+                shipDate: z
+                  .string()
+                  .regex(/^\d{4}-\d{2}-\d{2}$/, "дата — YYYY-MM-DD")
+                  .optional()
+                  .describe(
+                    "Управление торговлей, КА, ERP: дата отгрузки. С ней строки сразу «Отгрузить», и реализация по orderRef закроет заказ; товар должен быть на складе. Без неё обеспечение строк настраивают в 1С",
+                  ),
               }
             : {}),
           ...(kind === "supplierOrder"
@@ -6570,6 +6589,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         orgBankAccount: orgBankAccountField,
         invoiceRef: invoiceRefField,
         orderRef: orderRefField,
+        dealRef: shipmentDealField,
         lines: z
           .array(
             lineObject.extend({

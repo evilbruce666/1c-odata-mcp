@@ -193,6 +193,12 @@
       "when": "individual"
     },
     {
+      "tool": "read.analytics.get_open_customer_orders",
+      "path": "items[].partner",
+      "category": "counterparty",
+      "when": "individual"
+    },
+    {
       "tool": "read.analytics.get_last_purchase_prices",
       "path": "items[].partner",
       "category": "counterparty",

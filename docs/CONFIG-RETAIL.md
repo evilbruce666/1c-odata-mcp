@@ -26,7 +26,7 @@
 - «Сколько денег в кассах, на счёте и в кассах ККМ; сколько банк ещё не зачислил по картам» → `get_cash_balance`.
 - «Кто нам должен и кому должны мы, что просрочено» → `get_partner_settlements` (по контрагентам).
 - «Какие счета покупателям не оплачены», «что заказано у поставщиков и не пришло», «по чём последний раз
-  покупали» → `get_unpaid_invoices`, `get_open_supplier_orders`, `get_last_purchase_prices`.
+  покупали» → `get_unpaid_invoices`, `get_open_customer_orders`, `get_open_supplier_orders`, `get_last_purchase_prices`.
 - «Действующие розничные цены группы» → `get_prices`.
 
 ## Чем отличается от Управления торговлей

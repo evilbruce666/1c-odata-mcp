@@ -34,7 +34,7 @@ import {
   isPurchasesReport,
 } from "../odata/sales-report.js";
 import { describeWarehouses } from "../odata/stock.js";
-import { lastCostCalculation, lastMonthClose } from "../odata/trade-cost.js";
+import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
 import { USERS } from "../odata/users.js";
 import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -552,6 +552,9 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
                 ? `Регистр продаж Управления торговлей; суммы — в валюте управленческого учёта.${calc ? ` Себестоимость — по расчёту на ${calc}, продажи после него — предварительно.` : " Расчёт себестоимости не найден: себестоимость предварительная."}`
                 : "Бухгалтерия: выручка — Кт 90.01, НДС — Дт 90.03, себестоимость — Дт 90.02 (себестоимость появляется после закрытия месяца).",
         );
+        const preliminary =
+          kind === "sales" && trade && !unf ? await preliminaryCloseNote(conn, a.from, a.to) : undefined;
+        if (preliminary) notes.push(preliminary);
         if (a.compareWith)
           notes.push(
             kind === "sales"

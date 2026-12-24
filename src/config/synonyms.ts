@@ -7,6 +7,7 @@
  */
 export const SYNONYMS: Readonly<Record<string, { bp?: string; ut?: string; unf?: string }>> = {
   AccumulationRegister_ДенежныеСредства: { unf: "Денежные средства" },
+  AccumulationRegister_ЗаказыПокупателей: { unf: "Заказы покупателей" },
   AccumulationRegister_Запасы: { unf: "Запасы и затраты" },
   AccumulationRegister_ЗапасыНаСкладах: { unf: "Запасы на складах" },
   AccumulationRegister_РасчетыСПокупателями: { unf: "Расчеты с покупателями" },
@@ -71,6 +72,7 @@ export const SYNONYMS: Readonly<Record<string, { bp?: string; ut?: string; unf?:
   AccumulationRegister_ТоварыНаСкладах: { ut: "Товары на складах" },
   AccumulationRegister_ЗапасыИПотребности: { ut: "Запасы и потребности" },
   AccumulationRegister_ЗаказыПоставщикам: { ut: "Заказы поставщикам" },
+  AccumulationRegister_РаспоряженияНаОтгрузкуИВозврат: { ut: "Распоряжения на отгрузку и возврат" },
   AccumulationRegister_ТоварыОрганизаций: { ut: "Товары организаций" },
   Catalog_Банки: { bp: "Банки" },
   Catalog_БанковскиеСчета: { bp: "Банковские счета" },

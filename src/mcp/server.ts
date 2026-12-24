@@ -241,6 +241,7 @@ const PAGE_LISTS: Record<string, PageList> = {
   "read.analytics.get_inventory": { list: "items", countIsTotal: true },
   "read.analytics.get_warehouse_stock": { list: "items", countIsTotal: true },
   "read.analytics.get_open_supplier_orders": { list: "items", countIsTotal: true },
+  "read.analytics.get_open_customer_orders": { list: "items", countIsTotal: true },
   "read.analytics.get_commission_pending": { list: "items", countIsTotal: true },
   "read.crm.get_deals": { list: "items", countIsTotal: true },
   "read.analytics.get_sales_register": { list: "items", countIsTotal: true },

@@ -212,7 +212,7 @@ export async function dealForDocument(conn: Connection, dealRef: string, partner
   const deal = await readDeal(conn, dealRef);
   if (deal["Закрыта"] === true) refuse(`Сделка «${String(deal["Description"])}» закрыта.`);
   if (key(deal["Партнер_Key"]) !== normRef(partner))
-    refuse(`Сделка «${String(deal["Description"])}» — другого клиента, чем контрагент заказа.`);
+    refuse(`Сделка «${String(deal["Description"])}» — другого клиента, чем контрагент документа.`);
   return key(deal["Ref_Key"]);
 }
 

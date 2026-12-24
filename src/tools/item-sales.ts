@@ -3,7 +3,7 @@ import type { Connection } from "../context.js";
 import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { USERS } from "../odata/users.js";
-import { lastCostCalculation, lastMonthClose } from "../odata/trade-cost.js";
+import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
 /** Подразделение строки продаж: в УТ — структура предприятия. */
 const DEPARTMENT_SETS = [
   "Catalog_СтруктураПредприятия",
@@ -390,6 +390,8 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
                   ? "Закрытие месяца не найдено: себестоимость предварительная."
                   : "Расчёт себестоимости не найден: себестоимость предварительная."),
           );
+        const preliminary = first && !unf ? await preliminaryCloseNote(conn, from, to) : undefined;
+        if (preliminary) notes.push(preliminary);
         if (!charSet && page.some((l) => l.characteristicRef)) {
           notes.push(
             "Справочник характеристик не опубликован в OData: у строк с характеристикой только characteristicRef.",

@@ -72,7 +72,7 @@ export function dayOf(value: unknown): string | undefined {
 /** Ref_Key без фигурных скобок и в нижнем регистре: так одна ссылка сравнивается независимо от записи. */
 export const normRef = (ref: string): string => ref.trim().replace(/[{}]/g, "").toLowerCase();
 
-const money = (n: number): number => Math.round(n * 100) / 100;
+export const money = (n: number): number => Math.round(n * 100) / 100;
 
 /**
  * Строки незакрытых заказов. Регистр — одним запросом с отбором «КОформлению ≠ 0» на стороне 1С, шапки заказов —
@@ -148,51 +148,62 @@ async function withDocumentAmounts(
  * сумма — из строк заказа («Запасы»): сумма остатка — остаток × Всего / Количество строки; поставщик — контрагент
  * заказа (партнёров в УНФ нет), ожидаемая дата — дата поступления строки или заказа.
  */
-async function readUnfOrderLines(
+const UNF_SUPPLIER = {
+  register: [SUPPLIER_ORDERS_REGISTER, SUPPLIER_ORDERS_LABEL],
+  document: [SUPPLIER_ORDER_DOCUMENT, DOCUMENT_LABEL],
+  key: ORDER_KEY,
+  date: "ДатаПоступления",
+  what: "незакрытые заказы поставщикам",
+} as const;
+export const UNF_CUSTOMER = {
+  register: ["AccumulationRegister_ЗаказыПокупателей", "Регистр накопления «Заказы покупателей»"],
+  document: ["Document_ЗаказПокупателя", "Документ «Заказ покупателя»"],
+  key: "ЗаказПокупателя_Key",
+  date: "ДатаОтгрузки",
+  what: "незакрытые заказы покупателей",
+} as const;
+
+export async function readUnfOrderLines(
   conn: Connection,
   warehouses: readonly string[],
+  side: typeof UNF_SUPPLIER | typeof UNF_CUSTOMER = UNF_SUPPLIER,
 ): Promise<SupplierOrderLine[]> {
-  const register = await requireEntity(conn, [SUPPLIER_ORDERS_REGISTER], SUPPLIER_ORDERS_LABEL);
-  const documents = await requireEntity(conn, [SUPPLIER_ORDER_DOCUMENT], DOCUMENT_LABEL);
+  const register = await requireEntity(conn, [side.register[0]], side.register[1]);
+  const documents = await requireEntity(conn, [side.document[0]], side.document[1]);
   const { rows } = await fetchAllForAggregation(
     conn,
     balancePath(register),
     {
-      select: [
-        "ЗаказПоставщику_Key",
-        "Номенклатура_Key",
-        "Характеристика_Key",
-        "Склад_Key",
-        "КоличествоBalance",
-      ],
+      select: [side.key, "Номенклатура_Key", "Характеристика_Key", "Склад_Key", "КоличествоBalance"],
       filter: "КоличествоBalance ne 0",
     },
-    "незакрытые заказы поставщикам",
+    side.what,
   );
   const allowed = warehouses.length ? new Set(warehouses) : undefined;
   const own = rows.filter((r) => {
-    if (!refOf(r["ЗаказПоставщику_Key"])) return false;
+    if (!refOf(r[side.key])) return false;
     if (!allowed) return true;
     const wh = refOf(r["Склад_Key"]);
     return !!wh && allowed.has(normRef(wh));
   });
-  const orderRefs = [...new Set(own.flatMap((r) => refOf(r["ЗаказПоставщику_Key"]) ?? []))];
+  const orderRefs = [...new Set(own.flatMap((r) => refOf(r[side.key]) ?? []))];
   const headers = await readByRefs(conn, documents, orderRefs, [
     "Ref_Key",
     "Number",
     "Date",
     "Контрагент_Key",
-    "ДатаПоступления",
+    side.date,
     "Запасы",
   ]);
   const byRef = new Map([...headers].map(([ref, h]) => [normRef(ref), h] as const));
   return own.map((r) => {
-    const header = byRef.get(normRef(String(r["ЗаказПоставщику_Key"])));
+    const header = byRef.get(normRef(String(r[side.key])));
     const itemRef = refOf(r["Номенклатура_Key"]);
     const characteristicRef = refOf(r["Характеристика_Key"]);
     const lines = ((header?.["Запасы"] as ODataEntity[] | undefined) ?? []).filter(
       (l) =>
-        normRef(String(l["Номенклатура_Key"] ?? "")) === normRef(itemRef ?? "") &&
+        // В заказе покупателя поле составное — без «_Key» (живая Розница 3.0).
+        normRef(String(l["Номенклатура_Key"] ?? l["Номенклатура"] ?? "")) === normRef(itemRef ?? "") &&
         normRef(String(refOf(l["Характеристика_Key"]) ?? "")) === normRef(characteristicRef ?? ""),
     );
     const ordered = lines.reduce((t, l) => t + num(l["Количество"]), 0);
@@ -201,12 +212,11 @@ async function readUnfOrderLines(
     const counterpartyRef = refOf(header?.["Контрагент_Key"]);
     const orderDate = dayOf(header?.["Date"]);
     const expectedDate =
-      lines.map((l) => dayOf(l["ДатаПоступления"])).find((d): d is string => !!d) ??
-      dayOf(header?.["ДатаПоступления"]);
+      lines.map((l) => dayOf(l[side.date])).find((d): d is string => !!d) ?? dayOf(header?.[side.date]);
     const number = header?.["Number"];
     const warehouseRef = refOf(r["Склад_Key"]);
     return {
-      orderRef: String(r["ЗаказПоставщику_Key"]),
+      orderRef: String(r[side.key]),
       ...(typeof number === "string" && number ? { orderNumber: number } : {}),
       ...(orderDate ? { orderDate } : {}),
       ...(counterpartyRef ? { partnerRef: counterpartyRef, counterpartyRef } : {}),

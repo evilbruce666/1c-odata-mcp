@@ -88,6 +88,7 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
   // groups — вместо group, не вместе с ним: список групп проверяют test/stock.test.ts и test/items.test.ts.
   "read.analytics.get_warehouse_stock": { warehouses: [id], groups: undefined },
   "read.analytics.get_open_supplier_orders": { warehouses: [id], partners: [id] },
+  "read.analytics.get_open_customer_orders": { warehouses: [id], partners: [id] },
   // Массив ссылок с минимумом одного элемента — подобрать по имени нельзя.
   "read.analytics.get_last_purchase_prices": { items: [id] },
   "read.analytics.get_sales_register": {
@@ -231,7 +232,7 @@ function valueFor(name: string, s: Schema): unknown {
   if (name === "line") return line;
   if (/Ref$|^ref$/.test(name)) return id;
   if (name === "month") return "2026-09";
-  if (/^(from|date|asOf|incomingDate|arrivalDate)$/.test(name)) return "2026-09-01";
+  if (/^(from|date|asOf|incomingDate|arrivalDate|shipDate)$/.test(name)) return "2026-09-01";
   if (name === "to") return "2026-09-30";
   if (name === "accountNumber") return "40702810000000000001";
   if (name === "bik") return "044525225";
@@ -324,6 +325,7 @@ type Tools = Record<
 const TOOL_SCHEMA: Record<string, FakeSchema> = {
   "read.analytics.get_warehouse_stock": "ut11",
   "read.analytics.get_open_supplier_orders": "ut11",
+  "read.analytics.get_open_customer_orders": "ut11",
   "read.crm.get_deals": "ka26",
   "read.analytics.get_last_purchase_prices": "ut11",
   "read.analytics.get_sales_register": "ut11",

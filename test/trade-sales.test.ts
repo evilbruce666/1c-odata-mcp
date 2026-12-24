@@ -1294,6 +1294,53 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect(row["КодСтроки"]).toBe(1);
   });
 
+  it("признак «по заказам», порядок расчётов и сделка — из заказа; чужой dealRef — отказ", async () => {
+    const s = setup();
+    const order = await postedOrder(s);
+    const deal = "abcdabcd-0000-4000-8000-000000000001";
+    const doc = s.docs.get(order.toLowerCase())!.body;
+    Object.assign(doc, { ПорядокРасчетов: "ПоЗаказам", Сделка_Key: deal });
+    const args = { ...base, orderRef: order, lines: [line(1, 50)] };
+    // Строки не «Отгрузить»: с признаком 1С реализацию не провела бы — сделка есть, признака нет, причина сказана.
+    const early = await s.call(SHIP, args);
+    expect(payloadOf(early)).toMatchObject({ Сделка_Key: deal });
+    expect(payloadOf(early)).not.toHaveProperty("РеализацияПоЗаказам");
+    expect(early.text).toContain("останется в незакрытых");
+    doc["ЭтоЗаказКакСчет"] = true;
+    expect(payloadOf(await s.call(SHIP, args))["РеализацияПоЗаказам"]).toBe(true);
+    doc["ЭтоЗаказКакСчет"] = false;
+    doc["Товары"] = (doc["Товары"] as Record<string, unknown>[]).map((r) => ({
+      ...r,
+      ВариантОбеспечения: "Отгрузить",
+    }));
+    const { preview } = await s.create(SHIP, args);
+    expect(payloadOf(preview)).toMatchObject({
+      РеализацияПоЗаказам: true,
+      ПорядокРасчетов: "ПоЗаказам",
+      Сделка_Key: deal,
+    });
+    const r = await s.call(SHIP, { ...args, dealRef: "abcdabcd-0000-4000-8000-000000000002" });
+    expect(r.text).toContain("сделка берётся из заказа");
+    const plain = await s.create(SHIP, { ...base, lines: [line(1, 50)] });
+    for (const k of ["РеализацияПоЗаказам", "ПорядокРасчетов", "Сделка_Key"])
+      expect(payloadOf(plain.preview)).not.toHaveProperty(k);
+  });
+
+  it("дата отгрузки заказа: строки «Отгрузить» с датой; без неё — прежние строки и подсказка", async () => {
+    const s = setup();
+    const ORDER_TOOL = "write.sales.create_customer_order";
+    const p = await s.call(ORDER_TOOL, { ...base, lines: [line(2, 50)], shipDate: "2026-12-30" });
+    expect(payloadOf(p)).toMatchObject({
+      ДатаОтгрузки: "2026-12-30T00:00:00",
+      Товары: [{ ВариантОбеспечения: "Отгрузить", ДатаОтгрузки: "2026-12-30T00:00:00" }],
+    });
+    const bare = await s.call(ORDER_TOOL, { ...base, lines: [line(2, 50)] });
+    expect((payloadOf(bare)["Товары"] as Record<string, unknown>[])[0]).not.toHaveProperty(
+      "ВариантОбеспечения",
+    );
+    expect(bare.text).toContain("shipDate");
+  });
+
   it("позиции нет в заказе — отказ, ничего не записано", async () => {
     const s = setup();
     const order = await postedOrder(s);

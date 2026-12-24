@@ -234,7 +234,9 @@ export interface SalesInput {
   basisRef?: string | undefined;
   /** Реализация по заказу клиента: строки и шапка получают ссылку на заказ. */
   orderRef?: string | undefined;
-  /** Заказ клиента: сделка (CRM), к которой он относится. */
+  /** Заказ клиента: дата отгрузки — строки сразу в состоянии «Отгрузить». */
+  shipDate?: string | undefined;
+  /** Заказ клиента и продажа без заказа: сделка (CRM). */
   dealRef?: string | undefined;
   basisSet?: string | undefined;
   orgBankAccount?: string | undefined;
@@ -289,12 +291,20 @@ export async function agreementOf(
   );
 }
 
+/** Вариант обеспечения строки заказа, при котором 1С отгружает её по заказу. */
+const TO_SHIP = "Отгрузить";
+
 /** Заказ клиента, который отгружает реализация: строки с кодами, соглашение. */
 interface OrderToShip {
   ref: string;
   agreement: string | undefined;
   /** Договор заказа — договор реализации, если contractRef не задан. */
   contract: string | undefined;
+  /** Порядок расчётов и сделка: 1С переносит их в реализацию (копия рабочей УТ — все 13 реализаций по заказам). */
+  settlement: string | undefined;
+  deal: string | undefined;
+  /** «Заказ как счёт»: 1С не требует, чтобы строки были «к отгрузке». */
+  asInvoice: boolean;
   rows: Row[];
 }
 
@@ -324,6 +334,9 @@ const orderOf = (orderRef: string, doc: Row): OrderToShip => {
     ref: refGuid(orderRef),
     agreement: agreement || undefined,
     contract: refOrEmpty(doc["Договор_Key"]) || undefined,
+    settlement: String(doc["ПорядокРасчетов"] ?? "") || undefined,
+    deal: refOrEmpty(doc["Сделка_Key"]) || undefined,
+    asInvoice: doc["ЭтоЗаказКакСчет"] === true,
     rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
   };
 };
@@ -643,6 +656,29 @@ export async function createTradeSales(
   if (order) {
     head["ЗаказКлиента"] = order.ref;
     head["ЗаказКлиента_Type"] = `StandardODATA.${SALES_DOCS.customerOrder}`;
+    // Без признака «по заказам» 1С пишет продажу саму на себя, и заказ остаётся неотгруженным. С ним она проводит
+    // реализацию, только если строки заказа в состоянии «Отгрузить» (живая УТ 11.5, 24.12.2026; у всех 42 отгруженных
+    // строк рабочей базы так) — кроме заказов «как счёт» (живая КА 2.6).
+    const codes = new Set((head["Товары"] as Row[]).map((r) => String(r["КодСтроки"])));
+    const ready =
+      order.asInvoice ||
+      order.rows
+        .filter((r) => codes.has(String(r["КодСтроки"])))
+        .every((r) => String(r["ВариантОбеспечения"] ?? "").startsWith(TO_SHIP));
+    const fields = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
+    if (ready) {
+      if (fields.has("РеализацияПоЗаказам")) head["РеализацияПоЗаказам"] = true;
+      if (order.settlement && fields.has("ПорядокРасчетов")) head["ПорядокРасчетов"] = order.settlement;
+    } else
+      notes.push(
+        "Строки заказа не в состоянии «Отгрузить», и реализацию по заказу 1С не провела бы: продажа ссылается на заказ, но " +
+          "не закрывает его — он останется в незакрытых. Чтобы закрывала, сначала переведите строки заказа в «Отгрузить» в 1С.",
+      );
+  }
+  if (kind === "shipment" && (order?.deal || input.dealRef)) {
+    if (order?.deal && input.dealRef && low(refGuid(input.dealRef)) !== low(order.deal))
+      refuse("dealRef расходится со сделкой заказа: уберите dealRef — сделка берётся из заказа.");
+    head["Сделка_Key"] = order?.deal ?? (await dealForDocument(conn, input.dealRef!, partner!));
   }
   if (built.Серии) head["Серии"] = built.Серии;
 
@@ -669,6 +705,14 @@ export async function createTradeSales(
   if (kind === "customerOrder") {
     head["Статус"] = input.status ?? "КОбеспечению";
     if (input.dealRef) head["Сделка_Key"] = await dealForDocument(conn, input.dealRef, partner!);
+    if (input.shipDate) {
+      const ship = DAY(input.shipDate);
+      head["ДатаОтгрузки"] = ship;
+      head["Товары"] = built.Товары.map((r) => ({ ...r, ВариантОбеспечения: TO_SHIP, ДатаОтгрузки: ship }));
+    } else
+      notes.push(
+        "Дата отгрузки (shipDate) не указана: строки заказа не «к отгрузке», и реализация по нему заказ не закроет.",
+      );
   }
   if (kind === "supplierOrder") {
     head["Статус"] = input.status ?? "НеСогласован";

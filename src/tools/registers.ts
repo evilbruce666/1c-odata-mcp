@@ -39,7 +39,7 @@ import {
 } from "../odata/inventory.js";
 import { InputError } from "../errors.js";
 import { stockInsteadOfAccounts } from "../odata/stock.js";
-import { readTradeCost, readUnfCost, tradeCostAvailable } from "../odata/trade-cost.js";
+import { readTradeCost, readUnfCost, tradeCostAvailable, preliminaryCloseNote } from "../odata/trade-cost.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { RETAIL_NOT_INCLUDED } from "./sales.js";
 import { callPageStart } from "../odata/call-context.js";
@@ -933,6 +933,14 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
                 : "Расчёт себестоимости не найден: суммы предварительные, до закрытия месяца.") +
               " Количество может отличаться от get_warehouse_stock на товары вне складов (в пути, у комиссионера).",
           );
+        if (cost && !unf) {
+          const preliminary = await preliminaryCloseNote(
+            conn,
+            cost.lastCalc ? `${cost.lastCalc.slice(0, 7)}-01` : undefined,
+            asOf,
+          );
+          if (preliminary) notes.push(preliminary);
+        }
         if (noItem.length) {
           notes.push(
             "В totalAmount входит withoutNomenclature: сумма строк без номенклатуры в субконто (она не ведётся на счёте, как на 41.12, или не заполнена).",
