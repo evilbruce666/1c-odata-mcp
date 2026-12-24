@@ -162,6 +162,14 @@ describe("пароль не в настройках", () => {
     expect(sent).toEqual([basic("старый"), basic(GOOD)]);
   });
 
+  it("запросы в очереди не отправляют пароль, отвергнутый, пока они ждали", async () => {
+    const { store } = memoryStore({ [ACCOUNT]: "старый" });
+    const client = connect({ store }, { ...BASE, ODATA_MAX_CONCURRENT_REQUESTS: "1" });
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => read(client)));
+    expect(results.every((r) => r.status === "rejected")).toBe(true);
+    expect(sent).toEqual([basic("старый")]);
+  });
+
   it("вызов не дождался окна: подсказка, а введённое позже достаётся следующему вызову", async () => {
     let answer!: (p: string) => void;
     let opened = 0;
@@ -288,6 +296,14 @@ describe("пароль уходит из файла, остальное не м�
     const e = file(".env", text);
     expect(() => removePasswords(e, ".env", ["ODATA_PASSWORD"])).toThrow(/не изменён/);
     expect(readFileSync(e, "utf8")).toBe(text);
+  });
+
+  it("файл не в UTF-8 не переписывается", () => {
+    const path = join(dir, "cp.env");
+    const bytes = Buffer.concat([Buffer.from([0x23, 0xef, 0xf0, 0x0a]), Buffer.from("ODATA_PASSWORD=p\n")]);
+    writeFileSync(path, bytes);
+    expect(() => removePasswords(path, ".env", ["ODATA_PASSWORD"])).toThrow(/не изменён/);
+    expect(readFileSync(path).equals(bytes)).toBe(true);
   });
 
   it("подстановка приложения — не открытый пароль; битый файл пропускается", () => {
@@ -446,6 +462,32 @@ describe("команды login, logout, migrate", () => {
     expect(c.text()).toContain("Пропущено");
     expect(c.text()).not.toMatch(/старый|секрет/);
     expect(data.get(ACCOUNT)).toBe(GOOD);
+  });
+
+  // Ревью 24.12: HTTP-сервер без пароля в настройках не запускается, а --check сам советовал перенос.
+  it("migrate и --check: запись HTTP-сервера не трогают и переноса не советуют", async () => {
+    const text = `MCP_TRANSPORT=http\nMCP_HTTP_TOKEN=${"x".repeat(32)}\nODATA_BASE_URL=${URL_1C}\nODATA_USERNAME=u\nODATA_PASSWORD=p\n`;
+    const path = file(".env", text);
+    const c = cli();
+    await c.run(["migrate", "--yes", "--config", path]);
+    expect(c.text()).toContain("MCP_TRANSPORT=http пропущена");
+    expect(readFileSync(path, "utf8")).toBe(text);
+    const out: string[] = [];
+    await runCheck(["--check", "--config", path], {}, (l) => out.push(l));
+    expect(out.join("\n")).not.toContain("migrate");
+  });
+
+  it("migrate: пароль есть, а файл не разобран — сказано и код 1, а не «паролей нет»", async () => {
+    const inline = file(
+      "config.toml",
+      '[mcp_servers.1c-odata]\ncommand = "npx"\nenv = { ODATA_PASSWORD = "p" }\n',
+    );
+    const commented = file("mcp.json", `// мой\n${json(GOOD)}`);
+    const c = cli({ configs: [inline, commented] });
+    expect(await c.run(["migrate", "--yes"])).toBe(1);
+    expect(c.text()).toContain(`Не разобрано: ${inline}`);
+    expect(c.text()).toContain(`Не разобрано: ${commented}`);
+    expect(c.text()).not.toContain("не найдено");
   });
 
   it("migrate: нечего переносить — 0, опечатка в пути — ошибка", async () => {

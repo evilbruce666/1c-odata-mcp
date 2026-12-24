@@ -21,7 +21,10 @@ const isLiteral = (value: string | undefined): value is string => !!value && !va
 
 /** Переменные с паролем, записанным открытым текстом. */
 export const plainPasswords = (env: Env): string[] =>
-  Object.keys(env).filter((key) => PASSWORD_KEY.test(key) && isLiteral(env[key]));
+  // Серверу по HTTP хранилище недоступно, без пароля в настройках он не запустится: его пароль не переносим.
+  env.MCP_TRANSPORT?.trim() === "http"
+    ? []
+    : Object.keys(env).filter((key) => PASSWORD_KEY.test(key) && isLiteral(env[key]));
 
 const expandHome = (path: string) => (/^~(?=$|[/\\])/.test(path) ? join(homedir(), path.slice(1)) : path);
 
@@ -188,6 +191,8 @@ export function removePasswords(given: string, entry: string, keys: readonly str
   const path = realpathSync(expandHome(given));
   const kind = kindOf(path);
   const original = read(path);
+  // Файл не в UTF-8 (комментарий в cp1251) при записи испортился бы необратимо.
+  if (!Buffer.from(original, "utf8").equals(readFileSync(path))) throw cannotEdit(path);
   let text: string | undefined = original;
   for (const key of keys) {
     text = cut(text, kind, entry, key);
@@ -228,6 +233,25 @@ export interface PlainEntry extends ConfigEntry {
   path: string;
   keys: string[];
 }
+/** Файлы, где пароль, похоже, есть, а разобрать их не вышло: молчать о них нельзя. */
+export function unreadablePasswords(paths: readonly string[] = knownConfigs()): string[] {
+  return paths.filter((path) => {
+    let text: string;
+    try {
+      text = read(expandHome(path));
+    } catch {
+      return false;
+    }
+    const mentioned = new Set(text.match(/ODATA_(?:DB_\w+_)?PASSWORD(?!\w)/g) ?? []);
+    try {
+      const seen = readClientConfig(path).flatMap((e) => Object.keys(e.env));
+      return [...mentioned].some((key) => !seen.includes(key));
+    } catch {
+      return mentioned.size > 0;
+    }
+  });
+}
+
 /** Записи с паролем открытым текстом. Файлы, которых нет или которые не разбираются, пропускаются. */
 export function findPlainPasswords(paths: readonly string[] = knownConfigs()): PlainEntry[] {
   return paths.flatMap((path) => {

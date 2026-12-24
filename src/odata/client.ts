@@ -204,13 +204,16 @@ export class ODataClient {
     // Отмена и лимит вызова — только чтению: обрыв отправленной записи оставил бы неизвестный исход.
     const signal = READ_METHODS.has(method) ? callSignal() : undefined;
 
-    const authorization = await this.authorization();
-
     let lastErr: ODataError | undefined;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (signal?.aborted) throw callAbortError();
       // Место под HTTP — до тайм-аута запроса: ожидание места в тайм-аут 1С не входит.
       const release = await this.acquire(signal);
+      // Пароль — после ожидания места и на каждой попытке: отвергнутый, пока запрос стоял в очереди, не уйдёт.
+      const authorization = await this.authorization().catch((e: unknown) => {
+        release();
+        throw e;
+      });
       const controller = new AbortController();
       // Запись не повторяется, и долгое проведение не должно упираться в таймаут чтения (ODATA_WRITE_TIMEOUT_MS).
       const timeoutMs = READ_METHODS.has(method)
@@ -464,8 +467,11 @@ export class ODataClient {
     const url = this.url(path);
     const signal = callSignal();
     if (signal?.aborted) throw callAbortError();
-    const authorization = await this.authorization();
     const release = await this.acquire(signal);
+    const authorization = await this.authorization().catch((e: unknown) => {
+      release();
+      throw e;
+    });
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
     try {

@@ -663,6 +663,10 @@ async function closeDeal(
   }
   const start = dayOf(deal["ДатаНачала"]);
   if (start && date < start) refuse(`Дата ${date} раньше начала сделки (${start}).`);
+  const open = (await readHistory(conn, [ref]))
+    .get(ref)!
+    .find((r) => r.result === OPEN && r.from && r.from > date);
+  if (open) refuse(`Дата ${date} раньше начала текущего этапа (${open.from}).`);
   let reason: { ref: string; name: string } | undefined;
   if (close === "lost" && (await conn.available()).has(LOSS_REASONS)) {
     const { rows } = await fetchAll<ODataEntity>(

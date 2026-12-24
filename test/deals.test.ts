@@ -350,6 +350,11 @@ describe("move_deal", () => {
     ["этап и закрытие вместе", { dealRef: DEAL, stage: "Сварка", close: "won" }, "одно из двух"],
     ["проигрыш без причины", { dealRef: DEAL, close: "lost" }, "«Дорого»"],
     ["другой итог закрытой", { dealRef: WON, close: "lost", lossReason: "Дорого" }, "с другим итогом"],
+    [
+      "закрытие раньше начала этапа",
+      { dealRef: DEAL, close: "won", date: "2026-12-10" },
+      "раньше начала текущего",
+    ],
     ["нет такой сделки", { dealRef: g("a", 9), stage: "Сварка" }, "не найдена"],
   ])("отказ без записи: %s", async (_, args, text) => {
     const s = setup();

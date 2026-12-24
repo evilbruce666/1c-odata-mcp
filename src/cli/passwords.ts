@@ -4,7 +4,12 @@
  */
 import { createInterface } from "node:readline/promises";
 import { parseConfig, type ConnectionConfig } from "../config/env.js";
-import { findPlainPasswords, knownConfigs, readClientConfig } from "../secrets/client-config.js";
+import {
+  findPlainPasswords,
+  knownConfigs,
+  readClientConfig,
+  unreadablePasswords,
+} from "../secrets/client-config.js";
 import { systemDialogs } from "../secrets/dialog.js";
 import { moveEntry, plainConnections } from "../secrets/migrate.js";
 import { accountOf, systemStore, type SecretStore } from "../secrets/store.js";
@@ -139,7 +144,17 @@ async function logout(args: readonly string[], env: Env, io: PasswordCliIo, stor
 async function migrate(args: readonly string[], io: PasswordCliIo, store: SecretStore) {
   const path = option(args, "--config");
   // Указанный файл читаем строго: опечатка в пути должна быть ошибкой, а не «паролей нет».
-  if (path) readClientConfig(path);
+  if (path) {
+    if (readClientConfig(path).some((e) => e.env.MCP_TRANSPORT?.trim() === "http"))
+      io.print(
+        "Запись с MCP_TRANSPORT=http пропущена: серверу по сети хранилище недоступно, пароль ему нужен в настройках.",
+      );
+  }
+  const unread = unreadablePasswords(path ? [path] : io.configs);
+  for (const file of unread)
+    io.print(
+      `Не разобрано: ${file}. Пароль там, похоже, есть, но перенести его можно только вручную: login, затем удалить строку.`,
+    );
   const entries = findPlainPasswords(path ? [path] : io.configs).filter((e) => {
     try {
       return plainConnections(e).length > 0;
@@ -152,6 +167,7 @@ async function migrate(args: readonly string[], io: PasswordCliIo, store: Secret
     }
   });
   if (!entries.length) {
+    if (unread.length) return false;
     io.print("Паролей 1С открытым текстом в настройках приложений не найдено, переносить нечего.");
     if (!path) io.print("Если настройки лежат в другом файле, укажите его: --config <путь>");
     return true;
