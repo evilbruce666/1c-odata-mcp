@@ -69,6 +69,10 @@ async function hasBpAgents(conn: Connection): Promise<boolean> {
   return meta.has(BP_REPORT) && meta.has(`${BP_SALE}_${BP_ROWS}`);
 }
 
+/** Сумма строки с НДС: в документе «без НДС в цене» он лежит отдельно, а отчёт комитенту — всегда с НДС. */
+const gross = (doc: ODataEntity, r: ODataEntity): number =>
+  cents(r["Сумма"]) + (doc["СуммаВключаетНДС"] === false ? cents(r["СуммаНДС"]) : 0);
+
 interface Pending {
   lots: Lot[];
   notes: string[];
@@ -80,14 +84,14 @@ async function bpPending(conn: Connection, org: string | undefined, to?: string)
   const until = to ? `Date le datetime'${to}T23:59:59'` : undefined;
   const sales = (
     await fetchAllForAggregation(conn, BP_SALE, {
-      select: ["Ref_Key", "Number", "Date", "Контрагент_Key", "Организация_Key", BP_ROWS],
+      select: ["Ref_Key", "Number", "Date", "Контрагент_Key", "Организация_Key", "СуммаВключаетНДС", BP_ROWS],
       filter: and("Posted eq true", "ВидОперации eq 'ПродажаКомиссия'", own, until),
       orderby: "Date",
     })
   ).rows.filter((d) => ((d[BP_ROWS] as unknown[] | undefined) ?? []).length);
   const reports = (
     await fetchAllForAggregation(conn, BP_REPORT, {
-      select: ["Ref_Key", "Контрагент_Key", "Товары"],
+      select: ["Ref_Key", "Контрагент_Key", "СуммаВключаетНДС", "Товары"],
       // Отчёт позже даты закрывает продажу до неё, поэтому отчёты берутся все.
       filter: and("Posted eq true", own),
     })
@@ -99,13 +103,13 @@ async function bpPending(conn: Connection, org: string | undefined, to?: string)
     for (const r of (d["Товары"] as ODataEntity[] | undefined) ?? []) {
       const sale = key(r["ДокументРасчетов"]);
       if (!sale) {
-        unlinked += cents(r["Сумма"]);
+        unlinked += gross(d, r);
         continue;
       }
       const k = `${sale} ${key(d["Контрагент_Key"])}`;
       const byItem = reported.get(k) ?? new Map<string, number>();
       const item = key(r["Номенклатура_Key"]);
-      byItem.set(item, (byItem.get(item) ?? 0) + cents(r["Сумма"]));
+      byItem.set(item, (byItem.get(item) ?? 0) + gross(d, r));
       reported.set(k, byItem);
     }
   const lots: Lot[] = [];
@@ -122,7 +126,7 @@ async function bpPending(conn: Connection, org: string | undefined, to?: string)
       const open: Array<{ rows: ODataEntity[]; item: string; left: number; whole: boolean }> = [];
       for (const [k, rows] of own) {
         const item = k.split(" ")[1]!;
-        const sold = rows.reduce((t, r) => t + cents(r["Сумма"]), 0);
+        const sold = rows.reduce((t, r) => t + gross(sale, r), 0);
         const got = done.get(item) ?? 0;
         done.set(item, Math.max(0, got - sold));
         if (sold > got) open.push({ rows, item, left: sold - got, whole: !got });
@@ -146,7 +150,7 @@ async function bpPending(conn: Connection, org: string | undefined, to?: string)
             principal,
             item: o.item,
             quantity: o.whole ? num(row["Количество"]) : 0,
-            amount: o.whole ? num(row["Сумма"]) : o.left / 100,
+            amount: o.whole ? gross(sale, row) / 100 : o.left / 100,
             sale,
             row,
             partial: !o.whole,
@@ -166,14 +170,51 @@ async function bpPending(conn: Connection, org: string | undefined, to?: string)
   return { lots, notes };
 }
 
-/** УТ, КА, ERP: остатки двух регистров «к оформлению» — на конец дня to или на сейчас. */
+const MEASURES = ["КоличествоBalance", "СуммаВыручкиBalance"] as const;
+/** Измерения строки остатка одной строкой: по ним сопоставляются остатки двух дат и движения. */
+const dims = (r: ODataEntity, names: readonly string[]) => names.map((k) => String(r[k] ?? "")).join(" ");
+
+/**
+ * Остаток «к оформлению». На дату to — проданное по этот день и не отчитанное до сих пор, как в Бухгалтерии: отчёт за
+ * ноябрь от 5 декабря ноябрьский остаток регистра не уменьшает, но продажи уже закрыл. Поэтому из остатка на дату
+ * вычитаются списания после неё, и он не больше остатка на сейчас.
+ */
+async function toReport(conn: Connection, register: string, to: string | undefined): Promise<ODataEntity[]> {
+  const read = async (path: string, filter?: string) =>
+    (await fetchAllForAggregation(conn, path, filter ? { filter } : {})).rows;
+  const now = await read(balancePath(register));
+  if (!to) return now;
+  const then = await read(balancePath(register, to));
+  const names = Object.keys(then[0] ?? {}).filter((k) => !/Balance$|_Type$|@/.test(k));
+  const later = new Map<string, [number, number]>();
+  const records = `${register}_RecordType`;
+  if (then.length && (await conn.available()).has(records))
+    for (const r of await read(records, `Period gt datetime'${to}T23:59:59' and Active eq true`)) {
+      if (r["RecordType"] !== "Expense") continue;
+      const [q, s] = later.get(dims(r, names)) ?? [0, 0];
+      later.set(dims(r, names), [q + num(r["Количество"]), s + num(r["СуммаВыручки"])]);
+    }
+  const current = new Map(now.map((r) => [dims(r, names), r]));
+  return then.map((r) => {
+    const k = dims(r, names);
+    const left = MEASURES.map((m, i) => {
+      const [was, is] = [num(r[m]), num(current.get(k)?.[m])];
+      if (was <= 0) return Math.min(0, Math.max(was, is));
+      return Math.max(0, Math.min(was - (later.get(k)?.[i] ?? 0), is));
+    });
+    return { ...r, КоличествоBalance: round3(left[0]!), СуммаВыручкиBalance: round2(left[1]!) };
+  });
+}
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** УТ, КА, ERP: остатки двух регистров «к оформлению» — по проданному на конец дня to или на сейчас. */
 async function tradePending(conn: Connection, org: string | undefined, to?: string): Promise<Pending> {
   const available = await conn.available();
   const lots: Lot[] = [];
   const notes: string[] = [];
   const read = async (register: string) => {
     if (!available.has(register)) return [];
-    const { rows } = await fetchAllForAggregation(conn, balancePath(register, to), {});
+    const rows = await toReport(conn, register, to);
     return rows.filter((r) => !org || key(r["Организация_Key"]) === normRef(org));
   };
   const services = await read(SERVICES);
@@ -366,17 +407,19 @@ interface ReportInput {
   lines?: ReadonlyArray<ReportLine> | undefined;
 }
 
-/** Вознаграждение по строкам: процент — от каждой строки, сумма — пропорционально; копейки остатка — в последнюю. */
+/** Вознаграждение по строкам: процент — от каждой строки, сумма — пропорционально; округление расходится по строкам. */
 export function splitReward(
   amounts: readonly number[],
   o: { percent?: number | undefined; amount?: number | undefined },
 ): number[] {
   if (o.amount === undefined) return amounts.map((a) => round2((a * (o.percent ?? 0)) / 100));
-  const total = amounts.reduce((t, a) => t + a, 0);
-  let left = cents(o.amount);
-  return amounts.map((a, i) => {
-    const part = i === amounts.length - 1 ? left : Math.round((cents(o.amount) * a) / total);
-    left -= part;
+  // Нарастающим итогом: каждая строка отличается от своей доли не больше чем на копейку, сумма — точная.
+  const total = amounts.reduce((t, a) => t + cents(a), 0);
+  let [sum, given] = [0, 0];
+  return amounts.map((a) => {
+    sum += cents(a);
+    const part = Math.round((cents(o.amount) * sum) / total) - given;
+    given += part;
     return part / 100;
   });
 }
@@ -387,7 +430,7 @@ async function createReport(conn: Connection, a: ReportInput, confirm: boolean):
     refuse("Укажите одно из двух: rewardPercent или rewardAmount.");
   const org = await resolveOrgRef(conn, a.organization);
   const principal = await principalOf(conn, a.principalRef);
-  const to = a.to ?? a.date;
+  const to = a.to ?? a.date?.slice(0, 10);
   const { lots: all } = await pendingLots(conn, org, to);
   let lots = all.filter(
     (l) =>
@@ -406,7 +449,6 @@ async function createReport(conn: Connection, a: ReportInput, confirm: boolean):
     refuse(
       `У «${principal.name}» нет продаж без отчёта${to ? ` на ${to}` : ""}: список — read.analytics.get_commission_pending.`,
     );
-  if (lots.length > MAX_LINES) refuse(`Строк ${lots.length}, больше ${MAX_LINES}: сузьте период (to).`);
   if (a.lines) {
     if (principal.partner)
       refuse(
@@ -415,8 +457,20 @@ async function createReport(conn: Connection, a: ReportInput, confirm: boolean):
     const own = a.lines.filter((l) => l.reward !== undefined).length;
     if (own && (own !== a.lines.length || a.rewardPercent !== undefined || a.rewardAmount !== undefined))
       refuse("reward указывают во всех строках lines сразу и без rewardPercent и rewardAmount.");
-    lots = a.lines.map((line, i) => pickLot(lots, line, i));
+    // Каждая продажа — одной строкой: две части сверялись бы с одним и тем же остатком и вместе превысили бы его.
+    const taken = new Set<Lot>();
+    lots = a.lines.map((line, i) => {
+      const lot = findLot(lots, line, i);
+      if (taken.has(lot))
+        refuse(`Строка ${i + 1}: эта продажа уже есть в lines — сложите суммы и укажите её один раз.`);
+      taken.add(lot);
+      return partOf(lot, line, i);
+    });
   }
+  if (lots.length > MAX_LINES)
+    refuse(`Строк ${lots.length}, больше ${MAX_LINES}: сузьте период (to) или выберите продажи (lines).`);
+  const draft = await openDraft(conn, org, principal);
+  if (draft) notes.push(draft);
   return principal.partner
     ? tradeReport(
         conn,
@@ -427,8 +481,35 @@ async function createReport(conn: Connection, a: ReportInput, confirm: boolean):
     : bpReport(conn, a, { org, principal, lots, notes }, confirm);
 }
 
-/** Строка отчёта по выбранной продаже: вся или часть (отчёт по мере оплаты покупателем). */
-function pickLot(lots: readonly Lot[], line: ReportLine, i: number): Lot {
+/** Непроведённый отчёт того же комитента: остаток он не уменьшает, и те же продажи попали бы в оба. */
+async function openDraft(
+  conn: Connection,
+  org: string,
+  principal: { ref: string },
+): Promise<string | undefined> {
+  const set = (await tradeWriting(conn)) ? TRADE_REPORT : BP_REPORT;
+  if (!(await conn.available()).has(set)) return undefined;
+  const { value } = await conn.client.getCollection<ODataEntity>(
+    `${set}${buildQuery({
+      select: ["Ref_Key", "Number", "Date"],
+      filter: and(
+        "Posted eq false",
+        "DeletionMark eq false",
+        `Организация_Key eq ${odataGuid(org)}`,
+        `Контрагент_Key eq ${odataGuid(principal.ref)}`,
+      ),
+      orderby: "Date desc",
+      top: 1,
+    })}`,
+  );
+  const d = value[0];
+  return d
+    ? `ВНИМАНИЕ: у этого комитента уже есть непроведённый отчёт № ${String(d["Number"]).trim()} от ${dayOf(d["Date"])}: в нём могут быть те же продажи. Проведите его или пометьте на удаление, прежде чем создавать новый.`
+    : undefined;
+}
+
+/** Продажа, которую назвали в lines. */
+function findLot(lots: readonly Lot[], line: ReportLine, i: number): Lot {
   const [sale, item] = [normRef(line.saleRef), line.itemRef && normRef(line.itemRef)];
   const found = lots.filter((l) => key(l.sale!["Ref_Key"]) === sale && (!item || l.item === item));
   const where = `Строка ${i + 1}`;
@@ -437,7 +518,12 @@ function pickLot(lots: readonly Lot[], line: ReportLine, i: number): Lot {
     return refuse(
       `${where}: в продаже несколько услуг комитента без отчёта — укажите itemRef (или одинаковые строки не выбирайте по одной): ${found.map((l) => `${l.item} — ${l.amount}`).join(", ")}.`,
     );
-  const lot = found[0]!;
+  return found[0]!;
+}
+
+/** Вся продажа или часть (отчёт по мере оплаты покупателем). */
+function partOf(lot: Lot, line: ReportLine, i: number): Lot {
+  const where = `Строка ${i + 1}`;
   if (line.amount === undefined || cents(line.amount) === cents(lot.amount)) return lot;
   if (cents(line.amount) > cents(lot.amount))
     return refuse(`${where}: сумма ${line.amount} больше остатка ${lot.amount}.`);
@@ -534,11 +620,14 @@ async function bpReport(conn: Connection, a: ReportInput, b: Built, confirm: boo
     Коэффициент: 1,
     // Количество — как в строке продажи: в рабочей базе его часто не заполняют.
     Количество: l.quantity,
-    Цена: l.partial ? l.amount : num(l.row!["Цена"]),
+    Цена:
+      l.partial || l.sale!["СуммаВключаетНДС"] === false
+        ? round2(l.amount / (l.quantity || 1))
+        : num(l.row!["Цена"]),
     Сумма: l.amount,
     СтавкаНДС: l.row!["СтавкаНДС"],
     ...(l.row!["СуммаНДС"]
-      ? { СуммаНДС: round2((num(l.row!["СуммаНДС"]) * l.amount) / num(l.row!["Сумма"])) }
+      ? { СуммаНДС: round2((num(l.row!["СуммаНДС"]) * cents(l.amount)) / gross(l.sale!, l.row!)) }
       : {}),
     СуммаВознаграждения: rewards[i],
     Покупатель_Key: key(l.sale!["Контрагент_Key"]),
@@ -744,13 +833,15 @@ export function registerCommissionTools(server: McpServer, ctx: ServerContext): 
         "(principals — сумма, число строк) и по строкам (items). Бухгалтерия — реализации с таблицей «Агентские услуги» " +
         "против «Отчётов комитенту», по ссылке строки отчёта на продажу; oldestSale — самая ранняя такая продажа, partial — часть уже в отчётах, сумма — остаток. " +
         "Управление торговлей, КА и ERP — остатки регистров «к оформлению»: kind=services — услуги принципалов, " +
-        "goods — товары на комиссии. to — на конец этого дня. Оформить отчёт — write.sales.create_commission_report. " +
+        "goods — товары на комиссии. to — проданное по этот день и до сих пор не отчитанное. Оформить отчёт — write.sales.create_commission_report. " +
         "Долг перед комитентом по деньгам — get_partner_settlements (УТ) или get_reconciliation. В Рознице — отказ.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
         principalRef: z.string().trim().min(1).optional().describe("Ref_Key контрагента-комитента"),
-        to: dayField.optional().describe("На конец дня YYYY-MM-DD (по умолчанию — сейчас)"),
+        to: dayField
+          .optional()
+          .describe("Продажи по этот день включительно, YYYY-MM-DD (по умолчанию — все)"),
         limit: z.number().int().positive().max(1000).default(200).describe("Сколько строк вернуть"),
       }),
       outputSchema: commissionPendingResultSchema,

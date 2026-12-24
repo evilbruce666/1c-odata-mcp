@@ -641,7 +641,7 @@ async function createGoodsDoc(
     СуммаДокумента: rowsTotal(rows),
     Товары: rows,
   });
-  return createOrPreview(conn, entitySet, withInvoiceLink(payload, "Товары", p.invoiceKey), confirm);
+  return createOrPreview(conn, entitySet, withInvoiceLink(payload, p.invoiceKey), confirm);
 }
 
 /**
@@ -766,19 +766,18 @@ async function invoiceLinkOf(
   return guid;
 }
 const INVOICE_LINK = "СчетНаОплатуПокупателю_Key";
-/** Ссылка на счёт — в шапку и в каждую строку. */
+/** Ссылка на счёт — в шапку и в каждую строку тех таблиц, которые есть в документе. */
 function withInvoiceLink(
   payload: Record<string, unknown>,
-  section: Section,
   invoiceKey: string | undefined,
 ): Record<string, unknown> {
   if (!invoiceKey) return payload;
-  const rows = payload[section] as Array<Record<string, unknown>>;
-  return {
-    ...payload,
-    [INVOICE_LINK]: invoiceKey,
-    [section]: rows.map((r) => ({ ...r, [INVOICE_LINK]: invoiceKey })),
-  };
+  const linked = { ...payload, [INVOICE_LINK]: invoiceKey };
+  for (const section of ["Товары", "Услуги", AGENT_SECTION]) {
+    const rows = payload[section] as Array<Record<string, unknown>> | undefined;
+    if (rows) Object.assign(linked, { [section]: rows.map((r) => ({ ...r, [INVOICE_LINK]: invoiceKey })) });
+  }
+  return linked;
 }
 
 /**
@@ -6650,6 +6649,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const org = await resolveOrg(conn, organization);
         const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
         const own = lines.filter((l) => !l.principalRef);
+        // С другим видом операции отчёт комитенту эту продажу не увидит.
+        if (own.length < lines.length && operationKind && operationKind !== "ПродажаКомиссия")
+          return fail(
+            "Акт с услугами комитентов — всегда с видом операции «ПродажаКомиссия»: уберите operationKind. Ничего не записано.",
+          );
         const agent = await agentServiceRows(
           conn,
           set,
@@ -6672,7 +6676,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Date: await docDate(conn, date),
           Posted: false,
           ВидОперации: agent.length
-            ? (operationKind ?? "ПродажаКомиссия")
+            ? "ПродажаКомиссия"
             : configuredOperationKind(conn.cfg, "salesAct", operationKind),
           Организация_Key: org.key,
           Контрагент_Key: counterpartyRef,
@@ -6685,7 +6689,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ...(agent.length ? { [AGENT_SECTION]: agent } : {}),
         });
         const invoiceKey = await invoiceLinkOf(conn, set, invoiceRef, org.key, counterpartyRef);
-        return createOrPreview(conn, set, withInvoiceLink(payload, "Услуги", invoiceKey), confirm);
+        return createOrPreview(conn, set, withInvoiceLink(payload, invoiceKey), confirm);
       }),
   );
 

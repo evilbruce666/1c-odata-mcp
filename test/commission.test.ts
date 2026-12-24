@@ -159,6 +159,17 @@ describe("Бухгалтерия: отчёт комитенту", () => {
     [{ principalRef: PR, lines: [{ saleRef: g("f", 3), amount: 400 }] }, "больше остатка"],
     [{ principalRef: PR, lines: [{ saleRef: g("f", 1) }] }, "нечего отчитывать"],
     [{ principalRef: PR, lines: [{ saleRef: g("f", 2) }] }, "укажите itemRef"],
+    [{ principalRef: PR, lines: [{ saleRef: g("f", 3) }, { saleRef: g("f", 3) }] }, "уже есть в lines"],
+    [
+      {
+        principalRef: PR,
+        lines: [
+          { saleRef: g("f", 3), amount: 200 },
+          { saleRef: g("f", 3).toUpperCase(), itemRef: SRV, amount: 200 },
+        ],
+      },
+      "уже есть в lines",
+    ],
     [{ principalRef: PR2 }, "в договоре процента нет"],
     [{ principalRef: g("e", 9) }, "не найден"],
   ])("отказ без записи: %j", async (args, text) => {
@@ -169,8 +180,39 @@ describe("Бухгалтерия: отчёт комитенту", () => {
     expect(s.writes).toEqual([]);
   });
 
+  it("цена без НДС: в отчёт идёт сумма с НДС, и ею же продажа закрыта", async () => {
+    const s = bp();
+    const r = { ...row(PR, C1, SRV, 100), СтавкаНДС: "НДС20", СуммаНДС: 20 };
+    s.db[SALE] = [{ ...sale(1, "2026-12-01", [r]), СуммаВключаетНДС: false }];
+    s.db[REPORT] = [];
+    const args = { principalRef: PR, rewardServiceRef: FEE };
+    s.db["ChartOfAccounts_Хозрасчетный"] = ["62.01", "76.09", "90.01.1", "90.03"].map((Code, i) => ({
+      Ref_Key: g("7", i + 1),
+      Code,
+      DeletionMark: false,
+    }));
+    const p = await s.call(CREATE, args);
+    expect(p.payload, p.text).toMatchObject({ СуммаДокумента: 120, СуммаВключаетНДС: true });
+    expect(p.payload["Товары"]![0]).toMatchObject({ Цена: 120, Сумма: 120, СуммаНДС: 20 });
+    s.db[REPORT] = [report(PR, [[1, SRV, 120]])];
+    expect((await s.call(PENDING, {})).sc["count"]).toBe(0);
+  });
+
+  it("непроведённый отчёт того же комитента — предупреждение; проведённый и помеченный — нет", async () => {
+    const s = bp();
+    expect((await s.call(CREATE, { principalRef: PR })).notes).not.toContain("ВНИМАНИЕ");
+    const draft = { ...report(PR, [[3, SRV, 1]]), Number: "00-9", Posted: false, DeletionMark: false };
+    s.db[REPORT]!.push(draft);
+    expect((await s.call(CREATE, { principalRef: PR })).notes).toContain("непроведённый отчёт № 00-9");
+    draft.DeletionMark = true;
+    expect((await s.call(CREATE, { principalRef: PR })).notes).not.toContain("ВНИМАНИЕ");
+  });
+
   it("вознаграждение: сумма делится по строкам без потери копейки", () => {
-    expect(splitReward([100, 100, 100], { amount: 10 })).toEqual([3.33, 3.33, 3.34]);
+    expect(splitReward([100, 100, 100], { amount: 10 })).toEqual([3.33, 3.34, 3.33]);
+    const many = splitReward(new Array(1000).fill(10), { amount: 5 });
+    expect(many.every((n) => n === 0 || n === 0.01)).toBe(true);
+    expect(Math.round(many.reduce((t, n) => t + n, 0) * 100)).toBe(500);
     expect(splitReward([100, 200], { amount: -1 })).toEqual([-0.33, -0.67]);
     expect(splitReward([333.33], { percent: 10 })).toEqual([33.33]);
   });
@@ -200,6 +242,28 @@ describe("Бухгалтерия: акт со строками комитент�
       }),
     ]);
     expect(fake.violations).toEqual([]);
+  });
+  it("счёт на оплату: только услуги комитента и вперемешку — ссылка в шапке и в каждой строке", async () => {
+    const s = bp();
+    const LINK = "СчетНаОплатуПокупателю_Key";
+    const invoice = g("9", 50);
+    s.db["Document_СчетНаОплатуПокупателю"] = [
+      { Ref_Key: invoice, Организация_Key: ORG, Контрагент_Key: BUYER, DeletionMark: false },
+    ];
+    const agent = { ...line, principalRef: PR, principalContractRef: C1 };
+    for (const lines of [[agent], [line, agent]]) {
+      const p = await s.call(ACT, { counterpartyRef: BUYER, invoiceRef: invoice, lines });
+      expect(p.isError, p.text).toBe(false);
+      expect(p.payload[LINK]).toBe(invoice);
+      const rows = [...(p.payload["Услуги"] ?? []), ...p.payload["АгентскиеУслуги"]!];
+      expect(rows.map((r) => r[LINK])).toEqual(lines.map(() => invoice));
+    }
+    expect(s.fake.violations).toEqual([]);
+  });
+  it("другой вид операции — отказ: отчёт такую продажу не увидит", async () => {
+    const agent = { ...line, principalRef: PR, principalContractRef: C1 };
+    const p = await bp().call(ACT, { counterpartyRef: BUYER, operationKind: "Услуги", lines: [agent] });
+    expect(p.text).toContain("уберите operationKind");
   });
   it("без строк комитентов акт прежний", async () => {
     const p = await bp().call(ACT, { counterpartyRef: BUYER, lines: [line] });
@@ -238,7 +302,13 @@ const bal = (k: string, q: number, s: number, extra: Row = {}): Row => ({
   СуммаВыручкиBalance: s,
   ...extra,
 });
-const trade = (schema: "ut11" | "ka26", services: Row[], goods: Row[] = []) =>
+const trade = (
+  schema: "ut11" | "ka26",
+  services: Row[],
+  goods: Row[] = [],
+  /** Остаток на прошлую дату и списания после неё. */
+  past?: { then: Row[]; later: Row[] },
+) =>
   mini1C(
     schema,
     {
@@ -260,8 +330,13 @@ const trade = (schema: "ut11" | "ka26", services: Row[], goods: Row[] = []) =>
       Catalog_ВидыЗапасов: [{ Ref_Key: VID, ВладелецТовара: PARTNER, Соглашение_Key: EMPTY }],
       Catalog_СтавкиНДС: [{ Ref_Key: NOVAT, Description: "Без НДС", DeletionMark: false }],
       Catalog_Валюты: [{ Ref_Key: RUB, Description: "RUB", Code: "643", DeletionMark: false }],
+      ...(past ? { [`${SERVICES}_RecordType`]: past.later } : {}),
     },
-    { [`${SERVICES}/Balance`]: services, [`${GOODS}/Balance`]: goods },
+    {
+      [`${SERVICES}/Balance`]: services,
+      [`${GOODS}/Balance`]: goods,
+      ...(past ? { [`${SERVICES}/Balance@Period`]: past.then } : {}),
+    },
   );
 
 describe.each(["ut11", "ka26"] as const)("%s: отчёт принципалу", (schema) => {
@@ -285,6 +360,34 @@ describe.each(["ut11", "ka26"] as const)("%s: отчёт принципалу", 
     ]);
     expect(r.notes).toContain("отрицательным остатком: 1");
     expect(s.fake.violations).toEqual([]);
+  });
+
+  it("за прошлый период: отчитанное позже второй раз не берётся", async () => {
+    const moved = (RecordType: string, q: number, s: number): Row => ({
+      Period: "2026-12-05T00:00:00",
+      Active: true,
+      RecordType,
+      Организация_Key: ORG,
+      АналитикаУчетаНоменклатуры_Key: KEY1,
+      Соглашение_Key: AGR,
+      Количество: q,
+      СуммаВыручки: s,
+    });
+    const args = { principalRef: PR, to: "2026-11-30", rewardPercent: 10, rewardServiceRef: FEE };
+    const november = [bal(KEY1, 2, 1000)];
+    const total = async (now: Row[], later: Row[]) => {
+      const p = await trade(schema, now, [], { then: november, later }).call(CREATE, args);
+      return p.isError ? p.text : p.payload["СуммаДокумента"];
+    };
+    // Ноябрь отчитан 5 декабря целиком.
+    expect(await total([], [moved("Expense", 2, 1000)])).toContain("нет продаж без отчёта");
+    // То же, но в декабре продали ещё: декабрьские 500 в ноябрьский отчёт не попадают.
+    expect(await total([bal(KEY1, 1, 500)], [moved("Receipt", 1, 500), moved("Expense", 2, 1000)])).toContain(
+      "нет продаж без отчёта",
+    );
+    // Отчитана часть; ничего не отчитано.
+    expect(await total([bal(KEY1, 1, 600)], [moved("Expense", 1, 400)])).toBe(600);
+    expect(await total([bal(KEY1, 3, 1500)], [moved("Receipt", 1, 500)])).toBe(1000);
   });
 
   it("отрицательное вознаграждение из денег комитента не удерживается", async () => {

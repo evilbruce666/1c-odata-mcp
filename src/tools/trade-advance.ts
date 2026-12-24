@@ -86,7 +86,7 @@ export async function createTradeAdvance(
       ...(department ? { Подразделение_Key: department } : {}),
     };
   });
-  const total = round2(input.expenses.reduce((t, e) => t + e.amount, 0));
+  const total = round2(rows.reduce((t, r) => t + r.Сумма, 0));
   const payload = {
     Date: date,
     Posted: false,

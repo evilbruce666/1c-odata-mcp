@@ -180,6 +180,12 @@ describe.each(["ut11", "ka26"] as const)("%s: авансовый отчёт", (s
     ] as const)
       expect((await s.call(n, { entitySet: SET, ref: g("1", 3), ...a })).isError).toBe(true);
   });
+  it("доли копейки: шапка равна сумме строк", async () => {
+    const e = { ...args.expenses[1]!, amount: 10.005 };
+    const p = await mini1C(schema, tables()).call(NAME, { ...args, expenses: [e, e, e] });
+    const rows = p.payload["ПрочиеРасходы"]!.reduce((t, r) => t + Math.round(Number(r["Сумма"]) * 100), 0);
+    expect(Math.round(Number(p.payload["СуммаИзрасходовано"]) * 100), p.text).toBe(rows);
+  });
   it("проведение без движений: названа причина — статус", async () => {
     const s = mini1C(schema, {
       [SET]: [{ Ref_Key: g("1", 3), Статус: "ВРаботе", СуммаИзрасходовано: 10, ПодотчетноеЛицо_Key: PERSON }],
@@ -225,8 +231,119 @@ describe("корректировка (УТ)", () => {
     Товары: [line(1, 12), line(2, 18)],
     ...extra,
   });
-  const setup = (o: { sale?: Row; previous?: Row[] } = {}) =>
-    mini1C("ut11", { [SALE]: [basis(1, o.sale)], [BUY]: [basis(2)], [KOR]: o.previous ?? [], [KORB]: [] });
+  const RATES = [22, 20, 10, 7, 5].map((n) => ({
+    Ref_Key: g("8", n),
+    Description: `${n}%`,
+    ПеречислениеСтавкаНДС: `НДС${n}`,
+  }));
+  const setup = (o: { sale?: Row; buy?: Row; previous?: Row[] } = {}) =>
+    mini1C("ut11", {
+      [SALE]: [basis(1, o.sale)],
+      [BUY]: [basis(2, o.buy)],
+      [KOR]: o.previous ?? [],
+      [KORB]: [],
+      Catalog_СтавкиНДС: [
+        ...RATES,
+        { Ref_Key: VAT20, Description: "20%", ПеречислениеСтавкаНДС: "НДС20" },
+        { Ref_Key: NOVAT, Description: "Без НДС", ПеречислениеСтавкаНДС: "БезНДС" },
+      ],
+    });
+  const preview = async (o: Parameters<typeof setup>[0], change: Row, n = 1) =>
+    setup(o).call(NAME, { basisRef: g("f", n), reason: "mistake", lines: [{ lineNumber: 1, ...change }] });
+
+  // Правило строки — как у всех 45 909 строк продаж копии УТ: упаковки × цена, НДС — процент ставки от новой суммы.
+  it("сумма и НДС — от новой цены по ставке, без следов прежнего округления", async () => {
+    const cases = [
+      [1, 1, 1000],
+      [1, 100, 150],
+      [1, 33.33, 10000],
+      [3, 0.07, 19.99],
+      [7, 1234.56, 1111.11],
+      [2, 0, 100],
+    ] as const;
+    const kop = (n: unknown) => Math.round(Number(n) * 100);
+    for (const included of [true, false]) {
+      const all = [22, 20, 10, 7, 5].flatMap((rate) => cases.map((c) => [rate, ...c] as const));
+      const old = all.map(([rate, quantity, was], i) => {
+        const sum = kop(quantity * was) / 100;
+        const vat = kop((sum * rate) / (included ? 100 + rate : 100)) / 100;
+        return line(i + 1, was, {
+          Количество: quantity,
+          КоличествоУпаковок: quantity,
+          Сумма: sum,
+          СтавкаНДС_Key: g("8", rate),
+          СуммаНДС: vat,
+          СуммаСНДС: included ? sum : kop(sum + vat) / 100,
+        });
+      });
+      const p = await setup({ sale: { ЦенаВключаетНДС: included, Товары: old } }).call(NAME, {
+        basisRef: g("f", 1),
+        reason: "mistake",
+        lines: all.map(([, , , price], i) => ({ lineNumber: i + 1, price })),
+      });
+      expect(p.isError, p.text).toBe(false);
+      all.forEach(([rate, quantity, was, price], i) => {
+        const [r, d] = [p.payload["Товары"]![i]!, p.payload["Расхождения"]![i]!];
+        const where = `${rate}% ${included} ${was}→${price}`;
+        const want = quantity * price;
+        expect(Math.abs(Number(r["Сумма"]) - want), where).toBeLessThan(0.0051);
+        expect(
+          Math.abs(Number(r["СуммаНДС"]) - (want * rate) / (included ? 100 + rate : 100)),
+          where,
+        ).toBeLessThan(0.0051);
+        expect(kop(r["СуммаСНДС"]), where).toBe(kop(r["Сумма"]) + (included ? 0 : kop(r["СуммаНДС"])));
+        for (const k of ["Сумма", "СуммаНДС", "СуммаСНДС"])
+          expect(kop(d[k]), `${where} ${k}`).toBe(kop(r[k]) - kop(old[i]![k]));
+      });
+    }
+  });
+  it("цена за упаковку: сумма — от упаковок; дробное количество не округляется до сотых", async () => {
+    const pack = line(1, 500, {
+      Количество: 100,
+      КоличествоУпаковок: 10,
+      Сумма: 5000,
+      СуммаНДС: 833.33,
+      СуммаСНДС: 5000,
+    });
+    expect((await preview({ sale: { Товары: [pack] } }, { price: 550 })).payload["СуммаДокумента"]).toBe(
+      5500,
+    );
+    const small = line(1, 80, {
+      Количество: 0.125,
+      КоличествоУпаковок: 0.125,
+      Сумма: 10,
+      СуммаНДС: 1.67,
+      СуммаСНДС: 10,
+    });
+    const p = await preview({ buy: { Товары: [small] } }, { quantity: 0.375 }, 2);
+    expect(p.payload["Товары"]![0], p.text).toMatchObject({ КоличествоУпаковок: 0.375, Сумма: 30 });
+    expect(p.payload["Расхождения"]![0]).toMatchObject({ Количество: 0.25, КоличествоУпаковок: 0.25 });
+  });
+  it.each([
+    ["скидка в любой строке", { СуммаРучнойСкидки: 12, Сумма: 108 }, "есть скидки"],
+    ["сумма не из цены", { Сумма: 90, СуммаСНДС: 90 }, "не равна количеству"],
+    ["НДС не по ставке", { СуммаНДС: 3 }, "не по её ставке"],
+    ["неизвестная ставка", { СтавкаНДС_Key: g("8", 77) }, "ставка НДС не распознана"],
+  ])("строка, которую правило не воспроизводит, — отказ: %s", async (_, extra, text) => {
+    const p = await preview({ sale: { Товары: [line(1, 12, extra)] } }, { price: 15 });
+    expect(p.isError).toBe(true);
+    expect(p.text).toContain(text);
+  });
+  it("цена поставщика округлена (сумма отличается на копейку) — не отказ", async () => {
+    const p = await preview(
+      { buy: { Товары: [line(1, 12, { Сумма: 119.99, СуммаСНДС: 119.99 })] } },
+      { price: 15 },
+      2,
+    );
+    expect(p.payload["СуммаДокумента"], p.text).toBe(150);
+  });
+  it("взаиморасчёты: в «Товарах» пусто, в «Расхождениях» — разница, как пишет 1С", async () => {
+    const sale = { Товары: [line(1, 12, { СуммаВзаиморасчетов: 120, СуммаНДСРегл: 20 })] };
+    const p = await preview({ sale }, { price: 15 });
+    expect(p.payload["Товары"]![0]).not.toHaveProperty("СуммаВзаиморасчетов");
+    expect(p.payload["Товары"]![0]).not.toHaveProperty("СуммаНДСРегл");
+    expect(p.payload["Расхождения"]![0]).toMatchObject({ СуммаВзаиморасчетов: 30 });
+  });
 
   it("цена: все строки в «Товарах», в «Расхождениях» — изменённые с разницей и знаком", async () => {
     const s = setup();

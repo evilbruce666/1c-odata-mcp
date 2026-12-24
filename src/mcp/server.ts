@@ -980,8 +980,9 @@ const TRADE_WRITE_HINT =
   "деньги (write.money.create_cash_receipt, create_cash_payment, create_payment, create_bank_writeoff, " +
   "create_payment_request, create_advance_report), продажи и закупки (write.sales.create_customer_order, create_invoice, create_shipment, " +
   "create_act, create_issued_invoice, create_commission_report; write.purchase.create_purchase, create_supplier_order, create_received_invoice; " +
-  "write.warehouse.create_return_to_supplier, create_return_from_customer); для этих документов — правка строк, " +
-  "copy_document, update_entity, post_document и mark_for_deletion. Розница и кассы ККМ — нет.";
+  "write.warehouse.create_return_to_supplier, create_return_from_customer), корректировки " +
+  "(write.document.create_correction); для этих документов — post_document и mark_for_deletion, а правка строк, copy_document и " +
+  "update_entity — кроме авансового отчёта, отчёта комитенту и корректировок. Розница и кассы ККМ — нет.";
 
 /**
  * Запись собирает документы и справочники Бухгалтерии. В базе без регистра бухгалтерии (Управление торговлей, другие

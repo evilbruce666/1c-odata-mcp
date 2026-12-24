@@ -17,7 +17,7 @@ export const EMPTY = "00000000-0000-0000-0000-000000000000";
 export function mini1C(
   schema: FakeSchema,
   db: Record<string, Row[]>,
-  /** Движения: «Регистр|ссылка документа» → записи; остатки: «Регистр/Balance» → строки. */
+  /** Движения: «Регистр|ссылка документа» → записи; остатки: «Регистр/Balance» → строки (на дату — «Регистр/Balance@Period»). */
   registers: Record<string, Row[]> = {},
   /** Что 1С меняет в записанном объекте (например, стирает принципала). */
   onSave: (set: string, body: Row) => Row = (_, b) => b,
@@ -43,7 +43,11 @@ export function mini1C(
     {
       schema,
       data: (q) => {
-        if (q.fn) return registers[`${q.base}/${q.fn}`] ?? [];
+        if (q.fn)
+          return (
+            (q.args["Period"] && registers[`${q.base}/${q.fn}@Period`]) ||
+            (registers[`${q.base}/${q.fn}`] ?? [])
+          );
         return db[q.base] ? pick(db[q.base]!, q.params.get("$filter") ?? "") : [];
       },
     },

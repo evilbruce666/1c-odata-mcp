@@ -701,7 +701,7 @@ export async function tradeMoneyEditKind(
 
 /** Сумма документа и одной строки расшифровки меняются вместе; строк несколько — разнести сумму нельзя. */
 /** Процент ставки НДС по перечислению справочника (НДС22, НДС20_120 → 22, 20; БезНДС, НДС0 → 0). */
-async function vatPercent(conn: Connection, ref: string): Promise<number | undefined> {
+export async function vatPercent(conn: Connection, ref: string): Promise<number | undefined> {
   const r = await conn.client
     .getEntity<ODataEntity>(
       `Catalog_СтавкиНДС(${odataGuid(ref)})${buildQuery({ select: ["ПеречислениеСтавкаНДС"] })}`,

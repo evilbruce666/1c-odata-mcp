@@ -9,7 +9,7 @@ import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, odataGuid, refGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard } from "./_shared.js";
-import { recordsOf } from "./trade-money.js";
+import { recordsOf, vatPercent } from "./trade-money.js";
 import { round2 } from "./trade-sales.js";
 import { confirmField, createCore, docDate } from "./write.js";
 
@@ -85,7 +85,8 @@ const HEAD = [
   "НаправлениеДеятельности_Key",
 ] as const;
 /** 1С заполняет их при записи и проведении: чужие значения основания связали бы строку не с тем документом. */
-const NOT_COPIED = /^(Ref_Key|LineNumber|ИдентификаторСтроки|СтатусУказанияСерий.*|.*navigationLinkUrl)$/;
+const NOT_COPIED =
+  /^(Ref_Key|LineNumber|ИдентификаторСтроки|СтатусУказанияСерий.*|Сумма(НДС)?Взаиморасчетов|Сумма(НДС|БезНДС)(Регл|Упр)|.*navigationLinkUrl)$/;
 
 const props = async (conn: Connection, set: string) =>
   new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
@@ -97,6 +98,42 @@ export async function tradeCorrectionSide(conn: Connection, set: string): Promis
   if (!side || !(await tradeWriting(conn)) || !(await conn.available()).has(set)) return undefined;
   const rows = await props(conn, `${set}_Расхождения`);
   return rows.has("ВариантОтражения") ? side : undefined;
+}
+
+const round3 = (n: number) => Math.round(Number((n * 1000).toFixed(6))) / 1000;
+const vatOf = (sum: number, percent: number, included: boolean) =>
+  round2((sum * percent) / (included ? 100 + percent : 100));
+
+interface LineRule {
+  percent: number;
+  byPacks: boolean;
+}
+/**
+ * Как посчитана строка основания. Копия рабочей УТ 11.5: сумма = упаковки × цена − скидки, НДС — по проценту ставки (все
+ * 45 909 строк продаж). Новая сумма считается тем же правилом, поэтому сначала оно обязано дать прежние суммы строки:
+ * где не даёт (скидка, НДС поставщика, цена за другую единицу) — отказ, а не догадка.
+ */
+async function lineRule(conn: Connection, old: Row, where: string, includesVat: boolean): Promise<LineRule> {
+  const by1c = "Оформите эту корректировку в 1С.";
+  const [sum, price] = [num(old["Сумма"]), num(old["Цена"])];
+  const [quantity, packs] = [num(old["Количество"]), num(old["КоличествоУпаковок"])];
+  if (quantity <= 0) refuse(`${where}: в документе нет количества. ${by1c}`);
+  // Цена поставщика округлена до копейки, а сумма — из его накладной: расхождение до полкопейки на единицу.
+  const fits = (n: number) => Math.abs(cents(sum) - cents(round2(n * price))) <= Math.ceil(n / 2);
+  const byPacks = packs > 0 && fits(packs);
+  const byUnits = fits(quantity);
+  if (!byPacks && !byUnits)
+    refuse(
+      `${where}: сумма ${sum} не равна количеству, умноженному на цену (скидка или своя сумма). ${by1c}`,
+    );
+  if (byPacks && byUnits && packs !== quantity)
+    refuse(`${where}: не видно, цена за упаковку или за единицу. ${by1c}`);
+  const rate = String(old["СтавкаНДС_Key"] ?? "");
+  const percent = !rate || /^0{8}-/.test(rate) ? 0 : await vatPercent(conn, rate);
+  if (percent === undefined) return refuse(`${where}: ставка НДС не распознана. ${by1c}`);
+  if (Math.abs(cents(old["СуммаНДС"]) - cents(vatOf(sum, percent, includesVat))) > 1)
+    refuse(`${where}: НДС строки посчитан не по её ставке. ${by1c}`);
+  return { percent, byPacks };
 }
 
 interface Change {
@@ -181,6 +218,12 @@ async function createCorrection(
   const rowFields = await props(conn, `${side.set}_Товары`);
   const diffFields = await props(conn, `${side.set}_Расхождения`);
   const includesVat = basis["ЦенаВключаетНДС"] === true;
+  // Скидок в строках корректировки нет: перенести их некуда, а сумма без них была бы другой.
+  if (before.some((r) => cents(r["СуммаРучнойСкидки"]) || cents(r["СуммаАвтоматическойСкидки"])))
+    refuse("В документе есть скидки: такую корректировку оформите в 1С.");
+  const rules = new Map<number, LineRule>();
+  for (const n of changes.keys())
+    rules.set(n, await lineRule(conn, before[n - 1]!, `Строка ${n}`, includesVat));
   const differences: Row[] = [];
   const summary: string[] = [];
   const goods = before.map((old, i) => {
@@ -191,28 +234,23 @@ async function createCorrection(
     const price = c.price ?? num(old["Цена"]);
     if (quantity === num(old["Количество"]) && price === num(old["Цена"]))
       refuse(`Строка ${i + 1}: значение не изменилось.`);
-    // Ставка — та же, что в строке: доля НДС берётся из прежних сумм, справочник ставок не нужен.
-    const share = num(old["СуммаСНДС"]) ? num(old["СуммаНДС"]) / num(old["СуммаСНДС"]) : 0;
-    const base = round2(quantity * price);
-    const withVat = includesVat ? base : round2(base / (1 - share));
-    const vat = round2(withVat * share);
+    const rule = rules.get(i + 1)!;
+    const packs = round3((num(old["КоличествоУпаковок"]) * quantity) / (num(old["Количество"]) || 1));
+    const base = round2((rule.byPacks ? packs : quantity) * price);
+    const vat = vatOf(base, rule.percent, includesVat);
+    const withVat = includesVat ? base : round2(base + vat);
     const next: Row = {
       ...row,
       Количество: quantity,
-      ...("КоличествоУпаковок" in row
-        ? {
-            КоличествоУпаковок: round2(
-              (num(old["КоличествоУпаковок"]) * quantity) / (num(old["Количество"]) || 1),
-            ),
-          }
-        : {}),
+      ...("КоличествоУпаковок" in row ? { КоличествоУпаковок: packs } : {}),
       Цена: price,
       Сумма: base,
       СуммаНДС: vat,
       СуммаСНДС: withVat,
     };
     const delta = (k: string) => (cents(next[k]) - cents(old[k])) / 100;
-    const up = delta("СуммаСНДС") > 0;
+    // Направление — по тому, что изменили: сумма могла сдвинуться и на копейку округления.
+    const up = c.quantity === undefined ? price > num(old["Цена"]) : quantity > num(old["Количество"]);
     const [more, less] = c.quantity === undefined ? side.price : side.quantity!;
     differences.push({
       LineNumber: differences.length + 1,
@@ -224,12 +262,15 @@ async function createCorrection(
       ...(c.quantity === undefined
         ? {}
         : {
-            Количество: quantity - num(old["Количество"]),
-            КоличествоУпаковок: num(next["КоличествоУпаковок"]) - num(old["КоличествоУпаковок"]),
+            Количество: round3(quantity - num(old["Количество"])),
+            КоличествоУпаковок: round3(packs - num(old["КоличествоУпаковок"])),
           }),
       Сумма: delta("Сумма"),
       СуммаНДС: delta("СуммаНДС"),
       СуммаСНДС: delta("СуммаСНДС"),
+      // Валюта расчётов та же (иначе отказ выше): 1С пишет сюда ту же разницу.
+      ...(diffFields.has("СуммаВзаиморасчетов") ? { СуммаВзаиморасчетов: delta("СуммаСНДС") } : {}),
+      ...(diffFields.has("СуммаНДСВзаиморасчетов") ? { СуммаНДСВзаиморасчетов: delta("СуммаНДС") } : {}),
       ВариантОтражения: up ? more : less,
     });
     summary.push(
@@ -323,7 +364,7 @@ export function registerCorrectionTools(server: McpServer, ctx: ServerContext): 
         "Управление торговлей, КА, ERP: корректировка проведённой реализации или приобретения товаров — когда документ " +
         "уже отдан партнёру и исправлять сам документ нельзя. Вид документа определяется по основанию basisRef. В lines — " +
         "только изменённые строки: номер строки основания и НОВОЕ значение price или quantity (не разница). Продажа — " +
-        "только цена, закупка — цена или количество. Если корректировка уже была, новая считается от неё. reason: " +
+        "только цена, закупка — цена или количество. Скидки в документе или сумма строки не из цены и количества — отказ с причиной. Если корректировка уже была, новая считается от неё. reason: " +
         "agreement — по согласованию сторон, mistake — исправление ошибки; НЕ выбирайте сами — уточните у пользователя. " +
         "После проведения сверяются расчёты с партнёром. Корректировочный счёт-фактура — в 1С. НЕПРОВЕДЁННЫЙ; провести — " +
         "post_document. В Бухгалтерии и Рознице — отказ. dry-run/confirm.",
