@@ -1482,6 +1482,59 @@ describe("реализация по заказу клиента (orderRef)", () 
     expect(fieldsOfPreview(none)["РеализацияПоЗаказам"]).toBe(false);
   });
 
+  it("правки подряд: признак и заказ в шапке есть, только пока есть хоть одна строка заказа (ревью 24.12)", async () => {
+    const args = { entitySet: SALE };
+    const step = async (s: ReturnType<typeof setup>, tool: string, x: Record<string, unknown>) => {
+      const p = await s.call(tool, x);
+      expect(p.isError, p.text.slice(0, 300)).toBeFalsy();
+      const r = await s.call(tool, { ...x, confirm: true, operationId: p.sc["operationId"] });
+      expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+      return p.text;
+    };
+    // Все пары правок, с добавлением вначале и без: добавить чужую позицию, удалить первую строку, заменить на позицию заказа или чужую.
+    const ops = ["add", "remove", "own", "other"] as const;
+    for (const chain of ops.flatMap((a) =>
+      ops.flatMap((b) => [
+        [a, b],
+        ["add", a, b],
+      ]),
+    )) {
+      const s = setup();
+      const { ref } = await linked(s);
+      const body = () => s.docs.get(ref.toLowerCase())!.body;
+      const count = () => (body()["Товары"] as unknown[]).length;
+      for (const op of chain) {
+        const was = body()["РеализацияПоЗаказам"];
+        let text = "";
+        if (op === "add")
+          text = await step(s, "write.document.add_document_line", {
+            ...args,
+            ref,
+            line: line(1, 70, { nomenclatureRef: SVC }),
+          });
+        else if (op === "remove") {
+          if (count() < 2) continue;
+          text = await step(s, "write.document.remove_document_line", { ...args, ref, lineNumber: 1 });
+        } else
+          text = await step(s, "write.document.update_document_lines", {
+            ...args,
+            ref,
+            lines: [op === "own" ? line(1, 60) : line(1, 70, { nomenclatureRef: SVC })],
+          });
+        const has = (body()["Товары"] as Record<string, unknown>[]).some((r) => Number(r["КодСтроки"]) > 0);
+        const where = `${chain.join(" → ")}, после ${op}`;
+        expect(body()["РеализацияПоЗаказам"], where).toBe(has);
+        expect(!!body()["ЗаказКлиента"], where).toBe(has);
+        // Как живая 1С: строка без заказа получает заказ из шапки с нулевым кодом — признаком связи это не считается.
+        for (const r of body()["Товары"] as Record<string, unknown>[])
+          if (!has) expect(!!r["ЗаказКлиента"], where).toBe(false);
+          else if (!r["ЗаказКлиента"])
+            Object.assign(r, { ЗаказКлиента: body()["ЗаказКлиента"], КодСтроки: 0 });
+        if (was && !has) expect(text, where).toContain("обычная продажа");
+      }
+    }
+  }, 30_000);
+
   it("копия реализации по заказу: ни признака, ни порядка расчётов, ни ссылок", async () => {
     const s = setup();
     const { ref } = await linked(s);

@@ -1145,60 +1145,90 @@ async function builtRows(
 
 const ORDER_LINK = ["ЗаказКлиента", "ЗаказКлиента_Type", "КодСтроки"] as const;
 const itemKey = (r: Row) => `${low(r["Номенклатура_Key"])}|${characteristicOf(r)}`;
+const isToShip = (r: Row) => String(r["ВариантОбеспечения"] ?? "").startsWith(TO_SHIP);
+/**
+ * Строка реализации закрывает строку заказа: есть ссылка и код строки. Одной ссылки мало: добавленной строке 1С сама
+ * подставляет заказ из шапки, а код оставляет нулевым (живая УТ 11.5, 24.12.2026).
+ */
+const fromOrder = (r: Row) => !!refOrEmpty(r["ЗаказКлиента"]) && Number(r["КодСтроки"]) > 0;
+/** Реализация по заказу: признак или заказ в шапке. */
+const saleByOrder = (kind: SalesKind, doc: Row) =>
+  kind === "shipment" && (doc["РеализацияПоЗаказам"] === true || !!refOrEmpty(doc["ЗаказКлиента"]));
 
 /**
- * Связь с заказом у новых строк документа, который меняют: реализация «по заказам» сохраняет ссылку на строку заказа,
- * заказ — состояние «Отгрузить» с датой. Берётся у прежней строки с той же позицией, каждая — один раз; заказ при этом не
- * читается. Без неё документ противоречил бы сам себе: признак есть, а строки заказ не закрывают.
+ * Связь с заказом у строк, которыми заменяют прежние: реализация сохраняет ссылку на строку заказа, заказ — состояние
+ * «Отгрузить» с датой. Берётся у прежней строки с той же позицией, каждая — один раз; заказ при этом не читается.
+ * Добавленная строка связь не получает: прежние уже заняты.
  */
-export function keepOrderState(
+function carryOrderLinks(
   kind: SalesKind,
-  doc: ODataEntity,
+  doc: Row,
   before: readonly Row[],
   added: readonly Row[],
   replaced: boolean,
-): { rows: Row[]; fields: Row; note?: string } {
-  const byOrder = kind === "shipment" && doc["РеализацияПоЗаказам"] === true;
-  const toShip = (r: Row) => String(r["ВариантОбеспечения"] ?? "").startsWith(TO_SHIP);
-  if (!byOrder && !(kind === "customerOrder" && before.some(toShip))) return { rows: [...added], fields: {} };
-  // Добавленная строка — не из прежних: их связи уже заняты.
+): Row[] {
   const free = replaced ? [...before] : [];
+  const take = (r: Row, fits: (o: Row) => boolean) => {
+    const i = free.findIndex((o) => itemKey(o) === itemKey(r) && fits(o));
+    return i < 0 ? undefined : free.splice(i, 1)[0]!;
+  };
+  if (saleByOrder(kind, doc))
+    return added.map((r) => {
+      const old = take(r, fromOrder);
+      return old ? { ...r, ...Object.fromEntries(ORDER_LINK.map((k) => [k, old[k]])) } : r;
+    });
+  if (kind !== "customerOrder" || !before.some(isToShip)) return [...added];
   const uniform = before.every(
     (r) =>
-      toShip(r) &&
+      isToShip(r) &&
       r["ВариантОбеспечения"] === before[0]!["ВариантОбеспечения"] &&
       r["ДатаОтгрузки"] === before[0]!["ДатаОтгрузки"],
   );
-  let loose = 0;
-  const rows = added.map((r) => {
-    const i = free.findIndex((o) => itemKey(o) === itemKey(r) && (!byOrder || Number(o["КодСтроки"]) > 0));
-    const old = i >= 0 ? free.splice(i, 1)[0]! : undefined;
-    if (byOrder) {
-      if (!old) loose++;
-      return old ? { ...r, ...Object.fromEntries(ORDER_LINK.map((k) => [k, old[k]])) } : r;
-    }
-    const from = old && toShip(old) ? old : !old && uniform ? before[0]! : undefined;
-    if (!from) {
-      loose++;
-      return r;
-    }
-    return { ...r, ВариантОбеспечения: from["ВариантОбеспечения"], ДатаОтгрузки: from["ДатаОтгрузки"] };
+  return added.map((r) => {
+    const old = take(r, () => true);
+    const from = old ? (isToShip(old) ? old : undefined) : uniform ? before[0]! : undefined;
+    return from
+      ? { ...r, ВариантОбеспечения: from["ВариантОбеспечения"], ДатаОтгрузки: from["ДатаОтгрузки"] }
+      : r;
   });
-  if (!loose) return { rows, fields: {} };
-  if (!byOrder)
+}
+
+/**
+ * Согласованность с заказом решается один раз, по готовым строкам, — одинаково для замены, добавления и удаления.
+ * Ни одной строки из заказа — это обычная продажа: ни признака, ни заказа в шапке (так у всех 1496 таких
+ * реализаций копии рабочей УТ). Порядок расчётов не трогаем: «ПоЗаказам» у обычных продаж бывает — он из соглашения.
+ */
+export function orderState(
+  kind: SalesKind,
+  doc: Row,
+  before: readonly Row[],
+  next: Row[],
+): { rows: Row[]; fields: Row; note?: string } {
+  if (saleByOrder(kind, doc)) {
+    const loose = next.filter((r) => !fromOrder(r)).length;
+    if (loose < next.length)
+      return loose
+        ? { rows: next, fields: {}, note: `Строк не из заказа: ${loose}. Заказ клиента они не закрывают.` }
+        : { rows: next, fields: {} };
     return {
-      rows,
-      fields: {},
-      note: `Строк без состояния «Отгрузить»: ${loose}. Реализация по заказу их не закроет — настройте обеспечение в 1С.`,
+      rows: next.map((r) =>
+        "ЗаказКлиента" in r ? { ...r, ЗаказКлиента: "", ЗаказКлиента_Type: "StandardODATA.Undefined" } : r,
+      ),
+      fields: {
+        ...("РеализацияПоЗаказам" in doc ? { РеализацияПоЗаказам: false } : {}),
+        ...("ЗаказКлиента" in doc ? { ЗаказКлиента: "", ЗаказКлиента_Type: "StandardODATA.Undefined" } : {}),
+      },
+      note: "Позиций заказа в реализации не осталось: это обычная продажа, ссылка на заказ снята, заказ она не закроет.",
     };
-  // Ни одной строки из заказа не осталось — это уже обычная продажа.
-  if (replaced && loose === rows.length)
-    return {
-      rows,
-      fields: { РеализацияПоЗаказам: false },
-      note: "Позиций заказа в реализации не осталось: признак «по заказам» снят, заказ она не закроет.",
-    };
-  return { rows, fields: {}, note: `Строк не из заказа: ${loose}. Заказ клиента они не закрывают.` };
+  }
+  const waiting = next.filter((r) => !isToShip(r)).length;
+  return kind === "customerOrder" && before.some(isToShip) && waiting
+    ? {
+        rows: next,
+        fields: {},
+        note: `Строк без состояния «Отгрузить»: ${waiting}. Реализация по заказу их не закроет — настройте обеспечение в 1С.`,
+      }
+    : { rows: next, fields: {} };
 }
 
 export type SalesLineOp =
@@ -1230,20 +1260,16 @@ export async function editTradeSalesLines(
   let next: Row[];
   let nextSeries: Row[] | undefined;
   let notes: string[] = [];
-  let kept: Row = {};
   if (edit.op === "replace") {
     await refuseLostCharacteristics(conn, before, edit.lines);
     const b = await builtRows(conn, kind, doc, edit.lines);
-    const k = keepOrderState(kind, doc, before, b.Товары, true);
-    next = k.rows;
-    kept = k.fields;
-    notes = [...b.notes, ...(k.note ? [k.note] : [])];
+    next = carryOrderLinks(kind, doc, before, b.Товары, true);
+    notes = b.notes;
     nextSeries = b.Серии ?? (series.length ? [] : undefined);
   } else if (edit.op === "add") {
     const b = await builtRows(conn, kind, doc, [edit.line]);
-    const k = keepOrderState(kind, doc, before, b.Товары, false);
-    next = renumber([...before, ...k.rows]);
-    notes = [...b.notes, ...(k.note ? [k.note] : [])];
+    next = renumber([...before, ...carryOrderLinks(kind, doc, before, b.Товары, false)]);
+    notes = b.notes;
     nextSeries = b.Серии ? renumber([...series, ...b.Серии]) : undefined;
   } else {
     if (edit.lineNumber > before.length) refuse(`В документе всего ${before.length} строк(и).`);
@@ -1260,8 +1286,17 @@ export async function editTradeSalesLines(
   }
   const t = totals(doc, next);
   if (typeof t === "string") refuse(t);
-  const fields: Row = { Товары: next, ...kept, ...(t as Row), ...(nextSeries ? { Серии: nextSeries } : {}) };
-  return withNotes(await patch(fields, { before: before.length, expected: next.length }), notes);
+  const order = orderState(kind, doc, before, next);
+  const fields: Row = {
+    Товары: order.rows,
+    ...order.fields,
+    ...(t as Row),
+    ...(nextSeries ? { Серии: nextSeries } : {}),
+  };
+  return withNotes(await patch(fields, { before: before.length, expected: next.length }), [
+    ...notes,
+    ...(order.note ? [order.note] : []),
+  ]);
 }
 
 /** Поля шапки документов продаж и закупок УТ, которые можно менять и задавать копии. */
