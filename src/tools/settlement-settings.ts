@@ -24,7 +24,7 @@ export function registerSettlementSettingsTools(server: McpServer, ctx: ServerCo
     server.registerTool(
       readName,
       {
-        title: "Прочитать точную настройку счетов расчётов",
+        title: `Прочитать точную настройку счетов расчётов${legacy ? " (устаревшее имя)" : ""}`,
         description:
           (legacy
             ? "УСТАРЕВШЕЕ ИМЯ — будет удалено в 2.0: используйте read.accounting.get_settlement_settings со scope=contract. "
@@ -64,7 +64,7 @@ export function registerSettlementSettingsTools(server: McpServer, ctx: ServerCo
     server.registerTool(
       writeName,
       {
-        title: "Сохранить точную настройку счетов расчётов",
+        title: `Сохранить точную настройку счетов расчётов${legacy ? " (устаревшее имя)" : ""}`,
         description:
           (legacy
             ? "УСТАРЕВШЕЕ ИМЯ — будет удалено в 2.0: используйте write.accounting.set_settlement_settings со scope=contract. "

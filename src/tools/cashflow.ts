@@ -413,13 +413,13 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
   server.registerTool(
     "read.analytics.get_deal_history",
     {
-      title: "Движения по сделке/договору",
+      title: "Движение денег по договору или коду сделки",
       description:
         "Хронология всех проведённых банковских и кассовых движений по конкретной сделке либо договору: " +
         "приход, расход, итоги и сальдо. Сделку можно задать кодом из назначения платежа (dealKey, " +
         "напр. «CB12812240037987» — банковский идентификатор депозита/займа/контракта в назначении) " +
         "или ссылкой на договор (contractRef, Ref_Key из find_counterparty + договор). Обязателен ровно " +
-        "один из них. Период — опционально (без него — всё время).",
+        "один из них. Период — опционально (без него — всё время). Сделки CRM, их этапы и суммы — read.crm.get_deals.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,

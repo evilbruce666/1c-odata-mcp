@@ -3292,7 +3292,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   server.registerTool(
     "write.counterparty.create_partner",
     {
-      title: "Создать партнёра (УТ)",
+      title: "Создать партнёра (УТ 11, КА 2, ERP 2)",
       description:
         "Партнёр — бизнес-сущность Управления торговлей, КА и ERP, которой принадлежат контрагенты (юрлица), договоры, " +
         "соглашения и контактные лица; в Бухгалтерии партнёров нет. Отношения (relations) НЕ выбирайте сами — уточните " +
@@ -3704,7 +3704,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
   server.registerTool(
     "write.catalog.create_agreement",
     {
-      title: "Создать соглашение (УТ)",
+      title: "Создать соглашение (УТ 11, КА 2, ERP 2)",
       description:
         "Соглашение с клиентом или поставщиком — условия продаж и закупок в Управлении торговлей, КА и ERP (в " +
         "Бухгалтерии соглашений нет). Партнёр берётся из контрагента. Сторону (side) НЕ выбирайте сами — уточните у " +
