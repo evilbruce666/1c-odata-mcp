@@ -555,9 +555,9 @@ export async function verifyPriceMovements(
 export const UNF_PRICES = "InformationRegister_ЦеныНоменклатуры";
 export const UNF_KINDS = "Catalog_ВидыЦен";
 
-/** Схема цен Розницы и УНФ: регистр без регистратора с полями вида цен и актуальности. */
 export const UNF_PRICE_FIELDS = ["ВидЦен_Key", "Номенклатура_Key", "Цена", "Актуальность"] as const;
 
+/** Схема цен Розницы и УНФ: регистр без регистратора с полями вида цен и актуальности. */
 export async function unfPriceSchema(conn: Connection): Promise<boolean> {
   const meta = await conn.getMetadata();
   const rec = new Set(meta.entities.get(UNF_PRICES)?.properties.map((p) => p.name) ?? []);
