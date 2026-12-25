@@ -91,3 +91,118 @@ describe("Бухгалтерия без регистра бухгалтерии:
     expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });
+
+/** #77, УТ 11.6: заказ создан, а счёт отвечал «только для Бухгалтерии» — документ просто не был опубликован. */
+describe("торговая база: документ инструмента не опубликован", () => {
+  const INVOICE = "Document_СчетНаОплатуКлиенту";
+  const LINE = { nomenclatureRef: ID, quantity: 1, price: 100 };
+  const setup = (schema: "ut11" | "ka26", hidden: readonly string[]) => {
+    const fake = fake1C(
+      {
+        READ_ONLY: "false",
+        ODATA_WRITABLE: "true",
+        ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-gate-")),
+      },
+      { schema, hidden },
+    );
+    const tools = (
+      createServer(fake.ctx) as unknown as {
+        _registeredTools: Record<
+          string,
+          {
+            inputSchema: { parse: (v: unknown) => Record<string, unknown> };
+            handler: (
+              a: Record<string, unknown>,
+              e: unknown,
+            ) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>;
+          }
+        >;
+      }
+    )._registeredTools;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const t = tools[name]!;
+      const r = await t.handler(t.inputSchema.parse(args), {});
+      return { isError: r.isError, text: r.content[0]!.text };
+    };
+    return { fake, call };
+  };
+
+  it.each([
+    [
+      "ut11",
+      "write.sales.create_invoice",
+      { counterpartyRef: ID, lines: [LINE] },
+      INVOICE,
+      "Счет на оплату клиенту",
+    ],
+    [
+      "ka26",
+      "write.sales.create_invoice",
+      { counterpartyRef: ID, lines: [LINE] },
+      INVOICE,
+      "Счет на оплату клиенту",
+    ],
+    [
+      "ut11",
+      "write.document.post_document",
+      { entitySet: INVOICE, ref: ID, post: true },
+      INVOICE,
+      "Счет на оплату клиенту",
+    ],
+    [
+      "ut11",
+      "write.money.create_payment_request",
+      { operationKind: "ОплатаПоставщику", amount: 1, payForm: "cash" },
+      "Document_ЗаявкаНаРасходованиеДенежныхСредств",
+      "Document_ЗаявкаНаРасходованиеДенежныхСредств",
+    ],
+  ] as const)(
+    "%s, %s: отказ называет документ и «Состав», а не Бухгалтерию",
+    async (schema, name, args, doc, title) => {
+      const { call } = setup(schema, [doc]);
+      const r = await call(name, args);
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain(title);
+      expect(r.text).toContain(doc);
+      expect(r.text).toContain("Состав");
+      expect(r.text).toContain("Ничего не записано");
+      expect(r.text).not.toContain("только для Бухгалтерии");
+      expect(r.text).not.toContain("Хозрасчётный");
+    },
+  );
+
+  it("документ опубликовали после чтения схемы — инструмент работает без перезапуска", async () => {
+    const { fake, call } = setup("ut11", []);
+    const available = fake.conn.available.bind(fake.conn);
+    let published = false;
+    vi.spyOn(fake.conn, "available").mockImplementation(
+      async () => new Set([...(await available())].filter((s) => published || s !== INVOICE)),
+    );
+    vi.spyOn(fake.conn.client, "refreshIfOlderThan").mockImplementation(async () => (published = true));
+    const r = await call("write.sales.create_invoice", { counterpartyRef: ID, lines: [LINE] });
+    expect(r.text).not.toContain("отсутствуют в доступной OData-схеме");
+    expect(r.text).not.toContain("только для Бухгалтерии");
+  });
+
+  it("появившийся документ устроен не как в УТ — отказ, в 1С ничего не ушло", async () => {
+    const { fake, call } = setup("ut11", []);
+    const available = fake.conn.available.bind(fake.conn);
+    const metadata = fake.conn.getMetadata.bind(fake.conn);
+    let published = false;
+    vi.spyOn(fake.conn, "available").mockImplementation(
+      async () => new Set([...(await available())].filter((s) => published || s !== INVOICE)),
+    );
+    vi.spyOn(fake.conn, "getMetadata").mockImplementation(async () => {
+      const meta = await metadata();
+      const entities = new Map(meta.entities);
+      const doc = entities.get(INVOICE)!;
+      entities.set(INVOICE, { ...doc, properties: doc.properties.filter((p) => p.name !== "Партнер_Key") });
+      return { ...meta, entities };
+    });
+    vi.spyOn(fake.conn.client, "refreshIfOlderThan").mockImplementation(async () => (published = true));
+    const r = await call("write.sales.create_invoice", { counterpartyRef: ID, lines: [LINE] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("Ничего не записано");
+    expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
+  });
+});

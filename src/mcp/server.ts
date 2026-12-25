@@ -45,6 +45,7 @@ import {
   unfRetail,
   withoutAccounting,
 } from "../odata/configuration.js";
+import { NotPublishedError, publicationHelp, requireEntity } from "../odata/publication.js";
 import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
@@ -549,8 +550,11 @@ interface TradeWrite {
   /** Вызов из поддержанного в УТ набора (например, документ цен, а не любой документ). */
   applies: (args: Record<string, unknown>) => boolean;
   /** Схема базы позволяет: у цен — опубликован механизм цен, у контрагента — партнёры. */
-  ready: (conn: Connection, args: Record<string, unknown>) => Promise<boolean>;
+  ready: Ready;
 }
+/** doc — документ, без которого инструмент в торговой базе не работает: отказ называет его. */
+type Ready = ((conn: Connection, args: Record<string, unknown>) => Promise<boolean>) & { doc?: string };
+const needsDoc = (doc: string, ready: Ready): Ready => Object.assign(ready, { doc });
 /** Справочники, которые запись в УТ создаёт. */
 const TRADE_CATALOGS = new Set([
   "Catalog_НомераГТД",
@@ -571,24 +575,25 @@ const NOMENCLATURE = "Catalog_Номенклатура";
 const nomenclature = (conn: Connection) => tradeNomenclatureSchema(conn, NOMENCLATURE);
 /** Складские документы УТ: перемещение, излишки, недостачи, пересчёт — устроены как в УТ, а не как в Бухгалтерии. */
 const STOCK_SETS = new Set<string>(Object.values(STOCK_DOCS));
-const stock = (set: string) => async (conn: Connection) => (await tradeStockSchema(conn, set)) !== undefined;
-const stockOf = (conn: Connection, a: Record<string, unknown>) => stock(String(a.entitySet))(conn);
+const stock = (set: string) =>
+  needsDoc(set, async (conn) => (await tradeStockSchema(conn, set)) !== undefined);
+const stockOf = (conn: Connection, a: Record<string, unknown>) => stock(String(a.entitySet))(conn, a);
 /** Денежные документы УТ: ПКО, РКО, безналичные, заявка — по устройству документа (хозяйственная операция, касса). */
 const MONEY_SETS = new Map<string, MoneyKind>(
   (Object.entries(MONEY_DOCS) as Array<[MoneyKind, string]>).map(([k, set]) => [set, k]),
 );
-const money = (kind: MoneyKind) => async (conn: Connection) =>
-  (await tradeMoneySet(conn, kind)) !== undefined;
+const money = (kind: MoneyKind) =>
+  needsDoc(MONEY_DOCS[kind], async (conn) => (await tradeMoneySet(conn, kind)) !== undefined);
 const moneyOf = (conn: Connection, a: Record<string, unknown>) =>
-  money(MONEY_SETS.get(String(a.entitySet))!)(conn);
+  money(MONEY_SETS.get(String(a.entitySet))!)(conn, a);
 /** Продажи и закупки УТ: реализация, приобретение, возвраты, счёт клиенту, заказы, счета-фактуры. */
 const SALES_SETS = new Map<string, SalesKind>(
   (Object.entries(SALES_DOCS) as Array<[SalesKind, string]>).map(([k, set]) => [set, k]),
 );
-const sales = (kind: SalesKind) => async (conn: Connection) =>
-  (await tradeSalesSet(conn, kind)) !== undefined;
+const sales = (kind: SalesKind) =>
+  needsDoc(SALES_DOCS[kind], async (conn) => (await tradeSalesSet(conn, kind)) !== undefined);
 const salesOf = (conn: Connection, a: Record<string, unknown>) =>
-  sales(SALES_SETS.get(String(a.entitySet))!)(conn);
+  sales(SALES_SETS.get(String(a.entitySet))!)(conn, a);
 /** Взаимозачёт задолженности УТ: проведение и пометка (создание — write.money.create_debt_adjustment). */
 const TRADE_DEBT = "Document_ВзаимозачетЗадолженности";
 /** Документы УТ, которые только проводят и помечают: правки и копии для них нет. */
@@ -627,7 +632,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
               ? moneyOf(conn, a)
               : SALES_SETS.has(String(a.entitySet))
                 ? salesOf(conn, a)
-                : stock(String(a.entitySet))(conn),
+                : stock(String(a.entitySet))(conn, a),
   },
   // Пометка — и для справочников, которые в УТ создаются (ошибочно созданного контрагента и партнёра убрать).
   "write.entity.mark_for_deletion": {
@@ -650,7 +655,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
             : SALES_SETS.has(String(a.entitySet))
               ? salesOf(conn, a)
               : STOCK_SETS.has(String(a.entitySet))
-                ? stock(String(a.entitySet))(conn)
+                ? stock(String(a.entitySet))(conn, a)
                 : a.entitySet === NOMENCLATURE
                   ? nomenclature(conn)
                   : a.entitySet === "Catalog_НомераГТД" ||
@@ -985,6 +990,26 @@ const TRADE_WRITE_HINT =
   "(write.document.create_correction); для этих документов — post_document и mark_for_deletion, а правка строк, copy_document и " +
   "update_entity — кроме авансового отчёта, отчёта комитенту и корректировок. Розница и кассы ККМ — нет.";
 
+/** Документ инструмента в торговой базе: у общих инструментов — из entitySet, у остальных — свой. */
+const tradeDocOf = (write: TradeWrite, args: Record<string, unknown>): string | undefined =>
+  typeof args.entitySet === "string" && args.entitySet.startsWith("Document_")
+    ? args.entitySet
+    : write.ready.doc;
+
+/** Документ опубликован (с перечитыванием схемы) — или отказ с его названием и местом в «Составе OData». */
+async function requireTradeDoc(conn: Connection, doc: string): Promise<void> {
+  try {
+    await requireEntity(conn, [doc], "Документ этого инструмента");
+  } catch (e) {
+    if (!(e instanceof NotPublishedError)) throw e;
+    throw new NotPublishedError(
+      e.missing,
+      `${publicationHelp(e.missing)}\nЕсли документа нет в списке «Состава», включите его функцию в настройках 1С и ` +
+        "откройте «Состав» заново. Ничего не записано.",
+    );
+  }
+}
+
 /**
  * Запись собирает документы и справочники Бухгалтерии. В базе без регистра бухгалтерии (Управление торговлей, другие
  * небухгалтерские конфигурации) поля и объекты другие, и запись не проверена ни на одной такой базе: отказ до
@@ -1045,6 +1070,21 @@ function refuseWriteWithoutAccounting(
           "refused",
         );
       if ((noAccounting || ka) && tradeAllowed) return cb(args, extra);
+      // Инструмент для этой базы есть, а его документа нет в схеме: «только для Бухгалтерии» отправляло искать не там
+      // (#77, УТ 11.6). Схема перечитывается: документ могли опубликовать после её чтения.
+      const tradeWrite = TRADE_WRITE[name];
+      const doc = tradeWrite?.applies(args) ? tradeDocOf(tradeWrite, args) : undefined;
+      if ((trade || ka) && doc && !(await conn.available()).has(doc)) {
+        let ready = false;
+        const checked = await guard(name, async () => {
+          await requireTradeDoc(conn, doc);
+          // Появившийся документ проверяется заново: с другим устройством его принял бы сборщик Бухгалтерии.
+          ready = await tradeWrite!.ready(conn, args);
+          return { content: [] };
+        });
+        if (checked.isError) return checked;
+        if (ready) return cb(args, extra);
+      }
       if (ka)
         return fail(
           "Похоже, это Комплексная автоматизация 2 или ERP 2: документы и справочники в ней устроены как в Управлении " +
