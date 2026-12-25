@@ -20,10 +20,11 @@ you don't read Russian, your assistant can read it for you.
 - **1C:Accounting 3.0** — full support: a morning cash-and-debts brief, overdue receivables and payables, unpaid
   invoices, a month-end close check traced down to the document, account ledger cards, trial balance, postings,
   reconciliation statements, revenue and gross margin by item group and period with year-over-year comparison, sales,
-  taxes and a tax calendar (what to pay and file); write of documents and catalogs with preview and confirmation, including payments split across contracts,
+  taxes and a tax calendar (what to pay and file); write of documents and catalogs with preview and confirmation, including corrections of sales and purchases, agency sales with
+  commission reports, payments split across contracts,
   transfers between own accounts and card acquiring receipts. Also 1C:Accounting for Belarus through the
   chart-of-accounts settings.
-- **1C:Trade Management 11** (verified on 11.5) — full support: stock by warehouse and item group (with cost from the «Себестоимость
+- **1C:Trade Management 11** (verified on 11.5) — full support except CRM deals (verified live only in Integrated Automation): stock by warehouse and item group (with cost from the «Себестоимость
   товаров» register) with goods in transit and on order, open supplier orders, last purchase prices, unit sales and gross margin in any breakdown (store, department, manager, customer, item group,
   period) with year-over-year comparison, including retail with revenue and returns, customer and supplier balances by
   due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs (with characteristics), warehouse,
@@ -31,7 +32,7 @@ you don't read Russian, your assistant can read it for you.
   receipt lines), barcodes, with posting checked against the stock, cash and settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
 - **1C:Integrated Automation 2** — full support (verified on a live 2.6 base): operational accounting works as in Trade Management
   (stock, sales, purchases, cash, partner balances, prices; write of catalogs with characteristics, sales, purchases,
-  warehouse, cash and bank documents, assembly, debt offsets), bookkeeping reports come from ledger entries, which appear after documents are
+  warehouse, cash and bank documents, corrections, assembly, debt offsets), customer deals (CRM) by stage, bookkeeping reports come from ledger entries, which appear after documents are
   reflected in regulated accounting. **ERP 2** uses the same tools without manufacturing; not verified on a live base.
 - **1C:Retail 3.0** (UNF family) — full support: read: stock with reserve and incoming, inventory value, sales by store and item with
   margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
@@ -84,11 +85,11 @@ off until you set `READ_ONLY=false` and mark the database writable ([docs/WRITE.
 If it does not work, check from a terminal: `npx -y 1c-odata-mcp --check --config "<path to the client config>"` reads
 the `env` block of that file (no need to retype the password), makes one `$metadata` request per database and tells you
 whether 1C answers, which configuration it is and what is missing from the OData content. Without `--config` it uses
-the environment variables. JSON configs only.
+the environment variables. It reads JSON configs, Codex `config.toml` and `.env` files.
 
 The same entry works in Cursor, LM Studio, Cline and JetBrains AI Assistant (`mcpServers`). VS Code uses
 `.vscode/mcp.json` with a `servers` section and `"type": "stdio"`; Codex uses `~/.codex/config.toml` with
-`[mcp_servers.1c-odata]` or `codex mcp add`; Claude Code — `claude mcp add`. For local models with a small context there is a
+`[mcp_servers.1c-odata]` or `codex mcp add`; Claude Code — `claude mcp add`. For local models with a small context there are
 ready `TOOLS_ALLOW` lines (19 tools for Accounting, 18 for Trade Management) in [docs/CONNECTING.md](docs/CONNECTING.md#меньше-инструментов-для-модели-опционально). Local models answer noticeably slower than
 cloud ones; measurements and setup notes are in [docs/LOCAL-MODELS.md](docs/LOCAL-MODELS.md) (in Russian). Exact snippets —
 [docs/INSTALL-WITH-AI.md](docs/INSTALL-WITH-AI.md#шаг-4-подключить-сервер-к-приложению). A browser-only chat cannot
