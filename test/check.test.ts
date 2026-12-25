@@ -75,6 +75,18 @@ describe("--check по переменным окружения", () => {
     expect(off.text).not.toContain("для записи нет");
   });
 
+  it("запись включена, а регистра бухгалтерии нет — это названо первым", async () => {
+    stub(BP30_METADATA_XML.replaceAll("AccountingRegister_Хозрасчетный", "AccountingRegister_Другой"));
+    const r = await run(["--check"], { ...ENV, READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    expect(r.text).toMatch(/AccountingRegister_Хозрасчетный\] — почти все инструменты записи/);
+  });
+
+  it("УТ без корректировки реализации — названа у create_correction", async () => {
+    stub(UT11_METADATA_XML.replaceAll("Document_КорректировкаРеализации", "Document_Другой"));
+    const r = await run(["--check"], { ...ENV, READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    expect(r.text).toMatch(/Document_КорректировкаРеализации\].*create_correction/);
+  });
+
   it("пустой состав — код 1 с подсказкой", async () => {
     stub(
       '<?xml version="1.0"?><edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0"><edmx:DataServices><Schema xmlns="http://schemas.microsoft.com/ado/2008/09/edm" Namespace="StandardODATA"><EntityContainer Name="x"></EntityContainer></Schema></edmx:DataServices></edmx:Edmx>',

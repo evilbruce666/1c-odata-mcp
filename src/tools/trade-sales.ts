@@ -46,6 +46,14 @@ export const SALES_DOCS = {
 } as const;
 export type SalesKind = keyof typeof SALES_DOCS;
 
+/** Документы Бухгалтерии без аналога в УТ, КА и ERP: замену называют и сами инструменты, и защита записи. */
+export const SERVICES_ACT_IN_TRADE =
+  "В Управлении торговлей услуги продаются реализацией: используйте write.sales.create_act. Ничего не записано.";
+export const SUPPLIER_INVOICE_IN_TRADE =
+  "В Управлении торговлей счёт поставщика не документ: оплату согласуют заявкой на расходование " +
+  "(write.money.create_payment_request), товар принимают приобретением (write.purchase.create_purchase). " +
+  "Ничего не записано.";
+
 /** Хозяйственные операции: первая — по умолчанию (решения владельца, 21.11.2026: комиссия — приём и возврат). */
 export const SALES_OPS: Partial<Record<SalesKind, readonly string[]>> = {
   shipment: ["РеализацияКлиенту"],

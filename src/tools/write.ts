@@ -101,6 +101,8 @@ import {
 } from "./unf-sales.js";
 import { createTradeNomenclature, tradeNomenclatureSchema } from "./trade-nomenclature.js";
 import {
+  SERVICES_ACT_IN_TRADE,
+  SUPPLIER_INVOICE_IN_TRADE,
   SALES_OPS,
   copyTradeSales,
   editTradeSalesLines,
@@ -5184,12 +5186,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             },
             confirm,
           );
-        if (await tradeSalesSet(conn, "purchase"))
-          return fail(
-            "В Управлении торговлей счёт поставщика не документ: оплату согласуют заявкой на расходование " +
-              "(write.money.create_payment_request), товар принимают приобретением (write.purchase.create_purchase). " +
-              "Ничего не записано.",
-          );
+        if (await tradeSalesSet(conn, "purchase")) return fail(SUPPLIER_INVOICE_IN_TRADE);
         const set = await requireEntity(
           conn,
           WRITE_DOCUMENTS.supplierInvoice,
@@ -6763,10 +6760,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     }) =>
       guard("write.sales.create_services_act", async () => {
         const conn = ctx.db(database);
-        if (await tradeSalesSet(conn, "shipment"))
-          return fail(
-            "В Управлении торговлей услуги продаются реализацией: используйте write.sales.create_act. Ничего не записано.",
-          );
+        if (await tradeSalesSet(conn, "shipment")) return fail(SERVICES_ACT_IN_TRADE);
         const set = await requireEntity(
           conn,
           WRITE_DOCUMENTS.servicesAct,

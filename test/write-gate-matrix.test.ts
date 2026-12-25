@@ -41,6 +41,8 @@ const RETAIL = [
   "Catalog_БанковскиеСчета",
   "Catalog_КонтактныеЛица",
   "Document_УстановкаЦенНоменклатуры",
+  "Catalog_ВидыЦен",
+  "InformationRegister_ЦеныНоменклатуры",
   "Document_КомплектацияЗапасов",
   "Document_ПриходнаяНакладная",
   "Document_РасходнаяНакладная",
@@ -97,6 +99,7 @@ describe("объект опубликован, но устроен иначе (�
     ["ut11", "Catalog_Контрагенты", "Партнер_Key", "write.counterparty.create_counterparty"],
     ["ut11", "Catalog_ВидыЦен", "ВалютаЦены_Key", "write.pricing.create_price_setting"],
     ["ut11", "Document_АвансовыйОтчет", "ПодотчетноеЛицо_Key", "write.money.create_advance_report"],
+    ["rtl30", "InformationRegister_ЦеныНоменклатуры", "Актуальность", "write.pricing.create_price_setting"],
   ] as const)("%s: у %s нет %s — %s", async (schema, set, field, tool) => {
     const row = await gateRow(schema, [], ["Document_ЗаказКлиента"], { set, fields: [field] });
     const cell = row[tool]!;
@@ -118,6 +121,25 @@ describe("чужая конфигурация: отказ прежний, без
         expect(row[name]!.text).toMatch(NOT_SUPPORTED);
         expect(row[name]!.text).not.toContain("опубликуйте");
       }
+    }
+  });
+
+  // Ревью 25.12: отказ советовал опубликовать заявку ради инструмента, который в УТ откажет и с ней.
+  it.each([
+    [
+      "write.money.create_payout_order",
+      "Document_ЗаявкаНаРасходованиеДенежныхСредств",
+      "create_payment_request",
+    ],
+    ["write.sales.create_services_act", "Document_РеализацияТоваровУслуг", "create_act"],
+    ["write.purchase.create_supplier_invoice", "Document_ПриобретениеТоваровУслуг", "create_purchase"],
+  ])("%s в УТ и КА без %s: называет замену, а не публикацию", async (tool, hidden, instead) => {
+    for (const schema of ["ut11", "ka26"] as const) {
+      const cell = (await gateRow(schema, [hidden], ["Document_ЗаказКлиента"]))[tool]!;
+      expect(cell.isError).toBe(true);
+      expect(cell.text).toContain(instead);
+      expect(cell.text).not.toMatch(ABSENT);
+      expect(cell.writes).toBe(0);
     }
   });
 

@@ -48,11 +48,26 @@ import {
 import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
+import { accountingRegister } from "../config/accounting.js";
 import { TRADE_ADVANCE, tradeAdvanceSet } from "../tools/trade-advance.js";
 import { STOCK_DOCS, tradeStockSchema } from "../tools/trade-warehouse.js";
-import { MONEY_DOCS, tradeMoneySet, type MoneyKind } from "../tools/trade-money.js";
-import { SALES_DOCS, tradeSalesSet, type SalesKind } from "../tools/trade-sales.js";
-import { ACCOUNTING_OBJECTS, findGaps, gapRefusal, tradeNeeds, type Need } from "./write-needs.js";
+import { MONEY_DOCS, PAYOUT_ORDER_IN_TRADE, tradeMoneySet, type MoneyKind } from "../tools/trade-money.js";
+import {
+  SALES_DOCS,
+  SERVICES_ACT_IN_TRADE,
+  SUPPLIER_INVOICE_IN_TRADE,
+  tradeSalesSet,
+  type SalesKind,
+} from "../tools/trade-sales.js";
+import {
+  ACCOUNTING_OBJECTS,
+  findGaps,
+  gapRefusal,
+  hasAll,
+  tradeNeeds,
+  UNF_PRICE_NEEDS,
+  type Need,
+} from "./write-needs.js";
 import { registerDebtTools } from "../tools/debts.js";
 import { registerMonthCloseTools } from "../tools/month-close.js";
 import { registerCardTools } from "../tools/card.js";
@@ -552,7 +567,9 @@ interface TradeWrite {
   /** Схема базы позволяет: у цен — опубликован механизм цен, у контрагента — партнёры. */
   ready: Ready;
   /** Свой объект инструмента, если он не тот, по которому решает ready. У общих инструментов объект — из entitySet. */
-  object?: string;
+  object?: string | readonly string[];
+  /** Требования инструмента, если одного объекта мало. */
+  needs?: readonly Need[];
 }
 /** object — объект, без которого инструмент не работает: по нему отказ называет причину. */
 type Ready = ((conn: Connection, args: Record<string, unknown>) => Promise<boolean>) & { object?: string };
@@ -708,7 +725,11 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   // Сделки (CRM): публикацию, вид сделки и этапы проверяет сам инструмент.
   // Отчёт комитенту: регистры и соглашение проверяет сам инструмент.
   "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
-  "write.document.create_correction": { applies: () => true, ready: async () => true },
+  "write.document.create_correction": {
+    applies: () => true,
+    ready: async () => true,
+    object: CORRECTION_SETS,
+  },
   "write.sales.create_commission_report": {
     applies: () => true,
     ready: async () => true,
@@ -805,7 +826,7 @@ const UNF_CATALOGS = new Set([
 /** Цены Розницы: документ установки цен и независимый регистр с видом цен и актуальностью. */
 const unfPrices = needs(
   PRICE_DOC,
-  async (conn) => (await conn.available()).has(PRICE_DOC) && (await unfPriceSchema(conn)),
+  async (conn) => (await hasAll(conn, UNF_PRICE_NEEDS)) && (await unfPriceSchema(conn)),
 );
 const UNF_WRITE: Record<string, TradeWrite> = {
   "write.counterparty.create_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
@@ -886,7 +907,7 @@ const UNF_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: published("Document_ИнвентаризацияЗапасов"),
   },
-  "write.pricing.create_price_setting": { applies: () => true, ready: unfPrices },
+  "write.pricing.create_price_setting": { applies: () => true, ready: unfPrices, needs: UNF_PRICE_NEEDS },
   "write.purchase.create_received_invoice": {
     applies: () => true,
     ready: published("Document_СчетФактураПолученный"),
@@ -1025,14 +1046,20 @@ const TRADE_WRITE_HINT =
 
 /** Объект вызова: у общих инструментов — из entitySet, у остальных — свой. */
 const objectOf = (write: TradeWrite, args: Record<string, unknown>): string | undefined =>
-  typeof args.entitySet === "string" ? args.entitySet : (write.object ?? write.ready.object);
+  typeof args.entitySet === "string" ? args.entitySet : objectsOf(write)[0];
+const objectsOf = (write: TradeWrite): readonly string[] => [write.object ?? write.ready.object ?? []].flat();
+/** Требования вызова в Рознице и УНФ. */
+const unfNeeds = (write: TradeWrite, object: string): readonly Need[] => write.needs ?? [{ sets: [object] }];
 
-/** В УТ, КА и ERP эти инструменты всегда отказывают и называют замену: в списке нехватки им не место. */
-const REPLACED_IN_TRADE = new Set([
-  "write.sales.create_services_act",
-  "write.purchase.create_supplier_invoice",
-  "write.money.create_payout_order",
-]);
+/**
+ * Документы Бухгалтерии без аналога в УТ, КА и ERP. Замену называет сам инструмент, а если защита до него не пустила —
+ * этот текст: советовать публикацию ради инструмента, который всё равно откажет, нельзя (ревью 25.12).
+ */
+const REPLACED_IN_TRADE: Record<string, string> = {
+  "write.sales.create_services_act": SERVICES_ACT_IN_TRADE,
+  "write.purchase.create_supplier_invoice": SUPPLIER_INVOICE_IN_TRADE,
+  "write.money.create_payout_order": PAYOUT_ORDER_IN_TRADE,
+};
 
 /** Чего инструментам записи не хватает в этой базе: объект и инструменты, которым он нужен (для --check). */
 export async function writeGaps(
@@ -1044,7 +1071,11 @@ export async function writeGaps(
     to.set(key, [...(to.get(key) ?? []), tool]);
   const unf = await unfRetail(conn);
   const trade = !unf && ((await looksLikeTrade(conn)) || (await tradeWithAccounting(conn)));
-  if (!unf && !trade && (await withoutAccounting(conn))) return { missing, fields };
+  // Бухгалтерия без регистра бухгалтерии: защита откажет почти всем инструментам, остальное перечислять рано.
+  if (!unf && !trade && (await withoutAccounting(conn))) {
+    missing.set(accountingRegister(conn.cfg)[0]!, ["почти все инструменты записи Бухгалтерии"]);
+    return { missing, fields };
+  }
   const collect = async (tool: string, list: readonly Need[]) => {
     const gaps = await findGaps(conn, list);
     for (const n of gaps.missing) add(missing, n.sets[0]!, tool);
@@ -1052,9 +1083,9 @@ export async function writeGaps(
   };
   if (unf || trade) {
     for (const [tool, write] of Object.entries(unf ? UNF_WRITE : TRADE_WRITE)) {
-      const object = write.object ?? write.ready.object;
-      if (!object || (trade && REPLACED_IN_TRADE.has(tool))) continue;
-      await collect(tool, trade ? await tradeNeeds(conn, object) : [{ sets: [object] }]);
+      if (trade && REPLACED_IN_TRADE[tool]) continue;
+      for (const object of objectsOf(write))
+        await collect(tool, trade ? await tradeNeeds(conn, object) : unfNeeds(write, object));
     }
   } else for (const [tool, sets] of Object.entries(ACCOUNTING_OBJECTS)) await collect(tool, [{ sets }]);
   return { missing, fields };
@@ -1118,6 +1149,7 @@ function refuseWriteWithoutAccounting(
       if (unf && unfAllowed) return cb(args, extra);
       if (unf && UNF_BY_DESIGN[name]) return fail(UNF_BY_DESIGN[name]!, "refused");
       if (!unf && (noAccounting || ka) && tradeAllowed) return cb(args, extra);
+      if ((trade || ka) && REPLACED_IN_TRADE[name]) return fail(REPLACED_IN_TRADE[name]!, "refused");
       // Инструмент для этой базы есть, а отказ всё равно: причина — в «Составе OData» или в устройстве объекта, и отказ
       // её называет. «Только для Бухгалтерии» отправляло искать не там (#77, УТ 11.6).
       const write = unf ? UNF_WRITE[name] : trade || ka ? TRADE_WRITE[name] : undefined;
@@ -1125,7 +1157,7 @@ function refuseWriteWithoutAccounting(
       if (object && !again) {
         const checked = await guard(name, async () => {
           const refusal = await gapRefusal(conn, async () =>
-            unf ? [{ sets: [object] }] : tradeNeeds(conn, object),
+            unf ? unfNeeds(write!, object) : tradeNeeds(conn, object),
           );
           return refusal ? fail(refusal.text, refusal.kind) : { content: [] };
         });

@@ -1,7 +1,15 @@
 import type { Connection } from "../context.js";
 import { CATALOGS, WRITE_DOCUMENTS } from "../config/mapping.js";
 import { describeObject, publicationHelp, RECHECK_AFTER_MS } from "../odata/publication.js";
-import { KIND_FIELDS, MECHANISMS, PRICE_DOC, type MechanismSchema } from "../odata/pricing.js";
+import {
+  KIND_FIELDS,
+  MECHANISMS,
+  PRICE_DOC,
+  UNF_KINDS,
+  UNF_PRICE_FIELDS,
+  UNF_PRICES,
+  type MechanismSchema,
+} from "../odata/pricing.js";
 import { TRADE_REPORT } from "../tools/commission.js";
 import { TRADE_ADVANCE } from "../tools/trade-advance.js";
 import { CORRECTION_SETS } from "../tools/trade-correction.js";
@@ -40,6 +48,13 @@ const priceNeeds = (m: MechanismSchema): readonly Need[] => [
   { sets: [PRICE_DOC], fields: m.header, rows: { table: m.rows, fields: m.row } },
   one(m.kinds, KIND_FIELDS),
   { sets: [m.register], rows: { table: "RecordType", fields: m.record } },
+];
+
+/** Цены Розницы и УНФ: по этому же списку решает защита записи (unfPrices). */
+export const UNF_PRICE_NEEDS: readonly Need[] = [
+  one(PRICE_DOC),
+  one(UNF_KINDS),
+  one(UNF_PRICES, UNF_PRICE_FIELDS),
 ];
 
 /** Что нужно объекту торговой базы, чтобы запись в него работала. */
@@ -136,6 +151,12 @@ export async function findGaps(conn: Connection, needs: readonly Need[]): Promis
     if (names.length) gaps.fields.push({ set, names });
   }
   return gaps;
+}
+
+/** Всё нужное есть: решение и причина отказа — по одному списку. */
+export async function hasAll(conn: Connection, needs: readonly Need[]): Promise<boolean> {
+  const gaps = await findGaps(conn, needs);
+  return !gaps.missing.length && !gaps.fields.length;
 }
 
 /**

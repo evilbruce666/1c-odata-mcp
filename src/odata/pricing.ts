@@ -552,16 +552,18 @@ export async function verifyPriceMovements(
  * проведении пишет в регистр записи с ДокументУстановки = документ (живая rtl, 17.12.2026). priceMechanisms Розницу
  * не находит (у неё своя ветка — mechanism «unf»).
  */
-const UNF_PRICES = "InformationRegister_ЦеныНоменклатуры";
-const UNF_KINDS = "Catalog_ВидыЦен";
+export const UNF_PRICES = "InformationRegister_ЦеныНоменклатуры";
+export const UNF_KINDS = "Catalog_ВидыЦен";
 
 /** Схема цен Розницы и УНФ: регистр без регистратора с полями вида цен и актуальности. */
+export const UNF_PRICE_FIELDS = ["ВидЦен_Key", "Номенклатура_Key", "Цена", "Актуальность"] as const;
+
 export async function unfPriceSchema(conn: Connection): Promise<boolean> {
   const meta = await conn.getMetadata();
   const rec = new Set(meta.entities.get(UNF_PRICES)?.properties.map((p) => p.name) ?? []);
   return (
     !meta.entities.has(`${UNF_PRICES}_RecordType`) &&
-    ["ВидЦен_Key", "Номенклатура_Key", "Цена", "Актуальность"].every((f) => rec.has(f)) &&
+    UNF_PRICE_FIELDS.every((f) => rec.has(f)) &&
     meta.entities.has(UNF_KINDS)
   );
 }
