@@ -8,7 +8,7 @@ import { pageCached } from "./cache.js";
 import { callPageStart } from "./call-context.js";
 import { nextDay, num, readByRefs } from "./accounting.js";
 import { NotPublishedError, requireEntity } from "./publication.js";
-import { tradeRefusal, tradeWithoutAccounting, unfRetail } from "./configuration.js";
+import { looksLikeTrade, tradeRefusal, unfRetail } from "./configuration.js";
 import { cmp, odataGuid, or } from "./query.js";
 import { refOf } from "./settlements-aging.js";
 
@@ -36,7 +36,7 @@ export const WAREHOUSE_BATCH = 10;
  * в УТ неверен, его нет в самой конфигурации.
  */
 export async function stockInsteadOfAccounts(conn: Connection): Promise<void> {
-  if (!(await tradeWithoutAccounting(conn))) return;
+  if (!(await looksLikeTrade(conn))) return;
   throw new NotPublishedError(
     [{ label: "Регистр бухгалтерии «Хозрасчётный»", candidates: accountingRegister(conn.cfg) }],
     tradeRefusal(

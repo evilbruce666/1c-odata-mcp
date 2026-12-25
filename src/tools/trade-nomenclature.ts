@@ -15,7 +15,7 @@ import { previewDay } from "./trade-counterparty.js";
  */
 
 export const KINDS = "Catalog_ВидыНоменклатуры";
-const UNITS = "Catalog_УпаковкиЕдиницыИзмерения";
+export const UNITS = "Catalog_УпаковкиЕдиницыИзмерения";
 const RATES = "Catalog_СтавкиНДС";
 
 /** Поля, которые 1С копирует из вида номенклатуры в позицию (проверено на живой базе: совпадают у всех позиций). */

@@ -80,7 +80,7 @@ const EXCLUDED: Record<string, string> = {
   ВозвратНеперечисленнойЗарплатыПоЗарплатномуПроекту: "зарплата — в зарплатной программе",
 };
 
-const HEAD: Record<MoneyKind, readonly string[]> = {
+export const MONEY_HEAD: Record<MoneyKind, readonly string[]> = {
   cashIn: ["Касса_Key", "ХозяйственнаяОперация", "ПринятоОт", "КассаОтправитель"],
   cashOut: ["Касса_Key", "ХозяйственнаяОперация", "Выдать", "ПодотчетноеЛицо_Key"],
   bankIn: ["БанковскийСчет_Key", "ХозяйственнаяОперация", "ПроведеноБанком", "БанковскийСчетОтправитель_Key"],
@@ -95,7 +95,7 @@ export async function tradeMoneySet(conn: Connection, kind: MoneyKind): Promise<
   const meta = await conn.getMetadata();
   const head = new Set(meta.entities.get(set)?.properties.map((p) => p.name) ?? []);
   const rows = new Set(meta.entities.get(`${set}_РасшифровкаПлатежа`)?.properties.map((p) => p.name) ?? []);
-  return HEAD[kind].every((f) => head.has(f)) && rows.has("Сумма") ? set : undefined;
+  return MONEY_HEAD[kind].every((f) => head.has(f)) && rows.has("Сумма") ? set : undefined;
 }
 
 export interface BudgetInput {

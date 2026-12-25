@@ -63,6 +63,18 @@ describe("--check по переменным окружения", () => {
     expect(r.text).toContain("РасчетыСКлиентамиПоСрокам");
   });
 
+  // Отказ записи называл не ту причину (#77): чего не хватает, видно до первого вызова.
+  it("запись включена — называет, чего нет для неё, и не меняет код возврата", async () => {
+    stub(UT11_METADATA_XML.replaceAll("Document_СчетНаОплатуКлиенту", "Document_Другой"));
+    const on = await run(["--check"], { ...ENV, READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    expect(on.code).toBe(0);
+    expect(on.text).toContain("для записи нет в «Составе OData»");
+    expect(on.text).toMatch(/Document_СчетНаОплатуКлиенту\].*create_invoice/);
+    expect(on.text).not.toMatch(/Document_ЗаказКлиента\]/);
+    const off = await run(["--check"], ENV);
+    expect(off.text).not.toContain("для записи нет");
+  });
+
   it("пустой состав — код 1 с подсказкой", async () => {
     stub(
       '<?xml version="1.0"?><edmx:Edmx xmlns:edmx="http://schemas.microsoft.com/ado/2007/06/edmx" Version="1.0"><edmx:DataServices><Schema xmlns="http://schemas.microsoft.com/ado/2008/09/edm" Namespace="StandardODATA"><EntityContainer Name="x"></EntityContainer></Schema></edmx:DataServices></edmx:Edmx>',

@@ -60,7 +60,7 @@ const SALES_EXCLUDED: Record<string, string> = {
   ПоставкаПодПринципала: "поставка под принципала (агентская схема) коннектором не поддержана",
 };
 
-const HEAD: Record<SalesKind, readonly string[]> = {
+export const SALES_HEAD: Record<SalesKind, readonly string[]> = {
   shipment: ["ХозяйственнаяОперация", "Соглашение_Key", "НалогообложениеНДС", "Статус"],
   purchase: ["ХозяйственнаяОперация", "НалогообложениеНДС", "Склад_Key"],
   returnFromCustomer: ["ХозяйственнаяОперация", "Соглашение_Key", "НалогообложениеНДС"],
@@ -79,7 +79,7 @@ export async function tradeSalesSet(conn: Connection, kind: SalesKind): Promise<
   if (!(await conn.available()).has(set)) return undefined;
   if (!(await tradeWriting(conn))) return undefined;
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? []);
-  return HEAD[kind].every((f) => props.has(f)) ? set : undefined;
+  return SALES_HEAD[kind].every((f) => props.has(f)) ? set : undefined;
 }
 
 // ─── Строки ───

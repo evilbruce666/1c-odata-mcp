@@ -92,7 +92,7 @@ export const MECHANISMS: Record<PriceMechanism, MechanismSchema> = {
 };
 
 const EMPTY = "00000000-0000-0000-0000-000000000000";
-const KIND_FIELDS = ["Ref_Key", "Description", "ВалютаЦены_Key"];
+export const KIND_FIELDS = ["Ref_Key", "Description", "ВалютаЦены_Key"];
 
 /** Механизмы, которые поддерживает схема этой базы: документ, вид цен и регистр — со всеми нужными полями. */
 export async function priceMechanisms(conn: Connection): Promise<PriceMechanism[]> {

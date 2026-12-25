@@ -67,7 +67,7 @@ export async function stockInAccountingBaseRefusal(
 }
 
 /** Поля, которые пишет сборщик УТ: документ подходит, если в схеме есть все. */
-const HEADER: Record<StockKind, readonly string[]> = {
+export const STOCK_HEAD: Record<StockKind, readonly string[]> = {
   transfer: [
     "Организация_Key",
     "СкладОтправитель_Key",
@@ -87,7 +87,7 @@ const HEADER: Record<StockKind, readonly string[]> = {
   inventory: ["Склад_Key", "Статус", "УчетныеДанныеЗаполнены"],
   consumption: ["Организация_Key", "Склад_Key", "ХозяйственнаяОперация", "ПотреблениеДляДеятельности"],
 };
-const ROWS: Record<StockKind, readonly string[]> = {
+export const STOCK_ROWS: Record<StockKind, readonly string[]> = {
   transfer: ["Номенклатура_Key", "Количество", "КоличествоУпаковок"],
   surplus: ["Номенклатура_Key", "Количество", "Цена", "Сумма", "Серия_Key"],
   writeoff: ["Номенклатура_Key", "Количество", "Серия_Key"],
@@ -112,7 +112,9 @@ export async function tradeStockSchema(conn: Connection, set: string): Promise<S
   const head = new Set(meta.entities.get(set)?.properties.map((p) => p.name) ?? []);
   const rows = new Set(meta.entities.get(`${set}_Товары`)?.properties.map((p) => p.name) ?? []);
   if (rows.has("СчетУчета_Key")) return undefined;
-  return HEADER[kind].every((f) => head.has(f)) && ROWS[kind].every((f) => rows.has(f)) ? kind : undefined;
+  return STOCK_HEAD[kind].every((f) => head.has(f)) && STOCK_ROWS[kind].every((f) => rows.has(f))
+    ? kind
+    : undefined;
 }
 
 export interface StockLine {

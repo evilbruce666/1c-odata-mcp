@@ -27,13 +27,8 @@ export async function tradeWithoutAccounting(conn: Connection): Promise<boolean>
 const UT_FIELD = "Партнер_Key";
 const utShaped = new WeakMap<object, boolean>();
 
-/**
- * КА 2 или ERP 2: регистр бухгалтерии есть, а документы и справочники устроены как в УТ. Признак — поле «Партнёр» у
- * любого опубликованного документа или справочника и «Хозяйственная операция» у документа: при неполном составе OData он не теряется, потому что без таких
- * объектов нечего и записывать. Бухгалтерия с ним не путается: поля «Партнёр» в ней нет.
- */
-export async function tradeWithAccounting(conn: Connection): Promise<boolean> {
-  if (await withoutAccounting(conn)) return false;
+/** Документы и справочники устроены как в УТ: поле «Партнёр» и «Хозяйственная операция» у документа. */
+async function shapedAsTrade(conn: Connection): Promise<boolean> {
   const { entities } = await conn.getMetadata();
   let shaped = utShaped.get(entities);
   if (shaped === undefined) {
@@ -46,6 +41,24 @@ export async function tradeWithAccounting(conn: Connection): Promise<boolean> {
     utShaped.set(entities, shaped);
   }
   return shaped;
+}
+
+/**
+ * КА 2 или ERP 2: регистр бухгалтерии есть, а документы и справочники устроены как в УТ. Признак — поле «Партнёр» у
+ * любого опубликованного документа или справочника и «Хозяйственная операция» у документа: при неполном составе OData он не теряется, потому что без таких
+ * объектов нечего и записывать. Бухгалтерия с ним не путается: поля «Партнёр» в ней нет.
+ */
+export async function tradeWithAccounting(conn: Connection): Promise<boolean> {
+  return !(await withoutAccounting(conn)) && (await shapedAsTrade(conn));
+}
+
+/**
+ * База без бухучёта похожа на УТ — по регистрам склада и продаж или по полям документов: регистры могли не
+ * опубликовать. Только для текста отказа: отчёты и запись решают по tradeWithoutAccounting и tradeWriting.
+ */
+export async function looksLikeTrade(conn: Connection): Promise<boolean> {
+  if (await tradeWithoutAccounting(conn)) return true;
+  return (await withoutAccounting(conn)) && !(await unfRetail(conn)) && (await shapedAsTrade(conn));
 }
 
 /** Оперативный учёт устроен как в УТ: сама УТ или КА 2 / ERP 2. Для отчётов и регистров. */
@@ -154,7 +167,7 @@ export const unfRefusal = (what: string): string =>
 /** Отказ инструмента бухучёта в базе без него: текст под конфигурацию (УНФ/Розница, УТ) или undefined. */
 export async function noAccountingRefusal(conn: Connection, what: string): Promise<string | undefined> {
   if (await unfRetail(conn)) return unfRefusal(what);
-  if (await tradeWithoutAccounting(conn)) return tradeRefusal(what);
+  if (await looksLikeTrade(conn)) return tradeRefusal(what);
   return undefined;
 }
 
@@ -176,6 +189,6 @@ export const TRADE_TOOLS_HINT =
 
 /** Текст отказа инструмента бухучёта в торговой базе. */
 export const tradeRefusal = (what: string): string =>
-  `${what} В этой базе нет регистра бухгалтерии «Хозрасчётный», но есть регистры оперативного учёта: похоже, это ` +
+  `${what} В этой базе нет регистра бухгалтерии «Хозрасчётный», а объекты — как в оперативном учёте: похоже, это ` +
   "Управление торговлей, бухгалтерского учёта в ней нет. Если это КА или ERP, опубликуйте «Хозрасчётный» в составе " +
   `OData. ${TRADE_TOOLS_HINT}`;

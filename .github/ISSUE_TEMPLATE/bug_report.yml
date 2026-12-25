@@ -15,22 +15,40 @@ body:
       label: Шаги воспроизведения
       placeholder: |
         1. Какой инструмент вызвали и с какими параметрами
-        2. Что вернулось
+        2. Что вернулось (уберите названия организаций и контрагентов, ИНН, ФИО)
     validations:
       required: true
   - type: input
     id: config
     attributes:
       label: Конфигурация 1С
-      placeholder: "напр. Бухгалтерия предприятия 3.0, площадка Scloud"
+      description: Название и точный релиз — «О программе» в 1С.
+      placeholder: "напр. Управление торговлей 11.6.3.50, площадка Scloud"
   - type: input
     id: versions
     attributes:
       label: Версии
       placeholder: "1c-odata-mcp x.y.z, Node 22.x, ОС"
   - type: textarea
+    id: check
+    attributes:
+      label: Вывод --check
+      description: |
+        `npx -y 1c-odata-mcp --check --config "путь к конфигу приложения"`. Уберите адрес и название базы.
+        Покажет конфигурацию и чего нет в «Составе OData».
+      render: shell
+  - type: dropdown
+    id: published
+    attributes:
+      label: Нужный объект отмечен в «Составе OData»?
+      description: Документ, справочник или регистр, с которым работает инструмент.
+      options:
+        - Да, проверил(а) в 1С
+        - Нет
+        - Не знаю
+  - type: textarea
     id: logs
     attributes:
       label: Логи / сообщение об ошибке
-      description: Вывод из stderr (БЕЗ паролей и персональных данных).
+      description: Вывод из stderr (БЕЗ паролей, названий контрагентов и персональных данных).
       render: shell

@@ -1,7 +1,7 @@
 /**
  * `1c-odata-mcp --check` — диагностика подключения из терминала до клиента: тот же разбор настроек, что у сервера, и по
  * каждой базе один GET $metadata. Печатает версию OData, число объектов, что это за конфигурация и каких объектов для
- * основных вопросов не хватает в «Составе OData». Ничего не пишет ни в 1С, ни в файлы; пароль не печатает.
+ * основных вопросов и для включённой записи не хватает в «Составе OData». Ничего не пишет ни в 1С, ни в файлы; пароль не печатает.
  * Настройки у новичка лежат не в терминале, а в блоке env конфига приложения — его читает --config.
  */
 import { parseConfig, unencryptedDatabases } from "../config/env.js";
@@ -10,7 +10,8 @@ import { CATALOGS, REGISTERS } from "../config/mapping.js";
 import { ServerContext, type Connection } from "../context.js";
 import type { ClientTools } from "../odata/client.js";
 import { ODataError } from "../odata/errors.js";
-import { createServer } from "../mcp/server.js";
+import { createServer, writeGaps } from "../mcp/server.js";
+import { describeObject } from "../odata/publication.js";
 import { plainPasswords, readClientConfig } from "../secrets/client-config.js";
 import { MIGRATE_COMMAND } from "../secrets/migrate.js";
 
@@ -79,6 +80,23 @@ function advice(e: unknown): string {
   return "";
 }
 
+/**
+ * Каких объектов не хватает инструментам записи — только у базы, где запись включена: узкий «Состав» для чтения норма.
+ * На код возврата не влияет: ненужные инструменты публиковать незачем.
+ */
+async function printWriteGaps(conn: Connection, print: Print): Promise<void> {
+  const { missing, fields } = await writeGaps(conn);
+  const short = (tools: string[]) => tools.map((t) => t.replace(/^write\.\w+\./, "")).join(", ");
+  if (missing.size) {
+    print("  для записи нет в «Составе OData» (опубликуйте, если нужны эти инструменты):");
+    for (const [set, tools] of missing) print(`    ${describeObject(set)} — ${short(tools)}`);
+  }
+  if (fields.size) {
+    print("  устроены не так, как ждёт коннектор (другой релиз или доработка), запись в них откажет:");
+    for (const [what, tools] of fields) print(`    ${what} — ${short(tools)}`);
+  }
+}
+
 /** Описание базы одним запросом; true — база отвечает и состав не пуст. */
 async function checkBase(ctx: ServerContext, name: string, print: Print): Promise<boolean> {
   const conn = ctx.db(name);
@@ -93,6 +111,7 @@ async function checkBase(ctx: ServerContext, name: string, print: Print): Promis
       print(
         `  нет в «Составе OData» (нужны для части вопросов): ${d.missing.map((m) => m.replace("_", " ")).join("; ")}`,
       );
+    if (d.kind !== "empty" && !conn.behavior.readOnly && conn.cfg.writable) await printWriteGaps(conn, print);
     return d.kind !== "empty";
   } catch (e) {
     print(`  не получилось: ${e instanceof Error ? e.message : String(e)}`);

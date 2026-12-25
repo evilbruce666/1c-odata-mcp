@@ -40,12 +40,11 @@ import { registerPricingTools } from "../tools/pricing.js";
 import { registerWarehouseTools } from "../tools/warehouses.js";
 import {
   kaPostingsLag,
+  looksLikeTrade,
   tradeWithAccounting,
-  tradeWithoutAccounting,
   unfRetail,
   withoutAccounting,
 } from "../odata/configuration.js";
-import { NotPublishedError, publicationHelp, requireEntity } from "../odata/publication.js";
 import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
 import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
@@ -53,6 +52,7 @@ import { TRADE_ADVANCE, tradeAdvanceSet } from "../tools/trade-advance.js";
 import { STOCK_DOCS, tradeStockSchema } from "../tools/trade-warehouse.js";
 import { MONEY_DOCS, tradeMoneySet, type MoneyKind } from "../tools/trade-money.js";
 import { SALES_DOCS, tradeSalesSet, type SalesKind } from "../tools/trade-sales.js";
+import { ACCOUNTING_OBJECTS, findGaps, gapRefusal, tradeNeeds, type Need } from "./write-needs.js";
 import { registerDebtTools } from "../tools/debts.js";
 import { registerMonthCloseTools } from "../tools/month-close.js";
 import { registerCardTools } from "../tools/card.js";
@@ -551,10 +551,13 @@ interface TradeWrite {
   applies: (args: Record<string, unknown>) => boolean;
   /** Схема базы позволяет: у цен — опубликован механизм цен, у контрагента — партнёры. */
   ready: Ready;
+  /** Свой объект инструмента, если он не тот, по которому решает ready. У общих инструментов объект — из entitySet. */
+  object?: string;
 }
-/** doc — документ, без которого инструмент в торговой базе не работает: отказ называет его. */
-type Ready = ((conn: Connection, args: Record<string, unknown>) => Promise<boolean>) & { doc?: string };
-const needsDoc = (doc: string, ready: Ready): Ready => Object.assign(ready, { doc });
+/** object — объект, без которого инструмент не работает: по нему отказ называет причину. */
+type Ready = ((conn: Connection, args: Record<string, unknown>) => Promise<boolean>) & { object?: string };
+const needs = <F extends Ready>(object: string, ready: F): F & { object: string } =>
+  Object.assign(ready, { object });
 /** Справочники, которые запись в УТ создаёт. */
 const TRADE_CATALOGS = new Set([
   "Catalog_НомераГТД",
@@ -569,29 +572,30 @@ const TRADE_CATALOGS = new Set([
   "Catalog_ХарактеристикиНоменклатуры",
   DEALS,
 ]);
-const prices = async (conn: Connection) => (await priceMechanisms(conn)).length > 0;
-const partners = (conn: Connection) => tradeCounterpartySchema(conn);
+const published = (set: string) => needs(set, async (conn) => (await conn.available()).has(set));
+const prices = needs(PRICE_DOC, async (conn) => (await priceMechanisms(conn)).length > 0);
+const partners = needs("Catalog_Контрагенты", (conn) => tradeCounterpartySchema(conn));
 const NOMENCLATURE = "Catalog_Номенклатура";
-const nomenclature = (conn: Connection) => tradeNomenclatureSchema(conn, NOMENCLATURE);
+const nomenclature = needs(NOMENCLATURE, (conn) => tradeNomenclatureSchema(conn, NOMENCLATURE));
 /** Складские документы УТ: перемещение, излишки, недостачи, пересчёт — устроены как в УТ, а не как в Бухгалтерии. */
 const STOCK_SETS = new Set<string>(Object.values(STOCK_DOCS));
-const stock = (set: string) =>
-  needsDoc(set, async (conn) => (await tradeStockSchema(conn, set)) !== undefined);
+const stock = (set: string): Ready =>
+  needs(set, async (conn) => (await tradeStockSchema(conn, set)) !== undefined);
 const stockOf = (conn: Connection, a: Record<string, unknown>) => stock(String(a.entitySet))(conn, a);
 /** Денежные документы УТ: ПКО, РКО, безналичные, заявка — по устройству документа (хозяйственная операция, касса). */
 const MONEY_SETS = new Map<string, MoneyKind>(
   (Object.entries(MONEY_DOCS) as Array<[MoneyKind, string]>).map(([k, set]) => [set, k]),
 );
-const money = (kind: MoneyKind) =>
-  needsDoc(MONEY_DOCS[kind], async (conn) => (await tradeMoneySet(conn, kind)) !== undefined);
+const money = (kind: MoneyKind): Ready =>
+  needs(MONEY_DOCS[kind], async (conn) => (await tradeMoneySet(conn, kind)) !== undefined);
 const moneyOf = (conn: Connection, a: Record<string, unknown>) =>
   money(MONEY_SETS.get(String(a.entitySet))!)(conn, a);
 /** Продажи и закупки УТ: реализация, приобретение, возвраты, счёт клиенту, заказы, счета-фактуры. */
 const SALES_SETS = new Map<string, SalesKind>(
   (Object.entries(SALES_DOCS) as Array<[SalesKind, string]>).map(([k, set]) => [set, k]),
 );
-const sales = (kind: SalesKind) =>
-  needsDoc(SALES_DOCS[kind], async (conn) => (await tradeSalesSet(conn, kind)) !== undefined);
+const sales = (kind: SalesKind): Ready =>
+  needs(SALES_DOCS[kind], async (conn) => (await tradeSalesSet(conn, kind)) !== undefined);
 const salesOf = (conn: Connection, a: Record<string, unknown>) =>
   sales(SALES_SETS.get(String(a.entitySet))!)(conn, a);
 /** Взаимозачёт задолженности УТ: проведение и пометка (создание — write.money.create_debt_adjustment). */
@@ -608,10 +612,10 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.pricing.create_price_setting": { applies: () => true, ready: prices },
   "write.warehouse.create_assembly": {
     applies: () => true,
-    ready: async (conn) => (await conn.available()).has("Document_СборкаТоваров"),
+    ready: published("Document_СборкаТоваров"),
   },
   // Взаимозачёт задолженности: публикацию документа и объектов расчётов проверяет сам инструмент.
-  "write.money.create_debt_adjustment": { applies: () => true, ready: async () => true },
+  "write.money.create_debt_adjustment": { applies: () => true, ready: async () => true, object: TRADE_DEBT },
   "write.document.post_document": {
     applies: (a) =>
       a.entitySet === PRICE_DOC ||
@@ -667,24 +671,52 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
                     : partners(conn),
   },
   "write.counterparty.create_counterparty": { applies: () => true, ready: partners },
-  "write.counterparty.create_partner": { applies: () => true, ready: partners },
+  "write.counterparty.create_partner": { applies: () => true, ready: partners, object: PARTNERS },
   "write.counterparty.update_counterparty": { applies: () => true, ready: partners },
-  "write.counterparty.create_bank_account": { applies: () => true, ready: partners },
-  "write.counterparty.create_contact_person": { applies: () => true, ready: partners },
-  "write.catalog.create_contract": { applies: () => true, ready: partners },
-  "write.catalog.create_agreement": { applies: () => true, ready: partners },
+  "write.counterparty.create_bank_account": {
+    applies: () => true,
+    ready: partners,
+    object: "Catalog_БанковскиеСчетаКонтрагентов",
+  },
+  "write.counterparty.create_contact_person": {
+    applies: () => true,
+    ready: partners,
+    object: "Catalog_КонтактныеЛицаПартнеров",
+  },
+  "write.catalog.create_contract": {
+    applies: () => true,
+    ready: partners,
+    object: "Catalog_ДоговорыКонтрагентов",
+  },
+  "write.catalog.create_agreement": {
+    applies: () => true,
+    ready: partners,
+    object: "Catalog_СоглашенияСКлиентами",
+  },
   "write.catalog.create_nomenclature": { applies: () => true, ready: nomenclature },
   // Номер ГТД (страна — у элемента) и характеристика (владелец — по карточке позиции) — решает сам инструмент.
-  "write.catalog.create_customs_declaration": { applies: () => true, ready: async () => true },
-  "write.catalog.create_characteristic": { applies: () => true, ready: async () => true },
+  "write.catalog.create_customs_declaration": {
+    applies: () => true,
+    ready: async () => true,
+    object: "Catalog_НомераГТД",
+  },
+  "write.catalog.create_characteristic": {
+    applies: () => true,
+    ready: async () => true,
+    object: "Catalog_ХарактеристикиНоменклатуры",
+  },
   // Сделки (CRM): публикацию, вид сделки и этапы проверяет сам инструмент.
   // Отчёт комитенту: регистры и соглашение проверяет сам инструмент.
   "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
   "write.document.create_correction": { applies: () => true, ready: async () => true },
-  "write.sales.create_commission_report": { applies: () => true, ready: async () => true },
-  "write.crm.create_deal": { applies: () => true, ready: async () => true },
-  "write.crm.move_deal": { applies: () => true, ready: async () => true },
-  "write.crm.update_deal": { applies: () => true, ready: async () => true },
+  "write.sales.create_commission_report": {
+    applies: () => true,
+    ready: async () => true,
+    object: TRADE_REPORT,
+  },
+  "write.crm.create_deal": { applies: () => true, ready: async () => true, object: DEALS },
+  "write.crm.move_deal": { applies: () => true, ready: async () => true, object: DEALS },
+  "write.crm.update_deal": { applies: () => true, ready: async () => true, object: DEALS },
   "write.catalog.update_nomenclature": { applies: () => true, ready: nomenclature },
   // Правка, копия и поля складских документов УТ — только этих четырёх документов (белый список полей — в trade-edit).
   ...Object.fromEntries(
@@ -742,7 +774,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.money.create_payment_request": { applies: () => true, ready: money("request") },
   "write.money.create_advance_report": {
     applies: () => true,
-    ready: async (conn) => (await tradeAdvanceSet(conn)) !== undefined,
+    ready: needs(TRADE_ADVANCE, async (conn) => (await tradeAdvanceSet(conn)) !== undefined),
   },
   // Платёжное поручение в УТ — отказ с указанием заявки и списания (сам инструмент объясняет).
   "write.money.create_payout_order": { applies: () => true, ready: money("request") },
@@ -770,10 +802,11 @@ const UNF_CATALOGS = new Set([
   "Catalog_КонтактныеЛица",
   "Catalog_Номенклатура",
 ]);
-const published = (set: string) => async (conn: Connection) => (await conn.available()).has(set);
 /** Цены Розницы: документ установки цен и независимый регистр с видом цен и актуальностью. */
-const unfPrices = async (conn: Connection) =>
-  (await conn.available()).has(PRICE_DOC) && (await unfPriceSchema(conn));
+const unfPrices = needs(
+  PRICE_DOC,
+  async (conn) => (await conn.available()).has(PRICE_DOC) && (await unfPriceSchema(conn)),
+);
 const UNF_WRITE: Record<string, TradeWrite> = {
   "write.counterparty.create_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
   "write.counterparty.create_partner": { applies: () => true, ready: async () => true },
@@ -990,24 +1023,41 @@ const TRADE_WRITE_HINT =
   "(write.document.create_correction); для этих документов — post_document и mark_for_deletion, а правка строк, copy_document и " +
   "update_entity — кроме авансового отчёта, отчёта комитенту и корректировок. Розница и кассы ККМ — нет.";
 
-/** Документ инструмента в торговой базе: у общих инструментов — из entitySet, у остальных — свой. */
-const tradeDocOf = (write: TradeWrite, args: Record<string, unknown>): string | undefined =>
-  typeof args.entitySet === "string" && args.entitySet.startsWith("Document_")
-    ? args.entitySet
-    : write.ready.doc;
+/** Объект вызова: у общих инструментов — из entitySet, у остальных — свой. */
+const objectOf = (write: TradeWrite, args: Record<string, unknown>): string | undefined =>
+  typeof args.entitySet === "string" ? args.entitySet : (write.object ?? write.ready.object);
 
-/** Документ опубликован (с перечитыванием схемы) — или отказ с его названием и местом в «Составе OData». */
-async function requireTradeDoc(conn: Connection, doc: string): Promise<void> {
-  try {
-    await requireEntity(conn, [doc], "Документ этого инструмента");
-  } catch (e) {
-    if (!(e instanceof NotPublishedError)) throw e;
-    throw new NotPublishedError(
-      e.missing,
-      `${publicationHelp(e.missing)}\nЕсли документа нет в списке «Состава», включите его функцию в настройках 1С и ` +
-        "откройте «Состав» заново. Ничего не записано.",
-    );
-  }
+/** В УТ, КА и ERP эти инструменты всегда отказывают и называют замену: в списке нехватки им не место. */
+const REPLACED_IN_TRADE = new Set([
+  "write.sales.create_services_act",
+  "write.purchase.create_supplier_invoice",
+  "write.money.create_payout_order",
+]);
+
+/** Чего инструментам записи не хватает в этой базе: объект и инструменты, которым он нужен (для --check). */
+export async function writeGaps(
+  conn: Connection,
+): Promise<{ missing: Map<string, string[]>; fields: Map<string, string[]> }> {
+  const missing = new Map<string, string[]>();
+  const fields = new Map<string, string[]>();
+  const add = (to: Map<string, string[]>, key: string, tool: string) =>
+    to.set(key, [...(to.get(key) ?? []), tool]);
+  const unf = await unfRetail(conn);
+  const trade = !unf && ((await looksLikeTrade(conn)) || (await tradeWithAccounting(conn)));
+  if (!unf && !trade && (await withoutAccounting(conn))) return { missing, fields };
+  const collect = async (tool: string, list: readonly Need[]) => {
+    const gaps = await findGaps(conn, list);
+    for (const n of gaps.missing) add(missing, n.sets[0]!, tool);
+    for (const g of gaps.fields) add(fields, `${g.set}: ${g.names.join(", ")}`, tool);
+  };
+  if (unf || trade) {
+    for (const [tool, write] of Object.entries(unf ? UNF_WRITE : TRADE_WRITE)) {
+      const object = write.object ?? write.ready.object;
+      if (!object || (trade && REPLACED_IN_TRADE.has(tool))) continue;
+      await collect(tool, trade ? await tradeNeeds(conn, object) : [{ sets: [object] }]);
+    }
+  } else for (const [tool, sets] of Object.entries(ACCOUNTING_OBJECTS)) await collect(tool, [{ sets }]);
+  return { missing, fields };
 }
 
 /**
@@ -1022,7 +1072,11 @@ function refuseWriteWithoutAccounting(
   name: string,
   cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
 ): (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult> {
-  return async (args, extra) => {
+  const gated = async (
+    args: Record<string, unknown>,
+    extra: unknown,
+    again: boolean,
+  ): Promise<CallToolResult> => {
     const several = ctx.databases().length > 1;
     if (typeof args.database === "string" || !several) {
       let conn;
@@ -1045,7 +1099,7 @@ function refuseWriteWithoutAccounting(
         const unfWrite = UNF_WRITE[name];
         if (unf && unfWrite?.applies(args)) unfAllowed = await unfWrite.ready(conn, args);
         noAccounting = await withoutAccounting(conn);
-        if (noAccounting) trade = await tradeWithoutAccounting(conn);
+        if (noAccounting) trade = await looksLikeTrade(conn);
         // КА 2 и ERP 2: документы и справочники как в УТ, поэтому и список разрешённого тот же. Без него документ УТ
         // уходил в сборщики Бухгалтерии, в правку полей и в копию.
         else ka = await tradeWithAccounting(conn);
@@ -1063,33 +1117,39 @@ function refuseWriteWithoutAccounting(
       }
       if (unf && unfAllowed) return cb(args, extra);
       if (unf && UNF_BY_DESIGN[name]) return fail(UNF_BY_DESIGN[name]!, "refused");
+      if (!unf && (noAccounting || ka) && tradeAllowed) return cb(args, extra);
+      // Инструмент для этой базы есть, а отказ всё равно: причина — в «Составе OData» или в устройстве объекта, и отказ
+      // её называет. «Только для Бухгалтерии» отправляло искать не там (#77, УТ 11.6).
+      const write = unf ? UNF_WRITE[name] : trade || ka ? TRADE_WRITE[name] : undefined;
+      const object = write?.applies(args) ? objectOf(write, args) : undefined;
+      if (object && !again) {
+        const checked = await guard(name, async () => {
+          const refusal = await gapRefusal(conn, async () =>
+            unf ? [{ sets: [object] }] : tradeNeeds(conn, object),
+          );
+          return refusal ? fail(refusal.text, refusal.kind) : { content: [] };
+        });
+        // Причины не нашлось: схему могли перечитать, и объект появился. Решение принимается заново с самого начала —
+        // с новой схемой другой бывает и сама конфигурация.
+        return checked.isError ? checked : gated(args, extra, true);
+      }
       if (unf)
         return fail(
           "Этот инструмент записи в 1С:Розница и Управление нашей фирмой пока не поддержан: справочники и документы " +
             `там устроены иначе, чем в Бухгалтерии и Управлении торговлей. Ничего не записано. ${UNF_WRITE_HINT}`,
           "refused",
         );
-      if ((noAccounting || ka) && tradeAllowed) return cb(args, extra);
-      // Инструмент для этой базы есть, а его документа нет в схеме: «только для Бухгалтерии» отправляло искать не там
-      // (#77, УТ 11.6). Схема перечитывается: документ могли опубликовать после её чтения.
-      const tradeWrite = TRADE_WRITE[name];
-      const doc = tradeWrite?.applies(args) ? tradeDocOf(tradeWrite, args) : undefined;
-      if ((trade || ka) && doc && !(await conn.available()).has(doc)) {
-        let ready = false;
-        const checked = await guard(name, async () => {
-          await requireTradeDoc(conn, doc);
-          // Появившийся документ проверяется заново: с другим устройством его принял бы сборщик Бухгалтерии.
-          ready = await tradeWrite!.ready(conn, args);
-          return { content: [] };
-        });
-        if (checked.isError) return checked;
-        if (ready) return cb(args, extra);
-      }
       if (ka)
         return fail(
           "Похоже, это Комплексная автоматизация 2 или ERP 2: документы и справочники в ней устроены как в Управлении " +
-            "торговлей, а этот инструмент или объект для неё не поддержан (или документ не опубликован в составе " +
-            `OData). Ничего не записано. ${TRADE_WRITE_HINT}`,
+            "торговлей, а этот инструмент или объект для неё не поддержан. Ничего не записано. " +
+            TRADE_WRITE_HINT,
+          "refused",
+        );
+      if (trade)
+        return fail(
+          "Этот инструмент записи или этот объект поддерживается только для Бухгалтерии, а здесь, похоже, Управление " +
+            `торговлей: документы и справочники в ней устроены иначе. Ничего не записано. ${TRADE_WRITE_HINT}`,
           "refused",
         );
       if (noAccounting) {
@@ -1099,15 +1159,16 @@ function refuseWriteWithoutAccounting(
         const register = configured ? `«${configured}» (из настройки учёта)` : "«Хозрасчётный»";
         return fail(
           `Этот инструмент записи поддерживается только для Бухгалтерии: в этой базе не опубликован регистр бухгалтерии ${register}` +
-            `${trade ? " (похоже, это Управление торговлей)" : ""}. Документы и справочники в ней устроены иначе, ` +
+            ". Документы и справочники в ней устроены иначе, " +
             "запись на такой базе не проверена. Ничего не записано. Если это Бухгалтерия, КА или ERP, опубликуйте " +
-            `${register} в составе OData.${trade ? ` ${TRADE_WRITE_HINT}` : ""}`,
+            `${register} в составе OData.`,
           "refused",
         );
       }
     }
     return cb(args, extra);
   };
+  return (args, extra) => gated(args, extra, false);
 }
 
 /** Создаёт MCP-сервер и регистрирует все инструменты (чтение + гейтованная запись). */
