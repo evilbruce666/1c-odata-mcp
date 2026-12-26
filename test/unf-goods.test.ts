@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
 import { verifyUnfGoodsMovements, verifyUnfStockMovements } from "../src/tools/unf-sales.js";
@@ -166,7 +166,12 @@ function setup(o: { contracts?: Record<string, unknown>[] } = {}) {
   return { call, posts, fake };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+// Дата документа по умолчанию — «сейчас» с секундами: если секунда сменялась между предпросмотром и записью, тест падал.
+beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"] }));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const purchase = {
   counterpartyRef: CP,
