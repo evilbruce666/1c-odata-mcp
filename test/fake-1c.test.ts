@@ -5,6 +5,7 @@ import { createServer } from "../src/mcp/server.js";
 import { fake1C, type FakeSchema, FAKE_FOLDER_REF } from "./helpers/fake-1c.js";
 import { COMPAT_RUN, SNAPSHOT_REF as id, bp30Metadata } from "./helpers/metadata-snapshot.js";
 import { DOCUMENTS } from "../src/config/mapping.js";
+import { account, inn10, inn12, ogrn, snils } from "./helpers/requisites.js";
 
 /**
  * Все инструменты против «поддельной 1С» на снимке схемы БП 3.0 (test/helpers/fake-1c.ts):
@@ -45,6 +46,31 @@ const SETTINGS_SCOPE = {
 const SETTINGS_UPDATE = { mode: "update", singleWriter: true, accounts: { customerSettlement: id } };
 
 /** Аргументы, которые не подобрать по имени поля. Новый инструмент обычно сюда не нужен. */
+/** Вымышленные реквизиты с верными разрядами: на них схема запросов доходит до конца, а не до первого отказа. */
+const REQUISITES = {
+  inn: inn10(1),
+  kpp: "980001001",
+  ogrn: ogrn(1),
+  registrationDate: "2026-01-01",
+  prefix: "ТТ",
+  taxAuthority: "9800",
+  taxRegistrationDate: "2026-01-01",
+  oktmo: "99000001",
+  okato: "99000",
+  okpo: "00000019",
+  okopf: "12300",
+  okfs: "16",
+  okved: "62.01",
+  phone: "+79000000001",
+  email: "a@example.com",
+};
+const PERSON = {
+  birthDate: "1990-01-01",
+  inn: inn12(1),
+  snils: snils(1),
+  phone: "+79000000001",
+  email: "a@example.com",
+};
 const OVERRIDES: Record<string, Record<string, unknown>> = {
   "write.document.create_correction": {
     basisRef: id,
@@ -183,6 +209,40 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     components: [{ nomenclatureRef: id, quantity: 2 }],
   },
   "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
+  "read.schema.read_catalog": {
+    catalog: "Catalog_Валюты",
+    select: ["Ref_Key", "Description"],
+    orderBy: "Description",
+    filters: undefined,
+  },
+  "write.catalog.create_person": { ...PERSON, fullName: "Тестов Тест Тестович" },
+  "write.catalog.update_person": { ...PERSON, ref: id, fullName: "Тестов Тест Тестович" },
+  "write.organization.create_organization": {
+    ...REQUISITES,
+    type: "legal",
+    name: "Тест",
+    personRef: undefined,
+  },
+  "write.organization.update_organization": { ...REQUISITES, organization: id },
+  "write.organization.create_bank_account": {
+    organization: id,
+    accountNumber: account(1, "049876543"),
+    bik: "049876543",
+    bankDetails: { name: "Тест" },
+  },
+  "write.organization.update_bank_account": {
+    ref: id,
+    label: "Тест",
+    bik: undefined,
+    bankDetails: undefined,
+  },
+  "write.catalog.create_cash_desk": { organization: id, name: "Тест" },
+  "write.organization.set_responsible_person": {
+    organization: id,
+    role: "director",
+    personRef: id,
+    from: "2026-01-01",
+  },
   "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
   "write.money.create_debt_adjustment": {
     operation: "offset",
@@ -292,6 +352,17 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.counterparty.create_reconciliation_act": "сверять нечего",
   // Тело — test/accounting-correction.test.ts.
   "write.document.create_correction": "синтетическое основание не проходит проверки",
+  // Организацию в Бухгалтерии заводит помощник 1С. Тела — test/organization-write.test.ts.
+  "write.organization.create_organization": "В Бухгалтерии и Рознице организацию заводит помощник 1С",
+  "write.organization.update_organization": "В Бухгалтерии и Рознице организацию заводит помощник 1С",
+  "write.organization.create_bank_account": "В Бухгалтерии и Рознице организацию заводит помощник 1С",
+  "write.organization.update_bank_account": "В Бухгалтерии и Рознице организацию заводит помощник 1С",
+  "write.organization.set_responsible_person": "В Бухгалтерии и Рознице организацию заводит помощник 1С",
+  "write.catalog.create_warehouse": "Здесь заведите элемент в 1С",
+  "write.catalog.create_cash_desk": "Здесь заведите элемент в 1С",
+  "write.catalog.create_nomenclature_kind": "Здесь заведите элемент в 1С",
+  "write.catalog.create_person": "уже есть",
+  "write.catalog.update_person": "уже есть",
   // Снимок Бухгалтерии: характеристик там нет — отказ с заменой.
   "write.catalog.create_characteristic": "характеристик номенклатуры нет",
   // Синтетика отвечает строкой на любой отбор: номер «уже есть». Тело — test/supplier-catalogs.test.ts.
@@ -490,6 +561,16 @@ const TRADE_REGISTERS = [
 
 /** Запись, проверенная для Управления торговлей (TRADE_WRITE в src/mcp/server.ts): её допуск — отдельным тестом ниже. */
 const TRADE_WRITE_TOOLS = new Set([
+  "write.catalog.create_person",
+  "write.catalog.update_person",
+  "write.catalog.create_warehouse",
+  "write.catalog.create_cash_desk",
+  "write.catalog.create_nomenclature_kind",
+  "write.organization.create_organization",
+  "write.organization.update_organization",
+  "write.organization.create_bank_account",
+  "write.organization.update_bank_account",
+  "write.organization.set_responsible_person",
   "write.crm.create_deal",
   "write.crm.move_deal",
   "write.crm.update_deal",
@@ -562,6 +643,8 @@ describe("запись на снимке схемы УТ 11 отказывает
     const raw = argsFor(tool);
     if (raw["entitySet"] === "Document_РеализацияТоваровУслуг")
       raw["entitySet"] = "Document_ОтчетОРозничныхПродажах";
+    // Справочники, которые коннектор создаёт, общая правка и пометка в УТ берут; остальные — нет.
+    if (String(raw["entitySet"]).startsWith("Catalog_")) raw["entitySet"] = "Catalog_СтруктураПредприятия";
     const args = registered.inputSchema ? registered.inputSchema.parse(raw) : raw;
     const r = await registered.handler(args, {});
     const text = (r.content ?? []).map((c) => c.text ?? "").join("");

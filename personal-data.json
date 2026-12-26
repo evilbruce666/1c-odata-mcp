@@ -31,6 +31,24 @@
       "when": "always"
     },
     {
+      "tool": "read.organization.get_organization_card",
+      "path": "responsiblePersons[].fullName",
+      "category": "employee",
+      "when": "always"
+    },
+    {
+      "tool": "read.organization.get_organization_card",
+      "path": "bankAccounts[].accountNumber",
+      "category": "organization",
+      "when": "individual"
+    },
+    {
+      "tool": "read.organization.get_organization_card",
+      "path": "bankAccounts[].label",
+      "category": "organization",
+      "when": "individual"
+    },
+    {
       "tool": "read.counterparty.get_customer_history",
       "path": "rows[].responsible",
       "category": "employee",
@@ -366,7 +384,8 @@
       "read.analytics.get_sales_breakdown",
       "read.analytics.get_taxes_paid",
       "read.audit.get_document_history",
-      "read.schema.read_register"
+      "read.schema.read_register",
+      "read.schema.read_catalog"
     ]
   },
   "rawAttributes": [

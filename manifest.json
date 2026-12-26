@@ -4,7 +4,7 @@
   "display_name": "1С через OData: Бухгалтерия и Торговля",
   "version": "1.6.0",
   "description": "MCP-сервер для 1С:Предприятие через OData: Бухгалтерия 3.0, Управление торговлей 11, Розница 3.0 и Комплексная автоматизация 2.6 — чтение и запись документов с предпросмотром (склад, деньги, продажи и закупки, цены, справочники) на естественном языке; запись и в режиме сервера (HTTP).",
-  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — полностью: чтение и запись цен, справочников с характеристиками, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — полностью: чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), Комплексная автоматизация 2.6 — полностью: документы как в Управлении торговлей, бухгалтерские отчёты по проводкам (проверено на 2.6.3), ERP 2 — те же инструменты без производства, на живой базе не проверено. По умолчанию только чтение — 111 инструментов и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей и Комплексной автоматизации — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
+  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — полностью: чтение и запись цен, справочников с характеристиками, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — полностью: чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), Комплексная автоматизация 2.6 — полностью: документы как в Управлении торговлей, бухгалтерские отчёты по проводкам (проверено на 2.6.3), ERP 2 — те же инструменты без производства, на живой базе не проверено. По умолчанию только чтение — 122 инструмента и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей и Комплексной автоматизации — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
   "author": {
     "name": "evilbruce666",
     "url": "https://github.com/evilbruce666"
@@ -2636,6 +2636,176 @@
           "snapshot",
           "note",
           "rows"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read.schema.read_catalog",
+      "title": "Элементы справочника",
+      "description": "Элементы любого опубликованного справочника 1С — когда нет профильного инструмента: контрагентов ищет find_counterparty, товары — list_items, склады — list_warehouses, пользователей — list_users, договоры — list_contracts, свою организацию показывает get_organization_card. Пригодится для физлиц, касс, видов номенклатуры, статей, подразделений. Имена полей — из describe_entity, select обязателен. Помеченные на удаление скрыты. Табличные части, двоичные данные и поля с «пароль», «секрет», «токен» в имени не читаются. В карточках людей — персональные данные: запрашивайте только нужные поля. Права — у пользователя 1С.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "catalog": {
+            "type": "string",
+            "description": "Имя справочника, напр. Catalog_Кассы"
+          },
+          "select": {
+            "minItems": 1,
+            "maxItems": 30,
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Поля, которые вернуть (из describe_entity)"
+          },
+          "filters": {
+            "description": "Отборы, все одновременно",
+            "maxItems": 10,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "Имя поля"
+                },
+                "op": {
+                  "type": "string",
+                  "enum": [
+                    "eq",
+                    "ne",
+                    "gt",
+                    "ge",
+                    "lt",
+                    "le",
+                    "contains"
+                  ],
+                  "description": "Сравнение; contains — подстрока в строковом поле"
+                },
+                "value": {
+                  "description": "Значение",
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                },
+                "type": {
+                  "description": "Для ссылки в составном поле — её тип, напр. Catalog_Контрагенты",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "op",
+                "value"
+              ]
+            }
+          },
+          "includeDeleted": {
+            "description": "true — вместе с помеченными на удаление",
+            "type": "boolean"
+          },
+          "orderBy": {
+            "description": "Поле сортировки; без него — по значениям выбранных полей",
+            "type": "string"
+          },
+          "descending": {
+            "description": "true — по убыванию orderBy",
+            "type": "boolean"
+          },
+          "compact": {
+            "description": "true — без пустых значений, с названиями рядом со ссылками, где их можно определить",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 100,
+            "description": "Сколько элементов вернуть",
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 500
+          },
+          "offset": {
+            "default": 0,
+            "description": "С какой строки начать (0 — с начала); значение из nextOffset прошлого ответа",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "snapshot": {
+            "description": "snapshot прошлой страницы: если данные изменились, в ответе будет dataChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "catalog",
+          "select"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "matched": {
+            "type": "number"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "returned": {
+            "type": "number"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "nextOffset": {
+            "type": "number"
+          },
+          "snapshot": {
+            "type": "string"
+          },
+          "dataChanged": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": {}
+            }
+          },
+          "catalog": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "database",
+          "matched",
+          "offset",
+          "returned",
+          "truncated",
+          "snapshot",
+          "note",
+          "rows",
+          "catalog"
         ],
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": {}
@@ -8590,7 +8760,7 @@
     {
       "name": "read.organization.get_organization_card",
       "title": "Карточка организации (реквизиты)",
-      "description": "Полные реквизиты организации (юрлица) из настроек 1С: ИНН/КПП/ОГРН, полное и сокращённое наименование, дата регистрации, ОКВЭД, налоговый орган, контактная информация (юридический/фактический/почтовый адрес, телефон, email), основной банковский счёт, а также директор и главный бухгалтер. Для ИП директором считается сам предприниматель (берётся из карточки организации); для ООО и т.п. — из регистра «Ответственные лица организаций», если он опубликован в OData (если нет — вернётся заметка, что нужно добавить в «Состав OData»). Работает для любой организации базы — по названию (organization) или автоматически, если она в базе одна. taxRegime — режим налогообложения на сегодня («какой у нас режим»): regimes (usn_income, usn_income_expense, psn), значение 1С в system; source=settings — из настроек 1С, inferred — косвенно по расчёту УСН и патентам, это стоит сказать пользователю.",
+      "description": "Полные реквизиты организации (юрлица) из настроек 1С: ИНН/КПП/ОГРН, полное и сокращённое наименование, дата регистрации, ОКВЭД, налоговый орган, контактная информация (юридический/фактический/почтовый адрес, телефон, email), основной банковский счёт, а также директор и главный бухгалтер. Для ИП директором считается сам предприниматель; для ООО и т.п. — «Ответственные лица организаций», если они опубликованы в OData (если нет — вернётся заметка). В Управлении торговлей и КА ещё все счета (bankAccounts), ответственные лица и регистрация в налоговой. Работает для любой организации базы — по названию (organization) или автоматически, если она в базе одна. taxRegime — режим налогообложения на сегодня («какой у нас режим»): regimes (usn_income, usn_income_expense, psn), значение 1С в system; source=settings — из настроек 1С, inferred — косвенно по расчёту УСН и патентам, это стоит сказать пользователю.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -8748,6 +8918,132 @@
               "fullName"
             ],
             "additionalProperties": {}
+          },
+          "codes": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "taxRegistration": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "kpp": {
+                "type": "string"
+              },
+              "oktmo": {
+                "type": "string"
+              },
+              "registeredOn": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "additionalProperties": {}
+          },
+          "bankAccounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "accountNumber": {
+                  "type": "string"
+                },
+                "bank": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "bik": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "bik"
+                  ],
+                  "additionalProperties": {}
+                },
+                "bankDetailsManual": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "currency": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "code"
+                  ],
+                  "additionalProperties": {}
+                },
+                "main": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "closed": {
+                  "type": "boolean",
+                  "const": true
+                }
+              },
+              "required": [
+                "ref"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "responsiblePersons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "fullName": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": "string"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "role"
+              ],
+              "additionalProperties": {}
+            }
           },
           "taxRegime": {
             "type": "object",
@@ -18480,6 +18776,1528 @@
         "required": [
           "nomenclatureRef",
           "name"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.organization.create_organization",
+      "title": "Создать организацию (УТ 11, КА 2, ERP 2)",
+      "description": "Заводит свою организацию или ИП вместе с регистрацией в налоговой, кодами и контактами. Контрагента создаёт write.counterparty.create_counterparty. Для ИП сначала создайте физлицо (write.catalog.create_person). Реквизиты берите у пользователя, пропущенные не придумывайте: их добавит update_organization. ИНН и ОГРН проверяются по контрольным разрядам, повтор ИНН — отказ. Дальше: create_bank_account и set_responsible_person. По умолчанию предпросмотр (dry-run); создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "legal",
+              "entrepreneur"
+            ],
+            "description": "legal — юрлицо, entrepreneur — ИП"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Рабочее наименование в 1С"
+          },
+          "inn": {
+            "type": "string",
+            "description": "ИНН: 10 цифр у юрлица, 12 у ИП"
+          },
+          "personRef": {
+            "description": "ИП, обязательно: Ref_Key физлица",
+            "type": "string"
+          },
+          "fullName": {
+            "description": "Полное наименование",
+            "type": "string"
+          },
+          "shortName": {
+            "description": "Сокращённое наименование",
+            "type": "string"
+          },
+          "kpp": {
+            "description": "КПП (только юрлицо)",
+            "type": "string"
+          },
+          "ogrn": {
+            "description": "ОГРН (13 цифр) или ОГРНИП (15)",
+            "type": "string"
+          },
+          "registrationDate": {
+            "description": "Дата государственной регистрации, YYYY-MM-DD",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "prefix": {
+            "description": "Префикс номеров документов, до 2 знаков",
+            "type": "string",
+            "maxLength": 2
+          },
+          "taxAuthority": {
+            "description": "Код налоговой инспекции, 4 цифры",
+            "type": "string"
+          },
+          "taxAuthorityName": {
+            "description": "Наименование инспекции",
+            "type": "string"
+          },
+          "taxRegistrationDate": {
+            "description": "Дата постановки на налоговый учёт, YYYY-MM-DD",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "oktmo": {
+            "description": "ОКТМО",
+            "type": "string"
+          },
+          "okato": {
+            "description": "ОКАТО",
+            "type": "string"
+          },
+          "okpo": {
+            "description": "ОКПО",
+            "type": "string"
+          },
+          "okopf": {
+            "description": "ОКОПФ, 5 цифр",
+            "type": "string"
+          },
+          "okfs": {
+            "description": "ОКФС, 2 цифры",
+            "type": "string"
+          },
+          "okved": {
+            "description": "Основной ОКВЭД 2, напр. 62.01",
+            "type": "string"
+          },
+          "sfrNumber": {
+            "description": "Регистрационный номер СФР",
+            "type": "string"
+          },
+          "pfrNumber": {
+            "description": "Прежний регистрационный номер ПФР",
+            "type": "string"
+          },
+          "fssNumber": {
+            "description": "Прежний регистрационный номер ФСС",
+            "type": "string"
+          },
+          "phone": {
+            "description": "Телефон",
+            "type": "string"
+          },
+          "email": {
+            "description": "Электронная почта",
+            "type": "string"
+          },
+          "legalAddress": {
+            "description": "Юридический адрес одной строкой",
+            "type": "string"
+          },
+          "actualAddress": {
+            "description": "Фактический адрес одной строкой",
+            "type": "string"
+          },
+          "postalAddress": {
+            "description": "Почтовый адрес одной строкой",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "type",
+          "name",
+          "inn"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.organization.update_organization",
+      "title": "Изменить организацию (УТ 11, КА 2, ERP 2)",
+      "description": "Меняет реквизиты, коды и контакты своей организации; непереданное не трогает. Контакт заменяется только того же вида. КПП, налоговая, ОКТМО и дата учёта меняются и в регистрации в налоговой, а если её нет, она создаётся. Другие поля карточки меняет write.entity.update_entity. По умолчанию предпросмотр; применение — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "organization": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Организация: наименование, ИНН или Ref_Key"
+          },
+          "name": {
+            "description": "Новое рабочее наименование",
+            "type": "string"
+          },
+          "inn": {
+            "description": "ИНН",
+            "type": "string"
+          },
+          "fullName": {
+            "description": "Полное наименование",
+            "type": "string"
+          },
+          "shortName": {
+            "description": "Сокращённое наименование",
+            "type": "string"
+          },
+          "kpp": {
+            "description": "КПП (только юрлицо)",
+            "type": "string"
+          },
+          "ogrn": {
+            "description": "ОГРН (13 цифр) или ОГРНИП (15)",
+            "type": "string"
+          },
+          "registrationDate": {
+            "description": "Дата государственной регистрации, YYYY-MM-DD",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "prefix": {
+            "description": "Префикс номеров документов, до 2 знаков",
+            "type": "string",
+            "maxLength": 2
+          },
+          "taxAuthority": {
+            "description": "Код налоговой инспекции, 4 цифры",
+            "type": "string"
+          },
+          "taxAuthorityName": {
+            "description": "Наименование инспекции",
+            "type": "string"
+          },
+          "taxRegistrationDate": {
+            "description": "Дата постановки на налоговый учёт, YYYY-MM-DD",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "oktmo": {
+            "description": "ОКТМО",
+            "type": "string"
+          },
+          "okato": {
+            "description": "ОКАТО",
+            "type": "string"
+          },
+          "okpo": {
+            "description": "ОКПО",
+            "type": "string"
+          },
+          "okopf": {
+            "description": "ОКОПФ, 5 цифр",
+            "type": "string"
+          },
+          "okfs": {
+            "description": "ОКФС, 2 цифры",
+            "type": "string"
+          },
+          "okved": {
+            "description": "Основной ОКВЭД 2, напр. 62.01",
+            "type": "string"
+          },
+          "sfrNumber": {
+            "description": "Регистрационный номер СФР",
+            "type": "string"
+          },
+          "pfrNumber": {
+            "description": "Прежний регистрационный номер ПФР",
+            "type": "string"
+          },
+          "fssNumber": {
+            "description": "Прежний регистрационный номер ФСС",
+            "type": "string"
+          },
+          "phone": {
+            "description": "Телефон",
+            "type": "string"
+          },
+          "email": {
+            "description": "Электронная почта",
+            "type": "string"
+          },
+          "legalAddress": {
+            "description": "Юридический адрес одной строкой",
+            "type": "string"
+          },
+          "actualAddress": {
+            "description": "Фактический адрес одной строкой",
+            "type": "string"
+          },
+          "postalAddress": {
+            "description": "Почтовый адрес одной строкой",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "organization"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "willPatch": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "updated": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "readbackNote": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.organization.create_bank_account",
+      "title": "Создать банковский счёт организации (УТ 11, КА 2, ERP 2)",
+      "description": "Заводит расчётный счёт своей организации; счёт контрагента — write.counterparty.create_bank_account. Ключ счёта проверяется по БИК, тот же номер у организации — отказ. Нет банка в классификаторе — отказ с вариантами. По умолчанию предпросмотр; создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "organization": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Организация: наименование, ИНН или Ref_Key"
+          },
+          "accountNumber": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Номер счёта, 20 цифр"
+          },
+          "bik": {
+            "type": "string",
+            "minLength": 1,
+            "description": "БИК банка, 9 цифр"
+          },
+          "bankDetails": {
+            "description": "Реквизиты банка вручную — только если его нет в классификаторе (в новой базе классификатор пуст). Спросите пользователя",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Наименование банка"
+              },
+              "correspondentAccount": {
+                "description": "Корреспондентский счёт",
+                "type": "string"
+              },
+              "city": {
+                "description": "Город",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          },
+          "currency": {
+            "description": "Валюта: код или название; по умолчанию рубль",
+            "type": "string"
+          },
+          "label": {
+            "description": "Наименование счёта; по умолчанию его номер",
+            "type": "string"
+          },
+          "makeMain": {
+            "default": false,
+            "description": "Сделать основным счётом организации",
+            "type": "boolean"
+          },
+          "requirePaymentRequests": {
+            "default": false,
+            "description": "true — платежи со счёта или из кассы только по заявкам на расходование",
+            "type": "boolean"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "organization",
+          "accountNumber",
+          "bik"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.organization.update_bank_account",
+      "title": "Изменить банковский счёт организации (УТ 11, КА 2, ERP 2)",
+      "description": "Привязывает счёт к банку из классификатора (передайте bik — например, после загрузки классификатора), делает его основным, закрывает или переименовывает. Номер счёта не меняется: для другого номера создайте новый счёт. По умолчанию предпросмотр; применение — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "ref": {
+            "type": "string",
+            "description": "Ref_Key счёта (read.organization.get_organization_card, bankAccounts)"
+          },
+          "bik": {
+            "description": "БИК банка, 9 цифр",
+            "type": "string"
+          },
+          "bankDetails": {
+            "description": "Реквизиты банка вручную — только если его нет в классификаторе (в новой базе классификатор пуст). Спросите пользователя",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Наименование банка"
+              },
+              "correspondentAccount": {
+                "description": "Корреспондентский счёт",
+                "type": "string"
+              },
+              "city": {
+                "description": "Город",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          },
+          "label": {
+            "description": "Новое наименование счёта",
+            "type": "string"
+          },
+          "closed": {
+            "description": "true — счёт закрыт, false — снова открыт",
+            "type": "boolean"
+          },
+          "requirePaymentRequests": {
+            "description": "true — платежи со счёта или из кассы только по заявкам на расходование",
+            "type": "boolean"
+          },
+          "makeMain": {
+            "default": false,
+            "description": "Сделать основным счётом организации",
+            "type": "boolean"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "willPatch": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "updated": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "readbackNote": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.organization.set_responsible_person",
+      "title": "Назначить ответственное лицо организации (УТ 11, КА 2, ERP 2)",
+      "description": "Назначает руководителя, главного бухгалтера или кассира с даты: их подписи 1С ставит в печатные формы. Роль занята — отказ с именем действующего; смена — с replace=true, прежнему ставится дата окончания. По умолчанию предпросмотр; запись — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "organization": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Организация: наименование, ИНН или Ref_Key"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "director",
+              "accountant",
+              "cashier"
+            ],
+            "description": "director — руководитель, accountant — главный бухгалтер, cashier — кассир"
+          },
+          "personRef": {
+            "type": "string",
+            "description": "Ref_Key физлица"
+          },
+          "position": {
+            "description": "Должность для печатных форм, напр. «Генеральный директор»; без неё — название роли",
+            "type": "string"
+          },
+          "from": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}",
+            "description": "С какой даты, YYYY-MM-DD"
+          },
+          "replace": {
+            "default": false,
+            "description": "true — сменить действующего",
+            "type": "boolean"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "organization",
+          "role",
+          "personRef",
+          "from"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.catalog.create_person",
+      "title": "Создать физическое лицо",
+      "description": "Заводит физлицо: для ИП, руководителя, подотчётного лица. Обязательно только ФИО, остальное берите у пользователя и не придумывайте. Тот же ИНН или СНИЛС — отказ, то же ФИО — предупреждение. Приём на работу так не оформить. По умолчанию предпросмотр (dry-run); создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "fullName": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Фамилия Имя Отчество"
+          },
+          "birthDate": {
+            "description": "Дата рождения, YYYY-MM-DD",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sex": {
+            "description": "Пол",
+            "type": "string",
+            "enum": [
+              "male",
+              "female"
+            ]
+          },
+          "inn": {
+            "description": "ИНН, 12 цифр",
+            "type": "string"
+          },
+          "snils": {
+            "description": "СНИЛС, 11 цифр",
+            "type": "string"
+          },
+          "phone": {
+            "description": "Мобильный телефон",
+            "type": "string"
+          },
+          "email": {
+            "description": "Электронная почта",
+            "type": "string"
+          },
+          "registrationAddress": {
+            "description": "Адрес по прописке одной строкой",
+            "type": "string"
+          },
+          "residenceAddress": {
+            "description": "Адрес места проживания одной строкой",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "fullName"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.catalog.update_person",
+      "title": "Изменить физическое лицо",
+      "description": "Меняет ФИО, дату рождения, пол, ИНН, СНИЛС и контакты физлица; непереданное не трогает, контакт заменяется только того же вида. По умолчанию предпросмотр; применение — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "ref": {
+            "type": "string",
+            "description": "Ref_Key физлица (read.schema.read_catalog, Catalog_ФизическиеЛица)"
+          },
+          "fullName": {
+            "description": "Фамилия Имя Отчество",
+            "type": "string"
+          },
+          "birthDate": {
+            "description": "Дата рождения, YYYY-MM-DD",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+          },
+          "sex": {
+            "description": "Пол",
+            "type": "string",
+            "enum": [
+              "male",
+              "female"
+            ]
+          },
+          "inn": {
+            "description": "ИНН, 12 цифр",
+            "type": "string"
+          },
+          "snils": {
+            "description": "СНИЛС, 11 цифр",
+            "type": "string"
+          },
+          "phone": {
+            "description": "Мобильный телефон",
+            "type": "string"
+          },
+          "email": {
+            "description": "Электронная почта",
+            "type": "string"
+          },
+          "registrationAddress": {
+            "description": "Адрес по прописке одной строкой",
+            "type": "string"
+          },
+          "residenceAddress": {
+            "description": "Адрес места проживания одной строкой",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "willPatch": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "updated": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "readbackNote": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.catalog.create_warehouse",
+      "title": "Создать склад (УТ 11, КА 2, ERP 2)",
+      "description": "Заводит оптовый склад или розничный магазин. Есть ли он уже — read.catalog.list_warehouses. По умолчанию предпросмотр; создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Наименование"
+          },
+          "type": {
+            "default": "wholesale",
+            "description": "wholesale — оптовый склад, retail — розничный магазин",
+            "type": "string",
+            "enum": [
+              "wholesale",
+              "retail"
+            ]
+          },
+          "retailPriceKind": {
+            "description": "Магазин, обязательно: вид цен (название или Ref_Key)",
+            "type": "string"
+          },
+          "parentRef": {
+            "description": "Ref_Key группы, в которую положить",
+            "type": "string"
+          },
+          "departmentRef": {
+            "description": "Ref_Key подразделения",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.catalog.create_cash_desk",
+      "title": "Создать кассу организации (УТ 11, КА 2, ERP 2)",
+      "description": "Заводит кассу предприятия для приходных и расходных ордеров; кассу ККМ так не создать. По умолчанию предпросмотр; создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "organization": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Организация: наименование, ИНН или Ref_Key"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Наименование"
+          },
+          "currency": {
+            "description": "Валюта: код или название; по умолчанию рубль",
+            "type": "string"
+          },
+          "departmentRef": {
+            "description": "Ref_Key подразделения",
+            "type": "string"
+          },
+          "requirePaymentRequests": {
+            "default": false,
+            "description": "true — выдача из кассы только по заявкам на расходование",
+            "type": "boolean"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "organization",
+          "name"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "database": {
+            "type": "string"
+          },
+          "writableBase": {
+            "type": "boolean"
+          },
+          "willCreate": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "reconciled": {
+            "type": "boolean"
+          },
+          "retried": {
+            "type": "boolean"
+          },
+          "deletionMark": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
+          },
+          "entitySet": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "write.catalog.create_nomenclature_kind",
+      "title": "Создать вид номенклатуры (УТ 11, КА 2, ERP 2)",
+      "description": "Заводит вид номенклатуры — без него не создать ни товара, ни услуги (write.catalog.create_nomenclature, kind). Вид простой: без характеристик, серий и маркировки, их настраивают в 1С. По умолчанию предпросмотр; создание — при confirm=true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Наименование"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "goods",
+              "service",
+              "work"
+            ],
+            "description": "goods — товар, service — услуга, work — работа"
+          },
+          "unit": {
+            "description": "Единица измерения: название, код или Ref_Key; по умолчанию шт",
+            "type": "string"
+          },
+          "vatRate": {
+            "description": "Ставка НДС: название или Ref_Key; по умолчанию основная",
+            "type": "string"
+          },
+          "financialGroup": {
+            "description": "Группа финансового учёта номенклатуры: название или Ref_Key",
+            "type": "string"
+          },
+          "parentRef": {
+            "description": "Ref_Key группы, в которую положить",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
+            "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "name",
+          "type"
         ],
         "$schema": "https://json-schema.org/draft/2020-12/schema"
       },

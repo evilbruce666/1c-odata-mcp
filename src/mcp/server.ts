@@ -1,6 +1,8 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
+import { registerOrganizationWriteTools } from "../tools/organization-write.js";
+import { registerSetupCatalogTools } from "../tools/setup-catalogs.js";
 import { registerSupplierCatalogTools } from "../tools/supplier-catalogs.js";
 import { CORRECTION_SETS, registerCorrectionTools, tradeCorrectionSide } from "../tools/trade-correction.js";
 import { registerReconciliationActTools } from "../tools/reconciliation-act.js";
@@ -156,6 +158,12 @@ const DESTRUCTIVE_TOOLS = new Set([
   "write.counterparty.create_bank_account",
   "write.counterparty.create_contact_person",
   "write.counterparty.set_group",
+  "write.catalog.update_person",
+  // Смена основного счёта и окончание у прежнего ответственного лица.
+  "write.organization.create_bank_account",
+  "write.organization.set_responsible_person",
+  "write.organization.update_bank_account",
+  "write.organization.update_organization",
   "write.counterparty.update_counterparty",
   "write.document.align_bank_payment_amounts",
   "write.document.apply_bank_settlement_settings",
@@ -168,6 +176,9 @@ const DESTRUCTIVE_TOOLS = new Set([
 ]);
 /** Правки, где повтор тех же аргументов даёт то же состояние (значения пишутся целиком). */
 const IDEMPOTENT_TOOLS = new Set([
+  "write.catalog.update_person",
+  "write.organization.update_bank_account",
+  "write.organization.update_organization",
   "write.catalog.update_nomenclature",
   "write.counterparty.update_counterparty",
   "write.document.update_document_lines",
@@ -588,8 +599,41 @@ const TRADE_CATALOGS = new Set([
   "Catalog_Номенклатура",
   "Catalog_ХарактеристикиНоменклатуры",
   DEALS,
+  // Своя организация и справочники, с которых начинается чистая база.
+  "Catalog_Организации",
+  "Catalog_РегистрацииВНалоговомОргане",
+  "Catalog_БанковскиеСчетаОрганизаций",
+  "Catalog_ОтветственныеЛицаОрганизаций",
+  "Catalog_ФизическиеЛица",
+  "Catalog_Склады",
+  "Catalog_Кассы",
+  "Catalog_ВидыНоменклатуры",
 ]);
+/** Справочники, у которых пометка и правка держатся на публикации самого справочника, без партнёров. */
+const SETUP_CATALOGS = new Set([
+  "Catalog_Организации",
+  "Catalog_РегистрацииВНалоговомОргане",
+  "Catalog_БанковскиеСчетаОрганизаций",
+  "Catalog_ОтветственныеЛицаОрганизаций",
+  "Catalog_ФизическиеЛица",
+  "Catalog_Склады",
+  "Catalog_Кассы",
+  "Catalog_ВидыНоменклатуры",
+]);
+/** Общая правка справочника УТ. Сделки ведут свои инструменты: этапы и закрытие в них связаны. */
+const editableCatalog = (set: unknown): boolean => TRADE_CATALOGS.has(String(set)) && set !== DEALS;
 const published = (set: string) => needs(set, async (conn) => (await conn.available()).has(set));
+/**
+ * Общая правка и справочники организации — только в базе, узнанной как УТ, КА или ERP: у Бухгалтерии с неопубликованным
+ * регистром учёта справочники называются так же, а защита для неё — отказ.
+ */
+const inTrade = (set: string) =>
+  needs(
+    set,
+    async (conn) =>
+      (await conn.available()).has(set) &&
+      ((await looksLikeTrade(conn)) || (await tradeWithAccounting(conn))),
+  );
 const prices = needs(PRICE_DOC, async (conn) => (await priceMechanisms(conn)).length > 0);
 const partners = needs("Catalog_Контрагенты", (conn) => tradeCounterpartySchema(conn));
 const NOMENCLATURE = "Catalog_Номенклатура";
@@ -625,6 +669,7 @@ const POST_ONLY = new Map<string, (conn: Connection) => Promise<boolean>>([
     (set) => [set, async (conn: Connection) => (await tradeCorrectionSide(conn, set)) !== undefined] as const,
   ),
 ]);
+const own = (object: string): TradeWrite => ({ applies: () => true, ready: inTrade(object) });
 const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.pricing.create_price_setting": { applies: () => true, ready: prices },
   "write.warehouse.create_assembly": {
@@ -648,7 +693,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
         : a.entitySet === PRICE_DOC
           ? prices(conn)
           : a.entitySet === "Document_СборкаТоваров" || a.entitySet === TRADE_DEBT
-            ? published(String(a.entitySet))(conn)
+            ? inTrade(String(a.entitySet))(conn)
             : MONEY_SETS.has(String(a.entitySet))
               ? moneyOf(conn, a)
               : SALES_SETS.has(String(a.entitySet))
@@ -669,23 +714,25 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
     ready: (conn, a) =>
       POST_ONLY.has(String(a.entitySet))
         ? POST_ONLY.get(String(a.entitySet))!(conn)
-        : a.entitySet === PRICE_DOC
-          ? prices(conn)
-          : MONEY_SETS.has(String(a.entitySet))
-            ? moneyOf(conn, a)
-            : SALES_SETS.has(String(a.entitySet))
-              ? salesOf(conn, a)
-              : STOCK_SETS.has(String(a.entitySet))
-                ? stock(String(a.entitySet))(conn, a)
-                : a.entitySet === NOMENCLATURE
-                  ? nomenclature(conn)
-                  : a.entitySet === "Catalog_НомераГТД" ||
-                      a.entitySet === "Catalog_ХарактеристикиНоменклатуры" ||
-                      a.entitySet === DEALS ||
-                      a.entitySet === "Document_СборкаТоваров" ||
-                      a.entitySet === TRADE_DEBT
-                    ? published(String(a.entitySet))(conn)
-                    : partners(conn),
+        : SETUP_CATALOGS.has(String(a.entitySet))
+          ? inTrade(String(a.entitySet))(conn)
+          : a.entitySet === PRICE_DOC
+            ? prices(conn)
+            : MONEY_SETS.has(String(a.entitySet))
+              ? moneyOf(conn, a)
+              : SALES_SETS.has(String(a.entitySet))
+                ? salesOf(conn, a)
+                : STOCK_SETS.has(String(a.entitySet))
+                  ? stock(String(a.entitySet))(conn, a)
+                  : a.entitySet === NOMENCLATURE
+                    ? nomenclature(conn)
+                    : a.entitySet === "Catalog_НомераГТД" ||
+                        a.entitySet === "Catalog_ХарактеристикиНоменклатуры" ||
+                        a.entitySet === DEALS ||
+                        a.entitySet === "Document_СборкаТоваров" ||
+                        a.entitySet === TRADE_DEBT
+                      ? published(String(a.entitySet))(conn)
+                      : partners(conn),
   },
   "write.counterparty.create_counterparty": { applies: () => true, ready: partners },
   "write.counterparty.create_partner": { applies: () => true, ready: partners, object: PARTNERS },
@@ -722,6 +769,17 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
     ready: async () => true,
     object: "Catalog_ХарактеристикиНоменклатуры",
   },
+  // Организация и справочники чистой базы: состав полей проверяет сам инструмент.
+  "write.organization.create_organization": own("Catalog_Организации"),
+  "write.organization.update_organization": own("Catalog_Организации"),
+  "write.organization.create_bank_account": own("Catalog_БанковскиеСчетаОрганизаций"),
+  "write.organization.update_bank_account": own("Catalog_БанковскиеСчетаОрганизаций"),
+  "write.organization.set_responsible_person": own("Catalog_ОтветственныеЛицаОрганизаций"),
+  "write.catalog.create_person": own("Catalog_ФизическиеЛица"),
+  "write.catalog.update_person": own("Catalog_ФизическиеЛица"),
+  "write.catalog.create_warehouse": own("Catalog_Склады"),
+  "write.catalog.create_cash_desk": own("Catalog_Кассы"),
+  "write.catalog.create_nomenclature_kind": own("Catalog_ВидыНоменклатуры"),
   // Сделки (CRM): публикацию, вид сделки и этапы проверяет сам инструмент.
   // Отчёт комитенту: регистры и соглашение проверяет сам инструмент.
   "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
@@ -757,21 +815,24 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
       },
     ]),
   ),
-  // Копия и поля денежных документов УТ (строк товаров у них нет — инструменты строк отказывают).
+  // Копия и поля денежных документов УТ (строк товаров у них нет — инструменты строк отказывают); поля справочников.
   ...Object.fromEntries(
     ["write.document.copy_document", "write.entity.update_entity"].map((name) => [
       name,
       {
         applies: (a: Record<string, unknown>) =>
+          (name === "write.entity.update_entity" && editableCatalog(a.entitySet)) ||
           STOCK_SETS.has(String(a.entitySet)) ||
           MONEY_SETS.has(String(a.entitySet)) ||
           SALES_SETS.has(String(a.entitySet)),
         ready: (conn: Connection, a: Record<string, unknown>) =>
-          MONEY_SETS.has(String(a.entitySet))
-            ? moneyOf(conn, a)
-            : SALES_SETS.has(String(a.entitySet))
-              ? salesOf(conn, a)
-              : stockOf(conn, a),
+          editableCatalog(a.entitySet)
+            ? published(String(a.entitySet))(conn)
+            : MONEY_SETS.has(String(a.entitySet))
+              ? moneyOf(conn, a)
+              : SALES_SETS.has(String(a.entitySet))
+                ? salesOf(conn, a)
+                : stockOf(conn, a),
       },
     ]),
   ),
@@ -822,6 +883,7 @@ const UNF_CATALOGS = new Set([
   "Catalog_БанковскиеСчета",
   "Catalog_КонтактныеЛица",
   "Catalog_Номенклатура",
+  "Catalog_ФизическиеЛица",
 ]);
 /** Цены Розницы: документ установки цен и независимый регистр с видом цен и актуальностью. */
 const unfPrices = needs(
@@ -836,6 +898,8 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
   "write.document.create_correction": { applies: () => true, ready: async () => true },
   "write.catalog.create_contract": { applies: () => true, ready: published("Catalog_ДоговорыКонтрагентов") },
+  "write.catalog.create_person": { applies: () => true, ready: published("Catalog_ФизическиеЛица") },
+  "write.catalog.update_person": { applies: () => true, ready: published("Catalog_ФизическиеЛица") },
   // Поля и контактная информация контрагента в Рознице — те же, что в Бухгалтерии: общая ветка.
   "write.counterparty.update_counterparty": { applies: () => true, ready: published("Catalog_Контрагенты") },
   "write.counterparty.create_bank_account": {
@@ -1034,7 +1098,10 @@ const TRADE_WRITE_HINT =
   "(write.counterparty.create_partner, create_counterparty, update_counterparty, create_bank_account, create_contact_person), " +
   "договоры и соглашения (write.catalog.create_contract, create_agreement), номенклатура и её папки " +
   "(create_nomenclature, update_nomenclature, write.entity.create_folder и move_to_folder для Catalog_Номенклатура), " +
-  "характеристики и номера ГТД (create_characteristic, create_customs_declaration), взаимозачёт " +
+  "характеристики и номера ГТД (create_characteristic, create_customs_declaration), своя организация " +
+  "(write.organization.create_organization, update_organization, create_bank_account, update_bank_account, " +
+  "set_responsible_person), физлица, склады, кассы и виды номенклатуры (write.catalog.create_person, update_person, " +
+  "create_warehouse, create_cash_desk, create_nomenclature_kind), поля этих справочников (update_entity), взаимозачёт " +
   "(write.money.create_debt_adjustment), сделки CRM (write.crm.create_deal, update_deal, move_deal), " +
   "складские документы (write.warehouse.create_transfer, create_surplus, create_writeoff, create_inventory, create_assembly, create_requisition — внутреннее потребление), " +
   "деньги (write.money.create_cash_receipt, create_cash_payment, create_payment, create_bank_writeoff, " +
@@ -1227,6 +1294,13 @@ export function createServer(ctx: ServerContext): McpServer {
   const POST_CREATE_STEP = new Set([
     "write.counterparty.create_bank_account",
     "write.counterparty.create_contact_person",
+    "write.organization.create_bank_account",
+  ]);
+  /** Создание, которое после POST всегда дописывает связанные записи: повтор идёт через инструмент. */
+  const LINKED_CREATE = new Set([
+    "write.crm.create_deal",
+    "write.organization.create_organization",
+    "write.organization.set_responsible_person",
   ]);
   const DOCUMENT_CREATE =
     /^write\.(sales|purchase|warehouse|money)\.create_|^write\.document\.copy_document$/;
@@ -1359,7 +1433,7 @@ export function createServer(ctx: ServerContext): McpServer {
       // инструмент, а тот берёт созданный объект из журнала и доделывает шаг.
       const sideEffect =
         (POST_CREATE_STEP.has(name) && args.makeMain === true) ||
-        name === "write.crm.create_deal" ||
+        LINKED_CREATE.has(name) ||
         (name === "write.catalog.create_nomenclature" && typeof args.barcode === "string");
       if (args.confirm === true && operationId) {
         let replay: CallToolResult | undefined;
@@ -1505,6 +1579,8 @@ export function createServer(ctx: ServerContext): McpServer {
   registerCounterpartyGroupTools(server, ctx);
   registerAssemblyTools(server, ctx);
   registerSupplierCatalogTools(server, ctx);
+  registerOrganizationWriteTools(server, ctx);
+  registerSetupCatalogTools(server, ctx);
   registerDebtAdjustmentTools(server, ctx);
   registerDealTools(server, ctx);
   registerCommissionTools(server, ctx);

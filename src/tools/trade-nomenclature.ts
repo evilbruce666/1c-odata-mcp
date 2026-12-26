@@ -172,6 +172,14 @@ async function mainVatRate(conn: Connection, day: string): Promise<ODataEntity |
     : "Основных действующих ставок НДС несколько: укажите vatRate. Ничего не создано.";
 }
 
+/** Ставка по названию или ссылке, а без неё — основная действующая; строка — текст отказа. */
+export const vatRateFor = (
+  conn: Connection,
+  vatRate: string | undefined,
+  day: string,
+): Promise<ODataEntity | string> =>
+  vatRate ? one(conn, RATES, vatRate, "Ставка НДС") : mainVatRate(conn, day);
+
 export interface TradeNomenclatureInput {
   name: string;
   fullName?: string | undefined;
@@ -224,9 +232,7 @@ export async function createTradeNomenclature(
         "Опубликуйте его. Ничего не создано.",
     );
   const day = await previewDay(conn);
-  const rate = input.vatRate
-    ? await one(conn, RATES, input.vatRate, "Ставка НДС")
-    : await mainVatRate(conn, day);
+  const rate = await vatRateFor(conn, input.vatRate, day);
   if (typeof rate === "string") return fail(rate);
 
   const fromKind = Object.fromEntries(copied.map((f) => [f, kindRow[f]]).filter(([, v]) => !isEmpty(v)));

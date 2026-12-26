@@ -84,7 +84,13 @@ import {
   UNF_NO_AGREEMENT,
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
-import { ERP_NOTE, erpBase, tradeWithAccounting, unfRetail } from "../odata/configuration.js";
+import {
+  ERP_NOTE,
+  erpBase,
+  tradeAccounting,
+  tradeWithAccounting,
+  unfRetail,
+} from "../odata/configuration.js";
 import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
 import { verifyDebtAdjustmentMovements } from "./debt-adjustment.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
@@ -2732,6 +2738,54 @@ export function serviceFieldRefusal(fields: Record<string, unknown>): string | u
   return `Не отправлено: ${hit.map((k) => `${k} — ${SERVICE_FIELDS[k]}`).join("; ")}.`;
 }
 
+/** Справочники своей организации: их создают инструменты ядра, а общая правка не должна обходить их проверки. */
+const OWN_CATALOGS = new Set([
+  "Catalog_Организации",
+  "Catalog_РегистрацииВНалоговомОргане",
+  "Catalog_БанковскиеСчетаОрганизаций",
+  "Catalog_ОтветственныеЛицаОрганизаций",
+  "Catalog_ФизическиеЛица",
+  "Catalog_Склады",
+  "Catalog_Кассы",
+  "Catalog_ВидыНоменклатуры",
+]);
+/** После этих объектов инструмент пишет ещё и связанные: сам объект в 1С не значит, что операция закончена. */
+const WITH_LINKED_RECORDS = new Set([
+  "Catalog_Организации",
+  "Catalog_БанковскиеСчетаОрганизаций",
+  "Catalog_ОтветственныеЛицаОрганизаций",
+]);
+/** Поля с проверкой дубля и контрольных разрядов — только своими инструментами. Действует в УТ, КА и ERP. */
+const CHECKED_FIELDS: Record<string, readonly [readonly string[], string]> = {
+  Catalog_Организации: [
+    ["ИНН", "КПП", "ОГРН", "РегистрацияВНалоговомОргане_Key"],
+    "write.organization.update_organization",
+  ],
+  Catalog_ФизическиеЛица: [["ИНН", "СтраховойНомерПФР"], "write.catalog.update_person"],
+  Catalog_БанковскиеСчетаОрганизаций: [
+    ["НомерСчета", "Банк_Key", "БИКБанка", "РучноеИзменениеРеквизитовБанка"],
+    "write.organization.update_bank_account (другой номер — это новый счёт, create_bank_account)",
+  ],
+};
+
+async function ownCatalogRefusal(
+  conn: Connection,
+  entitySet: string,
+  fields: Record<string, unknown>,
+): Promise<string | undefined> {
+  if (!(await tradeAccounting(conn))) return undefined;
+  if (
+    entitySet.startsWith("Catalog_") &&
+    ("Owner_Key" in fields || "Predefined" in fields || "IsFolder" in fields)
+  )
+    return "Владельца, признак группы и предопределённого элемента у справочника не меняют: создайте новый элемент. Ничего не записано.";
+  const rule = CHECKED_FIELDS[entitySet];
+  const hit = rule?.[0].filter((f) => f in fields) ?? [];
+  return rule && hit.length
+    ? `Не отправлено: ${hit.join(", ")} — меняет ${rule[1]}, там проверяются контрольные разряды и повторы.`
+    : undefined;
+}
+
 /** Общий путь изменения (PATCH): dry-run при confirm=false, иначе применяет. */
 /**
  * Управление торговлей 11.5 (копия рабочей базы, 20.11.2026): любое изменение существующей номенклатуры через OData —
@@ -3122,7 +3176,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               ...common,
               status: "found_reconciled",
               ref: entry.refKey,
-              note: "Объект с назначенной ссылкой есть в 1С; операция зафиксирована как успешная. Повторное подтверждение вернёт эту ссылку.",
+              note:
+                "Объект с назначенной ссылкой есть в 1С; операция зафиксирована как успешная. Повторное подтверждение вернёт эту ссылку." +
+                (WITH_LINKED_RECORDS.has(entry.entitySet)
+                  ? " Связанные записи (регистрация в налоговой, признак основного счёта, окончание у прежнего ответственного) " +
+                    "могли не дойти: повторите подтверждение с тем же operationId и аргументами, оно их допишет."
+                  : ""),
             });
           }
           // 1.1: повтор подтверждения безопасен — второй объект с этой ссылкой 1С не создаст; закрывать операцию
@@ -3360,6 +3419,16 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             return fail(
               "Документ цен проведён: с пометкой удаления его цены продолжали бы действовать. Сначала отмените " +
                 "проведение (write.document.post_document с post=false), затем пометьте. Ничего не изменено.",
+            );
+        }
+        // Предопределённые элементы нужны самой конфигурации («Управленческая организация»).
+        if (mark && OWN_CATALOGS.has(entitySet)) {
+          const element = await conn.client.getEntity<ODataEntity>(
+            `${entitySet}(guid'${guid}')?$format=json&$select=Predefined,Description`,
+          );
+          if (element["Predefined"] === true)
+            return fail(
+              `«${String(element["Description"])}» — предопределённый элемент 1С, его не помечают на удаление. Ничего не изменено.`,
             );
         }
         if (!confirm) {
@@ -4278,6 +4347,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           const refusal = await parentMoveRefusal(conn, entitySet, ref, fields["Parent_Key"]);
           if (refusal) return fail(refusal);
         }
+        const elsewhere = await ownCatalogRefusal(conn, entitySet, fields);
+        if (elsewhere) return fail(elsewhere);
         const duplicate = await genericInnCheck(conn, entitySet, ref, fields);
         if (duplicate.refusal) return fail(duplicate.refusal);
         const ka = await stockInAccountingBaseRefusal(conn, entitySet);

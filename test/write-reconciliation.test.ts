@@ -34,6 +34,18 @@ const ARGS: Record<string, Record<string, unknown>> = {
     person: id,
     expenses: [{ content: "Synthetic", amount: 1, expenseAccount: id }],
   },
+  "write.catalog.create_person": { fullName: "Тестов Тест Тестович" },
+  "write.catalog.create_warehouse": { name: "Synthetic" },
+  "write.catalog.create_cash_desk": { organization: id, name: "Synthetic" },
+  "write.catalog.create_nomenclature_kind": { name: "Synthetic", type: "goods" },
+  "write.organization.create_organization": { type: "legal", name: "Synthetic", inn: "0000000019" },
+  "write.organization.create_bank_account": { organization: id, accountNumber: "1", bik: "1" },
+  "write.organization.set_responsible_person": {
+    organization: id,
+    role: "director",
+    personRef: id,
+    from: "2026-01-01",
+  },
   "write.catalog.create_customs_declaration": { number: "10702070/171226/0000001/001" },
   "write.catalog.create_characteristic": { nomenclatureRef: id, name: "42" },
   "write.crm.create_deal": { name: "Synthetic", customerRef: id },
@@ -153,7 +165,16 @@ const RETAIL_ONLY = new Set([
  * Свой тест сверки: корректировке долга нужны договоры с покупателем и поставщиком, а синтетика снимка отдаёт
  * договор «Прочее» — сверка после таймаута — в test/debt-adjustment.test.ts (снимок БП).
  */
-const OWN_RECONCILE = new Set(["write.money.create_debt_adjustment"]);
+const OWN_RECONCILE = new Set([
+  "write.money.create_debt_adjustment",
+  // Синтетика находит двойника на любой отбор; потерянный ответ и повтор — test/organization-write.test.ts.
+  "write.catalog.create_warehouse",
+  "write.catalog.create_cash_desk",
+  "write.catalog.create_nomenclature_kind",
+  "write.organization.create_organization",
+  "write.organization.create_bank_account",
+  "write.organization.set_responsible_person",
+]);
 const UT_TOOLS = new Set([
   "write.sales.create_customer_order",
   "write.purchase.create_supplier_order",

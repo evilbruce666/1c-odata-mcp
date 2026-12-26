@@ -59,7 +59,7 @@ const GUID = /^\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}
 
 function notARegister(name: string): InputError {
   const instead = name.startsWith("Catalog_")
-    ? "справочники читают read.counterparty.find_counterparty, read.catalog.list_items и другие инструменты справочников"
+    ? "справочники читает read.schema.read_catalog, а контрагентов, товары и склады — свои инструменты (find_counterparty, list_items, list_warehouses)"
     : name.startsWith("Document_")
       ? "документы читают read.document.search_documents и read.document.get_document"
       : "список регистров — read.schema.list_entities с class=informationRegister, accumulationRegister или accountingRegister";
@@ -200,6 +200,18 @@ export async function readRegisterRows(conn: Connection, request: RegisterReques
     if (request.to) conditions.push(cmp("Period", "le", `datetime'${request.to}T23:59:59'`));
   }
 
+  const found = await readRows(conn, entity, select, conditions, request);
+  return { register: entity.entitySet, ...found };
+}
+
+/** Строки объекта одним запросом, в постоянном порядке; поля и условия уже проверены. */
+async function readRows(
+  conn: Connection,
+  entity: EntityMeta,
+  select: readonly string[],
+  conditions: readonly string[],
+  request: { orderBy?: string | undefined; descending?: boolean | undefined },
+): Promise<Omit<RegisterRows, "register">> {
   // Один запрос: $skip на регистрах теряет строки (pagination.ts), а предел — размер одного ответа 1С. Строка сверх
   // предела отличает «ровно столько» от «больше».
   const limit = conn.behavior.maxRows;
@@ -208,7 +220,7 @@ export async function readRegisterRows(conn: Connection, request: RegisterReques
     conn.client,
     entity.entitySet,
     {
-      select,
+      select: [...select],
       filter: and(...conditions) || undefined,
       orderby: request.orderBy ? `${request.orderBy} ${direction}` : undefined,
     },
@@ -225,5 +237,54 @@ export async function readRegisterRows(conn: Connection, request: RegisterReques
   own.sort(
     (a, b) => (order ? sign * compare(a[order], b[order], integer) : 0) || key(a).localeCompare(key(b), "ru"),
   );
-  return { register: entity.entitySet, rows: own, capped, limit };
+  return { rows: own, capped, limit };
+}
+
+export interface CatalogRequest {
+  catalog: string;
+  select: string[];
+  filters?: RegisterFilter[] | undefined;
+  /** true — вместе с помеченными на удаление. */
+  includeDeleted?: boolean | undefined;
+  orderBy?: string | undefined;
+  descending?: boolean | undefined;
+}
+
+/**
+ * Элементы любого опубликованного справочника — теми же правилами, что строки регистра: поля названы явно, двоичные
+ * данные и поля с паролями не читаются. Помеченные на удаление не показываются, пока их не попросят.
+ */
+export async function readCatalogRows(
+  conn: Connection,
+  request: CatalogRequest,
+): Promise<Omit<RegisterRows, "register"> & { catalog: string; deletedHidden: boolean }> {
+  const name = request.catalog;
+  if (classify(name).class !== "catalog" || /[/(?]/.test(name))
+    throw new InputError(
+      `«${name}» — не справочник: этот инструмент читает только справочники (Catalog_…). Регистры — ` +
+        "read.schema.read_register, документы — read.document.search_documents и get_document, список объектов — " +
+        "read.schema.list_entities.",
+    );
+  await requirePublished(conn, name, "Справочник");
+  const entity = (await conn.getMetadata()).entities.get(name);
+  if (
+    !entity?.properties.some((p) => p.name === "Ref_Key") ||
+    entity.properties.some((p) => p.name === "LineNumber")
+  )
+    throw new InputError(`«${name}» — табличная часть, а не справочник: её отдельно не читают.`);
+  const published = await conn.available();
+  const select = [...new Set(request.select)];
+  for (const f of select) field(entity, f, "select");
+  if (request.orderBy) {
+    field(entity, request.orderBy, "orderBy");
+    if (!select.includes(request.orderBy)) select.push(request.orderBy);
+  }
+  const filters = request.filters ?? [];
+  const conditions = filters.map((f) => condition(entity, f, published));
+  const deletedHidden =
+    !request.includeDeleted &&
+    entity.properties.some((p) => p.name === "DeletionMark") &&
+    !filters.some((f) => f.field === "DeletionMark");
+  if (deletedHidden) conditions.push("DeletionMark eq false");
+  return { catalog: name, deletedHidden, ...(await readRows(conn, entity, select, conditions, request)) };
 }

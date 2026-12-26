@@ -6,6 +6,7 @@ import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { localDate } from "./local-date.js";
 import { resolveNames } from "../odata/accounting.js";
 import { KI_KINDS } from "../odata/refdata.js";
+import { officerOn, readTradeOrganization } from "../odata/trade-organization.js";
 import { readTaxRegime, type TaxRegime } from "../odata/tax-regime.js";
 import { fetchAll } from "../odata/pagination.js";
 import { cmp, odataGuid, buildQuery } from "../odata/query.js";
@@ -132,6 +133,24 @@ async function findResponsiblePersons(
   return { director, accountant };
 }
 
+/** Коды статистики и номера фондов — те, что заполнены. */
+function codesOf(
+  doc: ODataEntity,
+  registration: ODataEntity | undefined,
+): Record<string, string> | undefined {
+  const found = Object.entries({
+    okpo: str(doc["КодПоОКПО"]),
+    okopf: str(doc["КодОКОПФ"]),
+    okfs: str(doc["КодОКФС"]),
+    okato: str(doc["КодПоОКАТО"]) || str(registration?.["КодПоОКАТО"]),
+    sfr: str(doc["РегистрационныйНомерСФР"]),
+    pfr: str(doc["РегистрационныйНомерПФР"]),
+    fss: str(doc["РегистрационныйНомерФСС"]),
+    prefix: str(doc["Префикс"]).trim(),
+  }).filter(([, v]) => v);
+  return found.length ? Object.fromEntries(found) : undefined;
+}
+
 export function registerOrganizationTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "read.organization.get_organization_card",
@@ -142,10 +161,9 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
         "сокращённое наименование, дата регистрации, ОКВЭД, налоговый орган, контактная " +
         "информация (юридический/фактический/почтовый адрес, телефон, email), основной " +
         "банковский счёт, а также директор и главный бухгалтер. Для ИП директором считается " +
-        "сам предприниматель (берётся из карточки " +
-        "организации); для ООО и т.п. — из регистра «Ответственные лица организаций», " +
-        "если он опубликован в OData (если нет — вернётся заметка, что нужно добавить в " +
-        "«Состав OData»). Работает для любой организации базы — по названию (organization) " +
+        "сам предприниматель; для ООО и т.п. — «Ответственные лица организаций», если они " +
+        "опубликованы в OData (если нет — вернётся заметка). В Управлении торговлей и КА ещё все счета (bankAccounts), " +
+        "ответственные лица и регистрация в налоговой. Работает для любой организации базы — по названию (organization) " +
         "или автоматически, если она в базе одна. taxRegime — режим налогообложения на сегодня («какой у нас " +
         "режим»): regimes (usn_income, usn_income_expense, psn), значение 1С в system; source=settings — из " +
         "настроек 1С, inferred — косвенно по расчёту УСН и патентам, это стоит сказать пользователю.",
@@ -165,12 +183,17 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
 
         const doc = await getEntityByRef(conn, orgSet, org.ref);
         const notes: string[] = [];
+        const today = localDate(new Date());
+        // Управление торговлей, КА и ERP: счета, ответственные лица и регистрация — отдельные справочники.
+        const trade = "ЮрФизЛицо" in doc ? await readTradeOrganization(conn, doc, today) : undefined;
+        if (trade) notes.push(...trade.notes);
+        const registration = trade?.registration;
 
         // ОКВЭД: предпочитаем актуальный ОКВЭД2, откат на устаревший ОКВЭД.
         const okvedCode = str(doc["КодОКВЭД2"]) || str(doc["КодОКВЭД"]);
         const okvedName = str(doc["НаименованиеОКВЭД2"]) || str(doc["НаименованиеОКВЭД"]);
-        const taxCode = str(doc["КодНалоговогоОргана"]);
-        const taxName = str(doc["НаименованиеНалоговогоОргана"]);
+        const taxCode = str(doc["КодНалоговогоОргана"]) || str(registration?.["Code"]);
+        const taxName = str(doc["НаименованиеНалоговогоОргана"]) || str(registration?.["НаименованиеИФНС"]);
 
         // Адреса/контакты из КонтактнаяИнформация — расшифровываем Вид_Key именами вида.
         const kiRows = (doc["КонтактнаяИнформация"] as Array<Record<string, unknown>>) ?? [];
@@ -188,7 +211,15 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
         // Основной банковский счёт (+ банк по БИК, валюта).
         let bankAccount: Record<string, unknown> | undefined;
         const acctRef = str(doc["ОсновнойБанковскийСчет_Key"]);
-        if (isRealGuid(acctRef)) {
+        if (trade) {
+          const main = trade.accounts.find((a) => a.main);
+          if (main)
+            bankAccount = clean({
+              accountNumber: main.accountNumber,
+              bank: main.bank,
+              currency: main.currency,
+            });
+        } else if (isRealGuid(acctRef)) {
           const acctSet = resolveEntity(CATALOGS.bankAccounts, available);
           if (acctSet) {
             try {
@@ -227,7 +258,14 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
         let director: { fullName: string } | undefined;
         let accountant: { fullName: string } | undefined;
 
-        if (legalType === "ФизическоеЛицо") {
+        if (trade) {
+          const named = (role: string) => {
+            const fullName = officerOn(trade.officers, role, today)?.fullName;
+            return fullName ? { fullName } : undefined;
+          };
+          director = trade.entrepreneur ? { fullName: trade.entrepreneur } : named("Руководитель");
+          accountant = named("ГлавныйБухгалтер");
+        } else if (legalType === "ФизическоеЛицо") {
           const full = [str(doc["ФамилияИП"]), str(doc["ИмяИП"]), str(doc["ОтчествоИП"])]
             .filter(Boolean)
             .join(" ");
@@ -259,7 +297,7 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
         // Режим налогообложения: сбой чтения (права, релиз) не должен лишать остальных реквизитов.
         let taxRegime: TaxRegime | undefined;
         try {
-          const found = await readTaxRegime(conn, org.ref, localDate(new Date()));
+          const found = await readTaxRegime(conn, org.ref, today);
           taxRegime = found.regime;
           notes.push(...found.notes);
         } catch (e) {
@@ -286,10 +324,21 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
               taxName || taxCode
                 ? clean({ code: taxCode || undefined, name: taxName || undefined })
                 : undefined,
+            codes: codesOf(doc, registration),
+            taxRegistration: registration
+              ? clean({
+                  ref: str(registration["Ref_Key"]),
+                  kpp: str(registration["КПП"]) || undefined,
+                  oktmo: str(registration["КодПоОКТМО"]) || undefined,
+                  registeredOn: dateOnly(registration["ДатаПостановкиНаУчет"]),
+                })
+              : undefined,
             contacts: contacts.length ? contacts : undefined,
             bankAccount,
+            bankAccounts: trade?.accounts.length ? trade.accounts : undefined,
             director,
             accountant,
+            responsiblePersons: trade?.officers.length ? trade.officers : undefined,
             taxRegime,
             notes: notes.length ? notes : undefined,
           }),

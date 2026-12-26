@@ -3,7 +3,7 @@ import { fetchAll } from "./pagination.js";
 import { CATALOGS } from "../config/mapping.js";
 import { requireEntity } from "./publication.js";
 import { InputError } from "../errors.js";
-import { cached, lookupWithRefresh } from "./cache.js";
+import { cached, invalidate, lookupWithRefresh } from "./cache.js";
 
 export interface Organization {
   ref: string;
@@ -32,6 +32,9 @@ async function loadOrganizations(conn: Connection): Promise<Organization[]> {
 
 const ORGS_KEY = "organizations";
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** После создания или правки организации список перечитывается: иначе следующий инструмент её не нашёл бы. */
+export const invalidateOrganizations = (conn: Connection): void => invalidate(conn, ORGS_KEY);
 
 /** Все организации (юрлица) базы — из кэша подключения (cache.ts). */
 export async function listOrganizations(conn: Connection): Promise<Organization[]> {

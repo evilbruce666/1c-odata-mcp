@@ -24,6 +24,7 @@ const DESTRUCTIVE = [
   "write.accounting.set_contract_settlement_settings",
   "write.accounting.set_settlement_settings",
   "write.catalog.update_nomenclature",
+  "write.catalog.update_person",
   "write.counterparty.create_bank_account",
   "write.counterparty.create_contact_person",
   "write.counterparty.set_group",
@@ -36,14 +37,21 @@ const DESTRUCTIVE = [
   "write.entity.mark_for_deletion",
   "write.entity.move_to_folder",
   "write.entity.update_entity",
+  "write.organization.create_bank_account",
+  "write.organization.set_responsible_person",
+  "write.organization.update_bank_account",
+  "write.organization.update_organization",
 ];
 const IDEMPOTENT = [
   "write.catalog.update_nomenclature",
+  "write.catalog.update_person",
   "write.counterparty.update_counterparty",
   "write.document.update_document_lines",
   "write.entity.mark_for_deletion",
   "write.entity.move_to_folder",
   "write.entity.update_entity",
+  "write.organization.update_bank_account",
+  "write.organization.update_organization",
 ];
 
 describe("аннотации инструментов", () => {

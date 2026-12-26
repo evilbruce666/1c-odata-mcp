@@ -316,6 +316,10 @@ export const readRegisterResultSchema = z
   })
   .passthrough();
 
+export const readCatalogResultSchema = readRegisterResultSchema
+  .omit({ register: true })
+  .extend({ catalog: z.string() });
+
 /** get_customer_history/get_supplier_history: {counterparty, period} + спред truncatedList. */
 export const counterpartyHistoryResultSchema = z
   .object({
@@ -1649,6 +1653,47 @@ export const organizationCardResultSchema = z
       .optional(),
     director: z.object({ fullName: z.string() }).passthrough().optional(),
     accountant: z.object({ fullName: z.string() }).passthrough().optional(),
+    /** Коды статистики, номера фондов и префикс: okpo, okopf, okfs, okato, sfr, pfr, fss, prefix. */
+    codes: z.record(z.string(), z.string()).optional(),
+    taxRegistration: z
+      .object({
+        ref: z.string(),
+        kpp: z.string().optional(),
+        oktmo: z.string().optional(),
+        registeredOn: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+    bankAccounts: z
+      .array(
+        z
+          .object({
+            ref: z.string(),
+            label: z.string().optional(),
+            accountNumber: z.string().optional(),
+            bank: z.object({ name: z.string(), bik: z.string() }).passthrough().optional(),
+            bankDetailsManual: z.literal(true).optional(),
+            currency: z.object({ name: z.string(), code: z.string() }).passthrough().optional(),
+            main: z.literal(true).optional(),
+            closed: z.literal(true).optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
+    responsiblePersons: z
+      .array(
+        z
+          .object({
+            ref: z.string(),
+            role: z.string(),
+            fullName: z.string().optional(),
+            position: z.string().optional(),
+            from: z.string().optional(),
+            to: z.string().optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
     taxRegime: z
       .object({
         regimes: z.array(z.enum(TAX_REGIME_KEYS)),

@@ -179,6 +179,16 @@ async function main(): Promise<number> {
     }
     check(`${db}: read_register`, registerRead.ok, registerRead.text);
 
+    // Справочник без персональных данных; не опубликован — проверять нечем.
+    const catalogRead = await run("read.schema.read_catalog", {
+      database: db,
+      catalog: "Catalog_Валюты",
+      select: ["Ref_Key", "Code"],
+      limit: 1,
+    });
+    if (catalogRead.kind !== "not_published")
+      check(`${db}: read_catalog`, !catalogRead.err, catalogRead.err ? catalogRead.text.slice(0, 120) : "");
+
     // Договоры контрагента: владелец берётся из самого справочника, ответ сверяется с прямым чтением того же отбора.
     {
       const conn = ctx.db(db);
