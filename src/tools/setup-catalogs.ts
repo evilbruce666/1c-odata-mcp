@@ -11,7 +11,7 @@ import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or, refGuid } from "../odata/query.js";
 import { innError, snilsError, snilsFormat } from "../odata/requisites.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
-import { databaseField, guard, realDateField, withContent } from "./_shared.js";
+import { databaseField, guard, withContent } from "./_shared.js";
 import { ownRef } from "./organization-write.js";
 import { KINDS, UNITS, resolveUnit, vatRateFor } from "./trade-nomenclature.js";
 import { previewDay } from "./trade-counterparty.js";
@@ -72,7 +72,7 @@ async function nameTwin(
 // ─── Физлицо ───
 
 const personShape = {
-  birthDate: realDateField("Дата рождения").optional(),
+  birthDate: z.string().optional().describe("Дата рождения, YYYY-MM-DD"),
   sex: z.enum(["male", "female"]).optional().describe("Пол"),
   inn: z.string().optional().describe("ИНН, 12 цифр"),
   snils: z.string().optional().describe("СНИЛС, 11 цифр"),

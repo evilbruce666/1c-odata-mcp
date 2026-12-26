@@ -18904,9 +18904,8 @@
             "type": "string"
           },
           "registrationDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "Дата государственной регистрации (YYYY-MM-DD)"
+            "description": "Дата государственной регистрации, YYYY-MM-DD",
+            "type": "string"
           },
           "prefix": {
             "description": "Префикс номеров документов, до 2 знаков",
@@ -18922,9 +18921,8 @@
             "type": "string"
           },
           "taxRegistrationDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "Дата постановки на налоговый учёт (YYYY-MM-DD)"
+            "description": "Дата постановки на налоговый учёт, YYYY-MM-DD",
+            "type": "string"
           },
           "oktmo": {
             "description": "ОКТМО",
@@ -19118,9 +19116,8 @@
             "type": "string"
           },
           "registrationDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "Дата государственной регистрации (YYYY-MM-DD)"
+            "description": "Дата государственной регистрации, YYYY-MM-DD",
+            "type": "string"
           },
           "prefix": {
             "description": "Префикс номеров документов, до 2 знаков",
@@ -19136,9 +19133,8 @@
             "type": "string"
           },
           "taxRegistrationDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "Дата постановки на налоговый учёт (YYYY-MM-DD)"
+            "description": "Дата постановки на налоговый учёт, YYYY-MM-DD",
+            "type": "string"
           },
           "oktmo": {
             "description": "ОКТМО",
@@ -19602,8 +19598,8 @@
           },
           "from": {
             "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "С какой даты (YYYY-MM-DD)"
+            "minLength": 1,
+            "description": "С какой даты, YYYY-MM-DD"
           },
           "replace": {
             "default": false,
@@ -19723,9 +19719,8 @@
             "description": "Фамилия Имя Отчество"
           },
           "birthDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "Дата рождения (YYYY-MM-DD)"
+            "description": "Дата рождения, YYYY-MM-DD",
+            "type": "string"
           },
           "sex": {
             "description": "Пол",
@@ -19872,9 +19867,8 @@
             "type": "string"
           },
           "birthDate": {
-            "type": "string",
-            "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$",
-            "description": "Дата рождения (YYYY-MM-DD)"
+            "description": "Дата рождения, YYYY-MM-DD",
+            "type": "string"
           },
           "sex": {
             "description": "Пол",

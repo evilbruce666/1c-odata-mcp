@@ -48,14 +48,6 @@ export function dateField(label: string): z.ZodString {
   return z.string().regex(DATE_RE, "Дата должна быть в формате YYYY-MM-DD").describe(`${label} (YYYY-MM-DD)`);
 }
 
-const isRealDay = (d: string): boolean => {
-  const at = new Date(`${d}T00:00:00Z`);
-  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === d;
-};
-/** Дата, которая пишется в 1С: «2026-02-31» проходит формат, но такого дня нет. */
-export const realDateField = (label: string): z.ZodString =>
-  dateField(label).refine(isRealDay, "Такого дня нет в календаре");
-
 /**
  * Текст ответа и расчёты размера страницы: единое место, где задан вид JSON в ответах. Компактный: отступы
  * занимают около 28% токенов (замер на отчёте о должниках), а точность ответов моделей от них не выигрывает.

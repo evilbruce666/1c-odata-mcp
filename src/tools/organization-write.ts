@@ -27,7 +27,7 @@ import {
   ogrnError,
 } from "../odata/requisites.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
-import { databaseField, guard, realDateField, withContent } from "./_shared.js";
+import { databaseField, guard, withContent } from "./_shared.js";
 import { findCountry } from "./receipt-line.js";
 import {
   confirmField,
@@ -122,11 +122,11 @@ const requisiteShape = {
   shortName: z.string().optional().describe("Сокращённое наименование"),
   kpp: z.string().optional().describe("КПП (только юрлицо)"),
   ogrn: z.string().optional().describe("ОГРН (13 цифр) или ОГРНИП (15)"),
-  registrationDate: realDateField("Дата государственной регистрации").optional(),
+  registrationDate: z.string().optional().describe("Дата государственной регистрации, YYYY-MM-DD"),
   prefix: z.string().max(2).optional().describe("Префикс номеров документов, до 2 знаков"),
   taxAuthority: z.string().optional().describe("Код налоговой инспекции, 4 цифры"),
   taxAuthorityName: z.string().optional().describe("Наименование инспекции"),
-  taxRegistrationDate: realDateField("Дата постановки на налоговый учёт").optional(),
+  taxRegistrationDate: z.string().optional().describe("Дата постановки на налоговый учёт, YYYY-MM-DD"),
   oktmo: z.string().optional().describe("ОКТМО"),
   okato: z.string().optional().describe("ОКАТО"),
   okpo: z.string().optional().describe("ОКПО"),
@@ -399,7 +399,10 @@ async function createOrganization(conn: Connection, a: OrganizationInput): Promi
   if (!a.confirm) {
     notes.push(
       registration
-        ? "Вместе с организацией запишется её регистрация в налоговой."
+        ? "Вместе с организацией запишется её регистрация в налоговой." +
+            (registration["Code"]
+              ? ""
+              : " Код инспекции не указан, она будет без него: добавьте taxAuthority сейчас или позже через update_organization.")
         : "Код налоговой, КПП и ОКТМО не указаны: регистрация в налоговой не создаётся, её добавит update_organization.",
       "Если в базе уже есть своя организация, в 1С должна быть включена настройка «Несколько организаций»: через OData она не видна.",
       "Учётную политику и налоги новой организации задают в 1С.",
@@ -895,7 +898,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
           .string()
           .optional()
           .describe("Должность для печатных форм, напр. «Генеральный директор»; без неё — название роли"),
-        from: realDateField("С какой даты"),
+        from: z.string().trim().min(1).describe("С какой даты, YYYY-MM-DD"),
         replace: z.boolean().default(false).describe("true — сменить действующего"),
         confirm: confirmField,
       }),

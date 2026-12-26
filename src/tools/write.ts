@@ -2757,7 +2757,7 @@ const CHECKED_FIELDS: Record<string, readonly [readonly string[], string]> = {
   ],
   Catalog_РегистрацииВНалоговомОргане: [
     ["Code", "КПП", "КодПоОКТМО", "КодПоОКАТО"],
-    "write.organization.update_organization",
+    "write.organization.update_organization (только основную регистрацию организации; у обособленных подразделений — в 1С)",
   ],
   Catalog_ФизическиеЛица: [["ИНН", "СтраховойНомерПФР"], "write.catalog.update_person"],
   Catalog_БанковскиеСчетаОрганизаций: [

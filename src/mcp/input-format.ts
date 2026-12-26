@@ -18,7 +18,14 @@ const DATE_FIELDS: ReadonlySet<string> = new Set([
   "incomingDate",
   "paymentDate",
   "documentDate",
+  "registrationDate",
+  "taxRegistrationDate",
+  "birthDate",
 ]);
+/** Поля-даты с именем, которое у других инструментов может значить другое. */
+const TOOL_DATE_FIELDS: Readonly<Record<string, ReadonlySet<string>>> = {
+  "write.organization.set_responsible_person": new Set(["from"]),
+};
 /**
  * День в начале строки: «2026-12-16», «2026-12-16T00:00:00» (так отдаёт чтение), «…Z», «…+03:00», «2026-12-16 10:30».
  * Хвост отбрасывается, как раньше в обработчиках УТ (первые 10 символов): отказ — только когда в начале не дата.
@@ -55,6 +62,7 @@ function dayOf(value: string): string | undefined {
 export function normalizeDates(tool: string, args: unknown): { problems: string[]; args: unknown } {
   const problems: string[] = [];
   const own = OWN_FORMAT[tool];
+  const extra = TOOL_DATE_FIELDS[tool];
   const visit = (v: unknown, path: string, top: boolean): unknown => {
     if (Array.isArray(v)) {
       let changed = false;
@@ -72,7 +80,7 @@ export function normalizeDates(tool: string, args: unknown): { problems: string[
       const at = path ? `${path}.${k}` : k;
       let y: unknown = x;
       if (typeof x === "string") {
-        if (x.trim() && DATE_FIELDS.has(k) && !(top && own?.has(k))) {
+        if (x.trim() && (DATE_FIELDS.has(k) || (top && extra?.has(k))) && !(top && own?.has(k))) {
           const day = dayOf(x);
           if (!day) problems.push(`${at} «${x}» — нужна дата YYYY-MM-DD`);
           else y = day;

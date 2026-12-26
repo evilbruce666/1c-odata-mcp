@@ -352,6 +352,9 @@ describe("правка организации", () => {
   it("код сменился, а его название нет: предпросмотр называет поле и прежнее значение", async () => {
     const m = base();
     const created = await m.call(`${O}create_organization`, { ...LEGAL, okopf: "12300", okfs: "16" });
+    expect(created.notes).not.toContain("Код инспекции не указан");
+    const kppOnly = { type: "legal", name: "ТОЛЬКО КПП", inn: inn10(8), kpp: LEGAL.kpp };
+    expect((await m.call(`${O}create_organization`, kppOnly)).notes).toContain("Код инспекции не указан");
     for (const f of ["НаименованиеОКОПФ", "НаименованиеОКФС", "НаименованиеОКВЭД2", "update_entity"])
       expect(created.notes).toContain(f);
     expect(created.notes).not.toContain("НаименованиеНалоговогоОргана");
@@ -387,12 +390,16 @@ describe("правка организации", () => {
   it("дня нет в календаре — отказ до запросов", async () => {
     const m = base();
     const org = await organization(m);
-    for (const registrationDate of ["2026-02-31", "1980-13-45", "2026-03-01junk"])
+    for (const registrationDate of ["2026-02-31", "1980-13-45", "15.01.2026"])
       expect((await m.call(`${O}update_organization`, { organization: org, registrationDate })).isError).toBe(
         true,
       );
     const officer = { organization: org, role: "director", personRef: g("f", 1), from: "2026-13-01" };
-    expect((await m.call(`${O}set_responsible_person`, officer)).text).not.toContain("Внутренняя ошибка");
+    expect((await m.call(`${O}set_responsible_person`, officer)).text).toContain("нужна дата YYYY-MM-DD");
+    expect((await m.call(`${O}set_responsible_person`, { ...officer, from: " " })).isError).toBe(true);
+    // Так дату отдаёт чтение из 1С.
+    await m.run(`${O}update_organization`, { organization: org, registrationDate: "2026-01-20T00:00:00" });
+    expect(m.db[ORGS]!.find((o) => o["Ref_Key"] === org)!["ДатаРегистрации"]).toBe("2026-01-20T00:00:00");
   });
 
   it("чужой ИНН — отказ, свой прежний — нет; управленческой организации ИНН не ставят", async () => {
@@ -639,7 +646,7 @@ describe("общая правка и пометка этих справочни�
     for (const [entitySet, field, tool] of [
       [ORGS, "ИНН", "update_organization"],
       [PERSONS, "ИНН", "update_person"],
-      [REGS, "КПП", "update_organization"],
+      [REGS, "КПП", "только основную регистрацию"],
       [ACCOUNTS, "НомерСчета", "create_bank_account"],
       [ACCOUNTS, "Owner_Key", "создайте новый"],
     ] as const) {
