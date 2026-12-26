@@ -84,13 +84,7 @@ import {
   UNF_NO_AGREEMENT,
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
-import {
-  ERP_NOTE,
-  erpBase,
-  tradeAccounting,
-  tradeWithAccounting,
-  unfRetail,
-} from "../odata/configuration.js";
+import { ERP_NOTE, erpBase, tradeBase, tradeWithAccounting, unfRetail } from "../odata/configuration.js";
 import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
 import { verifyDebtAdjustmentMovements } from "./debt-adjustment.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
@@ -2761,6 +2755,10 @@ const CHECKED_FIELDS: Record<string, readonly [readonly string[], string]> = {
     ["ИНН", "КПП", "ОГРН", "РегистрацияВНалоговомОргане_Key"],
     "write.organization.update_organization",
   ],
+  Catalog_РегистрацииВНалоговомОргане: [
+    ["Code", "КПП", "КодПоОКТМО", "КодПоОКАТО"],
+    "write.organization.update_organization",
+  ],
   Catalog_ФизическиеЛица: [["ИНН", "СтраховойНомерПФР"], "write.catalog.update_person"],
   Catalog_БанковскиеСчетаОрганизаций: [
     ["НомерСчета", "Банк_Key", "БИКБанка", "РучноеИзменениеРеквизитовБанка"],
@@ -2773,7 +2771,7 @@ async function ownCatalogRefusal(
   entitySet: string,
   fields: Record<string, unknown>,
 ): Promise<string | undefined> {
-  if (!(await tradeAccounting(conn))) return undefined;
+  if (!(await tradeBase(conn))) return undefined;
   if (
     entitySet.startsWith("Catalog_") &&
     ("Owner_Key" in fields || "Predefined" in fields || "IsFolder" in fields)
@@ -3421,8 +3419,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 "проведение (write.document.post_document с post=false), затем пометьте. Ничего не изменено.",
             );
         }
-        // Предопределённые элементы нужны самой конфигурации («Управленческая организация»).
-        if (mark && OWN_CATALOGS.has(entitySet)) {
+        // Предопределённые элементы нужны самой конфигурации («Управленческая организация»). Только в УТ, КА и ERP:
+        // в Бухгалтерии и Рознице пометка работает как раньше.
+        if (mark && OWN_CATALOGS.has(entitySet) && (await tradeBase(conn))) {
           const element = await conn.client.getEntity<ODataEntity>(
             `${entitySet}(guid'${guid}')?$format=json&$select=Predefined,Description`,
           );

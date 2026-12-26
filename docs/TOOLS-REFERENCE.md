@@ -928,7 +928,7 @@
 |---|---|---|---|
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `fullName` | string | да | Фамилия Имя Отчество |
-| `birthDate` | string |  | Дата рождения, YYYY-MM-DD |
+| `birthDate` | string |  | Дата рождения (YYYY-MM-DD) |
 | `sex` | `male`, `female` |  | Пол |
 | `inn` | string |  | ИНН, 12 цифр |
 | `snils` | string |  | СНИЛС, 11 цифр |
@@ -978,7 +978,7 @@
 | `database` | string |  | Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя. |
 | `ref` | string | да | Ref_Key физлица (read.schema.read_catalog, Catalog_ФизическиеЛица) |
 | `fullName` | string |  | Фамилия Имя Отчество |
-| `birthDate` | string |  | Дата рождения, YYYY-MM-DD |
+| `birthDate` | string |  | Дата рождения (YYYY-MM-DD) |
 | `sex` | `male`, `female` |  | Пол |
 | `inn` | string |  | ИНН, 12 цифр |
 | `snils` | string |  | СНИЛС, 11 цифр |
@@ -1636,11 +1636,11 @@
 | `shortName` | string |  | Сокращённое наименование |
 | `kpp` | string |  | КПП (только юрлицо) |
 | `ogrn` | string |  | ОГРН (13 цифр) или ОГРНИП (15) |
-| `registrationDate` | string |  | Дата государственной регистрации, YYYY-MM-DD |
+| `registrationDate` | string |  | Дата государственной регистрации (YYYY-MM-DD) |
 | `prefix` | string |  | Префикс номеров документов, до 2 знаков |
 | `taxAuthority` | string |  | Код налоговой инспекции, 4 цифры |
 | `taxAuthorityName` | string |  | Наименование инспекции |
-| `taxRegistrationDate` | string |  | Дата постановки на налоговый учёт, YYYY-MM-DD |
+| `taxRegistrationDate` | string |  | Дата постановки на налоговый учёт (YYYY-MM-DD) |
 | `oktmo` | string |  | ОКТМО |
 | `okato` | string |  | ОКАТО |
 | `okpo` | string |  | ОКПО |
@@ -1669,7 +1669,7 @@
 | `role` | `director`, `accountant`, `cashier` | да | director — руководитель, accountant — главный бухгалтер, cashier — кассир |
 | `personRef` | string | да | Ref_Key физлица |
 | `position` | string |  | Должность для печатных форм, напр. «Генеральный директор»; без неё — название роли |
-| `from` | string | да | С какой даты, YYYY-MM-DD |
+| `from` | string | да | С какой даты (YYYY-MM-DD) |
 | `replace` | boolean |  | true — сменить действующего. по умолчанию `false` |
 | `confirm` | boolean |  | false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.. по умолчанию `false` |
 | `operationId` | string |  | UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат. |
@@ -1704,11 +1704,11 @@
 | `shortName` | string |  | Сокращённое наименование |
 | `kpp` | string |  | КПП (только юрлицо) |
 | `ogrn` | string |  | ОГРН (13 цифр) или ОГРНИП (15) |
-| `registrationDate` | string |  | Дата государственной регистрации, YYYY-MM-DD |
+| `registrationDate` | string |  | Дата государственной регистрации (YYYY-MM-DD) |
 | `prefix` | string |  | Префикс номеров документов, до 2 знаков |
 | `taxAuthority` | string |  | Код налоговой инспекции, 4 цифры |
 | `taxAuthorityName` | string |  | Наименование инспекции |
-| `taxRegistrationDate` | string |  | Дата постановки на налоговый учёт, YYYY-MM-DD |
+| `taxRegistrationDate` | string |  | Дата постановки на налоговый учёт (YYYY-MM-DD) |
 | `oktmo` | string |  | ОКТМО |
 | `okato` | string |  | ОКАТО |
 | `okpo` | string |  | ОКПО |

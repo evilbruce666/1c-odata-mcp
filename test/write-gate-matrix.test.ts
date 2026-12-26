@@ -155,4 +155,38 @@ describe("чужая конфигурация: отказ прежний, без
     }
     expect(Object.values(row).filter((c) => c.writes)).toEqual([]);
   });
+
+  // Ревью 26.12: общая правка справочников УТ открылась и здесь — матрица подавала ей пустые поля и только предпросмотр.
+  it("Бухгалтерия без регистра бухгалтерии: подтверждённая правка справочника ничего не пишет", async () => {
+    const sets = [
+      "Catalog_Организации",
+      "Catalog_Контрагенты",
+      "Catalog_ДоговорыКонтрагентов",
+      "Catalog_Номенклатура",
+      "Catalog_ФизическиеЛица",
+      "Catalog_Склады",
+      "Catalog_ВидыНоменклатуры",
+      "Catalog_НомераГТД",
+    ];
+    const hidden = ["AccountingRegister_Хозрасчетный", "AccountingRegister_Хозрасчетный_RecordType"];
+    const row = await gateRow("bp30", hidden, sets, undefined, true);
+    for (const set of sets) {
+      const cell = row[`write.entity.update_entity ${set}`]!;
+      expect(cell.isError, set).toBe(true);
+      expect(cell.text, set).toMatch(NOT_SUPPORTED);
+      expect(cell.writes, set).toBe(0);
+    }
+  });
+
+  // Допуск и проверка реквизитов решают по одному признаку: УТ и КА с неполным «Составом OData» — тоже УТ и КА.
+  it.each([
+    ["ut11", STOCK_AND_SALES],
+    ["ka26", ["AccountingRegister_Хозрасчетный"]],
+    ["ka26", ["AccountingRegister_Хозрасчетный", ...STOCK_AND_SALES]],
+  ] as const)("%s без %j: ИНН организации общей правкой не записать", async (schema, hidden) => {
+    const row = await gateRow(schema, hidden, ["Catalog_Организации"], undefined, true);
+    const cell = row["write.entity.update_entity Catalog_Организации"]!;
+    expect(cell.text).toContain("update_organization");
+    expect(cell.writes).toBe(0);
+  });
 });

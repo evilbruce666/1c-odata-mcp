@@ -330,6 +330,71 @@ describe("правка организации", () => {
     expect(m.db[REGS]!.find((x) => x["Owner_Key"] === bare)).toMatchObject({ Code: "9801" });
   });
 
+  it("новая регистрация берёт код инспекции и КПП из карточки, новое название — только к новому коду", async () => {
+    const m = base();
+    const org = await organization(m);
+    const card = m.db[ORGS]!.find((o) => o["Ref_Key"] === org)!;
+    const reset = () => {
+      m.db[REGS] = [];
+      card["РегистрацияВНалоговомОргане_Key"] = EMPTY;
+    };
+    reset();
+    await m.run(`${O}update_organization`, { organization: org, oktmo: "99000002" });
+    expect(m.db[REGS]).toMatchObject([
+      { Code: "9800", НаименованиеИФНС: "ИФНС ТЕСТ", КПП: LEGAL.kpp, КодПоОКТМО: "99000002" },
+    ]);
+    reset();
+    await m.run(`${O}update_organization`, { organization: org, taxAuthority: "9801" });
+    expect(m.db[REGS]![0]).toMatchObject({ Code: "9801", КПП: LEGAL.kpp });
+    expect(m.db[REGS]![0]).not.toHaveProperty("НаименованиеИФНС");
+  });
+
+  it("код сменился, а его название нет: предпросмотр называет поле и прежнее значение", async () => {
+    const m = base();
+    const created = await m.call(`${O}create_organization`, { ...LEGAL, okopf: "12300", okfs: "16" });
+    for (const f of ["НаименованиеОКОПФ", "НаименованиеОКФС", "НаименованиеОКВЭД2", "update_entity"])
+      expect(created.notes).toContain(f);
+    expect(created.notes).not.toContain("НаименованиеНалоговогоОргана");
+
+    const org = await organization(m);
+    const update = (args: Row) => m.call(`${O}update_organization`, { organization: org, ...args });
+    const tax = await update({ taxAuthority: "9801" });
+    expect(tax.notes).toContain("ИФНС ТЕСТ");
+    expect(tax.notes).toContain("taxAuthorityName");
+    expect((await update({ taxAuthority: "9801", taxAuthorityName: "ДРУГАЯ" })).notes).not.toContain("ИФНС");
+    const card = m.db[ORGS]!.find((o) => o["Ref_Key"] === org)!;
+    card["НаименованиеОКВЭД2"] = "Прежний вид";
+    expect((await update({ okved: "63.11" })).notes).toContain("Прежний вид");
+    expect((await update({ okved: LEGAL.okved })).notes).not.toContain("НаименованиеОКВЭД2");
+    expect((await update({ phone: LEGAL.phone })).notes).not.toContain("Названия");
+  });
+
+  it("обрыв: ответ не говорит «не записано» о записанном и называет, что уже изменено", async () => {
+    const m = base();
+    const org = await organization(m);
+    const args = { organization: org, taxAuthority: "9801", taxAuthorityName: "ДРУГАЯ", confirm: true };
+    m.fail({ match: (_, set) => set === REGS, lost: true });
+    const first = await m.call(`${O}update_organization`, args);
+    expect(m.db[REGS]![0]).toMatchObject({ Code: "9801" });
+    expect(first.text).toContain("не подтверждена");
+    m.fail({ match: (_, set) => set === ORGS, lost: false });
+    const second = await m.call(`${O}update_organization`, args);
+    expect(second.text).toContain("Регистрация в налоговой уже изменена");
+    expect((await m.call(`${O}update_organization`, args)).isError).toBe(false);
+    expect(m.db[REGS]).toHaveLength(1);
+  });
+
+  it("дня нет в календаре — отказ до запросов", async () => {
+    const m = base();
+    const org = await organization(m);
+    for (const registrationDate of ["2026-02-31", "1980-13-45", "2026-03-01junk"])
+      expect((await m.call(`${O}update_organization`, { organization: org, registrationDate })).isError).toBe(
+        true,
+      );
+    const officer = { organization: org, role: "director", personRef: g("f", 1), from: "2026-13-01" };
+    expect((await m.call(`${O}set_responsible_person`, officer)).text).not.toContain("Внутренняя ошибка");
+  });
+
   it("чужой ИНН — отказ, свой прежний — нет; управленческой организации ИНН не ставят", async () => {
     const m = base();
     await organization(m);
@@ -539,6 +604,15 @@ describe("физлицо", () => {
     expect(p.payload["КонтактнаяИнформация"]![0]!["Вид_Key"]).toBe(kind["Ref_Key"]);
   });
 
+  it("новое ФИО не делится на части: ответ называет оставшиеся прежние", async () => {
+    const m = base();
+    const ref = await person(m);
+    const args = { ref, fullName: "Пробный Проба Пробович оглы" };
+    expect((await m.call(`${C}update_person`, args)).notes).toContain("Тестов Тест Тестович");
+    expect((await m.run(`${C}update_person`, args)).notes).toContain("Фамилия, Имя, Отчество");
+    expect((await m.call(`${C}update_person`, { ref, fullName: "Новый Тест" })).notes).toBe("");
+  });
+
   it("правка почты оставляет телефон; свой ИНН — не дубль", async () => {
     const m = base();
     const ref = await person(m, "Тестов Тест", {
@@ -565,6 +639,7 @@ describe("общая правка и пометка этих справочни�
     for (const [entitySet, field, tool] of [
       [ORGS, "ИНН", "update_organization"],
       [PERSONS, "ИНН", "update_person"],
+      [REGS, "КПП", "update_organization"],
       [ACCOUNTS, "НомерСчета", "create_bank_account"],
       [ACCOUNTS, "Owner_Key", "создайте новый"],
     ] as const) {
@@ -581,6 +656,15 @@ describe("общая правка и пометка этих справочни�
     const managed = await m.call(mark, { entitySet: ORGS, ref: g("0", 1) });
     expect(managed.isError).toBe(true);
     expect(managed.text).toContain("предопределённый");
+  });
+
+  it("Бухгалтерия: пометка предопределённого — как раньше, без лишнего чтения", async () => {
+    const kind = { Ref_Key: g("e", 1), Description: "Товары", Predefined: true, DeletionMark: false };
+    const m = mini1C("bp30", { Catalog_ВидыНоменклатуры: [kind] });
+    const args = { entitySet: "Catalog_ВидыНоменклатуры", ref: g("e", 1), mark: true, confirm: true };
+    const r = await m.call(mark, args);
+    expect(r.isError, r.text).toBe(false);
+    expect(kind.DeletionMark).toBe(true);
   });
 });
 
@@ -702,5 +786,7 @@ describe("read_catalog", () => {
     const filter = [{ field: "ПарольВхода", op: "eq", value: "1" }];
     const probe = await m.call(read, { catalog: PERSONS, select: ["Ref_Key"], filters: filter });
     expect(probe.text).toContain("похоже на пароль");
+    const nspk = await m.call(read, { catalog: ORGS, select: ["КлючОрганизацииНСПК"] });
+    expect(nspk.text).toContain("похоже на пароль");
   });
 });

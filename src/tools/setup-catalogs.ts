@@ -5,13 +5,13 @@ import type { ODataEntity } from "../types/odata.js";
 import { CATALOGS } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { PERSON_CONTACTS, contactRows, mergeContacts, withContactsCheck } from "../odata/contact-info.js";
-import { tradeAccounting } from "../odata/configuration.js";
+import { tradeBase } from "../odata/configuration.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or, refGuid } from "../odata/query.js";
 import { innError, snilsError, snilsFormat } from "../odata/requisites.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
-import { databaseField, guard, withContent } from "./_shared.js";
+import { databaseField, guard, realDateField, withContent } from "./_shared.js";
 import { ownRef } from "./organization-write.js";
 import { KINDS, UNITS, resolveUnit, vatRateFor } from "./trade-nomenclature.js";
 import { previewDay } from "./trade-counterparty.js";
@@ -72,11 +72,7 @@ async function nameTwin(
 // ─── Физлицо ───
 
 const personShape = {
-  birthDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}/, "Дата в формате YYYY-MM-DD")
-    .optional()
-    .describe("Дата рождения, YYYY-MM-DD"),
+  birthDate: realDateField("Дата рождения").optional(),
   sex: z.enum(["male", "female"]).optional().describe("Пол"),
   inn: z.string().optional().describe("ИНН, 12 цифр"),
   snils: z.string().optional().describe("СНИЛС, 11 цифр"),
@@ -146,7 +142,7 @@ async function personFields(conn: Connection, a: PersonInput, except: string | u
   const contacts = await contactRows(conn, PERSONS, PERSON_CONTACTS, a);
   const fields: Row = {
     ...(fullName ? { Description: fullName, ФИО: fullName, ...nameParts(fullName) } : {}),
-    ...(a.birthDate ? { ДатаРождения: `${a.birthDate.slice(0, 10)}T00:00:00` } : {}),
+    ...(a.birthDate ? { ДатаРождения: `${a.birthDate}T00:00:00` } : {}),
     ...(a.sex ? { Пол: a.sex === "male" ? "Мужской" : "Женский" } : {}),
     ...(inn ? { ИНН: inn } : {}),
     ...(formatted ? { СтраховойНомерПФР: formatted } : {}),
@@ -201,6 +197,18 @@ async function updatePerson(
     fields["КонтактнаяИнформация"] = mergeContacts(rows as Row[], fields["КонтактнаяИнформация"] as Row[]);
     notes.push("Заменяются контакты только переданных видов, остальные остаются.");
   }
+  const whole = fields["ФИО"] && !fields["Фамилия"] && (await propsOf(conn, PERSONS)).has("Фамилия");
+  if (whole) {
+    const now = await conn.client.getEntity<ODataEntity>(
+      `${PERSONS}(${odataGuid(ref)})${buildQuery({ select: ["Фамилия", "Имя", "Отчество"] })}`,
+    );
+    const parts = [now["Фамилия"], now["Имя"], now["Отчество"]].filter(Boolean).join(" ");
+    if (parts && parts !== fields["ФИО"])
+      notes.push(
+        `ВНИМАНИЕ: новое ФИО не из двух-трёх слов, на части его не разделить. По отдельности осталось прежнее: «${parts}». ` +
+          "Поля Фамилия, Имя, Отчество меняет write.entity.update_entity.",
+      );
+  }
   const result = await patchOrPreview(conn, PERSONS, ref, fields, a.confirm, notes);
   const sent = fields["КонтактнаяИнформация"] as Row[] | undefined;
   if (!a.confirm || result.isError || !sent) return result;
@@ -220,7 +228,7 @@ async function requireTradeField(
   what: string,
 ): Promise<Set<string>> {
   const elsewhere = `${what}: создание поддержано в Управлении торговлей 11, КА 2 и ERP 2. Здесь заведите элемент в 1С`;
-  if (!(await tradeAccounting(conn))) refuse(elsewhere);
+  if (!(await tradeBase(conn))) refuse(elsewhere);
   await requireEntity(conn, [set], what);
   const props = await propsOf(conn, set);
   if (!props.has(field)) refuse(elsewhere);

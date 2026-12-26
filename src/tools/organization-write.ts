@@ -23,10 +23,11 @@ import {
   corrAccountError,
   formatError,
   innError,
+  keyChecked,
   ogrnError,
 } from "../odata/requisites.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
-import { databaseField, guard, withContent } from "./_shared.js";
+import { databaseField, guard, realDateField, withContent } from "./_shared.js";
 import { findCountry } from "./receipt-line.js";
 import {
   confirmField,
@@ -115,19 +116,17 @@ function unfinished(done: string, left: string, cause: unknown): never {
 
 // ─── Реквизиты ───
 
-const dateField = z.string().regex(/^\d{4}-\d{2}-\d{2}/, "Дата в формате YYYY-MM-DD");
-
 /** Необязательные реквизиты — одни и те же у создания и правки. */
 const requisiteShape = {
   fullName: z.string().optional().describe("Полное наименование"),
   shortName: z.string().optional().describe("Сокращённое наименование"),
   kpp: z.string().optional().describe("КПП (только юрлицо)"),
   ogrn: z.string().optional().describe("ОГРН (13 цифр) или ОГРНИП (15)"),
-  registrationDate: dateField.optional().describe("Дата государственной регистрации, YYYY-MM-DD"),
+  registrationDate: realDateField("Дата государственной регистрации").optional(),
   prefix: z.string().max(2).optional().describe("Префикс номеров документов, до 2 знаков"),
   taxAuthority: z.string().optional().describe("Код налоговой инспекции, 4 цифры"),
   taxAuthorityName: z.string().optional().describe("Наименование инспекции"),
-  taxRegistrationDate: dateField.optional().describe("Дата постановки на налоговый учёт, YYYY-MM-DD"),
+  taxRegistrationDate: realDateField("Дата постановки на налоговый учёт").optional(),
   oktmo: z.string().optional().describe("ОКТМО"),
   okato: z.string().optional().describe("ОКАТО"),
   okpo: z.string().optional().describe("ОКПО"),
@@ -192,7 +191,7 @@ function fieldsBy(
     const value = text(r[arg]);
     if (!value) continue;
     if (!props.has(field)) absent.push(`${arg} (${field})`);
-    else out[field] = DATES.has(arg) ? day(value.slice(0, 10)) : value;
+    else out[field] = DATES.has(arg) ? day(value) : value;
   }
   if (absent.length) refuse(`${where} этой базы не хранит: ${absent.join(", ")}. Уберите эти аргументы`);
   return out;
@@ -273,8 +272,23 @@ async function writeRegistration(conn: Connection, orgRef: string, fields: Row):
   return ref;
 }
 
-async function registrationFields(conn: Connection, r: Requisites): Promise<Row | undefined> {
-  if (!REGISTRATION_FIELDS.some(([arg]) => text(r[arg]))) return undefined;
+/** card — карточка организации без регистрации: новая берёт из неё код инспекции и КПП, если их не передали. */
+async function registrationFields(
+  conn: Connection,
+  passed: Requisites,
+  card?: ODataEntity,
+): Promise<Row | undefined> {
+  if (!REGISTRATION_FIELDS.some(([arg]) => text(passed[arg]))) return undefined;
+  const r = { ...passed };
+  if (card) {
+    const from = (arg: keyof Requisites, field: string) => {
+      r[arg] = text(r[arg]) ?? text(String(card[field] ?? ""));
+    };
+    // Название прежней инспекции к новому коду не относится.
+    if (!text(r.taxAuthority)) from("taxAuthorityName", "НаименованиеНалоговогоОргана");
+    from("taxAuthority", "КодНалоговогоОргана");
+    from("kpp", "КПП");
+  }
   await requireEntity(conn, [REGISTRATIONS], "Справочник «Регистрации в налоговом органе»");
   const fields = fieldsBy(
     REGISTRATION_FIELDS,
@@ -285,6 +299,34 @@ async function registrationFields(conn: Connection, r: Requisites): Promise<Row 
   if (fields["Code"] || fields["НаименованиеИФНС"])
     fields["Description"] = String(fields["НаименованиеИФНС"] ?? `ИФНС ${String(fields["Code"])}`);
   return fields;
+}
+
+/** Код в карточке → его название: 1С подставляет название при выборе из списка, а при записи через OData — нет. */
+const NAMED_CODES: ReadonlyArray<readonly [keyof Requisites, string, string]> = [
+  ["taxAuthority", "КодНалоговогоОргана", "НаименованиеНалоговогоОргана"],
+  ["okopf", "КодОКОПФ", "НаименованиеОКОПФ"],
+  ["okfs", "КодОКФС", "НаименованиеОКФС"],
+  ["okved", "КодОКВЭД2", "НаименованиеОКВЭД2"],
+];
+
+/** Код меняется, а его название не передано: в карточке останется пустое или прежнее название. */
+function codeNameNotes(r: Requisites, props: ReadonlySet<string>, card: Row = {}): string[] {
+  const left = NAMED_CODES.filter(
+    ([arg, code, name]) =>
+      text(r[arg]) &&
+      props.has(name) &&
+      !(arg === "taxAuthority" && text(r.taxAuthorityName)) &&
+      // Тот же код с названием — менять нечего.
+      !(card[name] && text(r[arg]) === String(card[code] ?? "").trim()),
+  );
+  if (!left.length) return [];
+  const named = left.map(([, , name]) =>
+    card[name] ? `${name} (сейчас прежнее: «${String(card[name])}»)` : name,
+  );
+  return [
+    `Названия к кодам 1С сама не подставит: ${named.join(", ")}. Впишите их через write.entity.update_entity` +
+      `${left.some(([arg]) => arg === "taxAuthority") ? ", название инспекции — аргументом taxAuthorityName" : ""}.`,
+  ];
 }
 
 const contactsOf = (conn: Connection, r: Requisites): Promise<Row[]> =>
@@ -361,6 +403,7 @@ async function createOrganization(conn: Connection, a: OrganizationInput): Promi
         : "Код налоговой, КПП и ОКТМО не указаны: регистрация в налоговой не создаётся, её добавит update_organization.",
       "Если в базе уже есть своя организация, в 1С должна быть включена настройка «Несколько организаций»: через OData она не видна.",
       "Учётную политику и налоги новой организации задают в 1С.",
+      ...codeNameNotes(a, props),
     );
   }
   const result = await createCore(conn, ORGS, payload, a.confirm, notes, () => undefined);
@@ -400,9 +443,10 @@ async function updateOrganization(
   const inn = text(a.inn);
   if (inn && inn !== String(org["ИНН"] ?? "").trim()) await innTwin(conn, inn, low(found.ref));
   const fields = fieldsBy(ORG_FIELDS, a, props, "Карточка организации");
-  const registration = await registrationFields(conn, a);
+  const linked = real(org["РегистрацияВНалоговомОргане_Key"]);
+  const registration = await registrationFields(conn, a, linked ? undefined : org);
   const contacts = await contactsOf(conn, a);
-  const notes: string[] = [];
+  const notes = codeNameNotes(a, props, org);
   if (contacts.length) {
     const previous = org["КонтактнаяИнформация"];
     if (!Array.isArray(previous)) refuse("Не удалось прочитать прежние контакты организации");
@@ -412,7 +456,7 @@ async function updateOrganization(
   if (!Object.keys(fields).length && !registration) refuse("Не задано ни одного реквизита для изменения");
   if (registration && !a.confirm)
     notes.push(
-      real(org["РегистрацияВНалоговомОргане_Key"])
+      linked
         ? "Изменится и регистрация организации в налоговой."
         : "У организации нет регистрации в налоговой: она будет создана.",
     );
@@ -422,13 +466,22 @@ async function updateOrganization(
     } catch (e) {
       throw new ODataError({
         kind: e instanceof ODataError ? e.kind : "unknown",
-        message: `Регистрация в налоговой не записана, карточка организации не менялась: ${errorText(e)}. Повторите вызов с теми же аргументами.`,
+        message: `Запись регистрации в налоговой не подтверждена, карточка организации не менялась: ${errorText(e)}. Повторите вызов с теми же аргументами: второй регистрации не появится.`,
       });
     }
   }
   // Только ОКТМО или дата учёта: в самой организации менять нечего.
   const own = Object.keys(fields).length ? fields : { Description: String(org["Description"]) };
-  const result = await patchOrPreview(conn, ORGS, found.ref, own, a.confirm, notes);
+  let result: CallToolResult;
+  try {
+    result = await patchOrPreview(conn, ORGS, found.ref, own, a.confirm, notes);
+  } catch (e) {
+    if (!registration || !a.confirm) throw e;
+    throw new ODataError({
+      kind: e instanceof ODataError ? e.kind : "unknown",
+      message: `Регистрация в налоговой уже изменена, а запись карточки организации не подтверждена: ${errorText(e)}. Повторите вызов с теми же аргументами.`,
+    });
+  }
   if (a.confirm) invalidateOrganizations(conn);
   if (result.isError) return result;
   let sc = result.structuredContent as Row;
@@ -552,7 +605,9 @@ async function createAccount(
   if (!currency) refuse("Рубль (код 643) в справочнике валют не найден: укажите currency");
   const notes = [
     `Организация: «${org.name}».`,
-    "Ключ счёта сошёлся с БИК, но это не доказывает, что БИК верен: сверьте реквизиты с банком.",
+    keyChecked(bik)
+      ? "Ключ счёта сошёлся с БИК, но это не доказывает, что БИК верен: сверьте реквизиты с банком."
+      : "Ключ счёта не проверен: БИК не банка, а казначейства или Банка России. Сверьте реквизиты.",
   ];
   const bank = await bankFields(conn, bik, a.bankDetails, notes);
   if (a.makeMain) notes.push("Счёт станет основным вместо прежнего.");
@@ -652,7 +707,7 @@ async function setResponsible(
   await requireEntity(conn, [OFFICERS], "Справочник «Ответственные лица организаций»");
   const org = await resolveOrganization(conn, a.organization);
   const role = ROLES[a.role];
-  const from = a.from.slice(0, 10);
+  const from = a.from;
   const person = await livePerson(conn, a.personRef);
   const own = await ownRef(conn, a.confirm);
   const { rows } = await fetchAll<ODataEntity>(
@@ -840,7 +895,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
           .string()
           .optional()
           .describe("Должность для печатных форм, напр. «Генеральный директор»; без неё — название роли"),
-        from: dateField.describe("С какой даты, YYYY-MM-DD"),
+        from: realDateField("С какой даты"),
         replace: z.boolean().default(false).describe("true — сменить действующего"),
         confirm: confirmField,
       }),

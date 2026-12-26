@@ -68,6 +68,7 @@ export async function gateRow(
   hidden: readonly string[],
   sets: readonly string[],
   strip?: { set: string; fields: readonly string[] },
+  confirm = false,
 ): Promise<Record<string, Cell>> {
   const fake = fake1C(
     {
@@ -95,7 +96,13 @@ export async function gateRow(
   for (const [name, tool] of Object.entries(tools)) {
     if (!name.startsWith("write.") || name === "write.operation.status") continue;
     const shaped = (tool.inputSchema as unknown as { shape?: Record<string, unknown> }).shape;
-    const seeds = shaped && "entitySet" in shaped ? sets.map((entitySet) => ({ entitySet })) : [{}];
+    // Поля для правки называем сами: с пустыми инструмент отказывает раньше защиты, и её дыра не видна.
+    const common = {
+      ...(shaped && "fields" in shaped ? { fields: { Description: "Тест", ИНН: "1" } } : {}),
+      ...(confirm ? { confirm } : {}),
+    };
+    const seeds =
+      shaped && "entitySet" in shaped ? sets.map((entitySet) => ({ entitySet, ...common })) : [common];
     for (const seed of seeds) {
       const before = fake.requests.length;
       const r = await tool.handler(minimalArgs(tool, seed), {});

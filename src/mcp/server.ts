@@ -43,6 +43,7 @@ import { registerWarehouseTools } from "../tools/warehouses.js";
 import {
   kaPostingsLag,
   looksLikeTrade,
+  tradeBase,
   tradeWithAccounting,
   unfRetail,
   withoutAccounting,
@@ -628,12 +629,7 @@ const published = (set: string) => needs(set, async (conn) => (await conn.availa
  * регистром учёта справочники называются так же, а защита для неё — отказ.
  */
 const inTrade = (set: string) =>
-  needs(
-    set,
-    async (conn) =>
-      (await conn.available()).has(set) &&
-      ((await looksLikeTrade(conn)) || (await tradeWithAccounting(conn))),
-  );
+  needs(set, async (conn) => (await conn.available()).has(set) && (await tradeBase(conn)));
 const prices = needs(PRICE_DOC, async (conn) => (await priceMechanisms(conn)).length > 0);
 const partners = needs("Catalog_Контрагенты", (conn) => tradeCounterpartySchema(conn));
 const NOMENCLATURE = "Catalog_Номенклатура";
@@ -827,7 +823,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
           SALES_SETS.has(String(a.entitySet)),
         ready: (conn: Connection, a: Record<string, unknown>) =>
           editableCatalog(a.entitySet)
-            ? published(String(a.entitySet))(conn)
+            ? inTrade(String(a.entitySet))(conn)
             : MONEY_SETS.has(String(a.entitySet))
               ? moneyOf(conn, a)
               : SALES_SETS.has(String(a.entitySet))
@@ -1137,7 +1133,7 @@ export async function writeGaps(
   const add = (to: Map<string, string[]>, key: string, tool: string) =>
     to.set(key, [...(to.get(key) ?? []), tool]);
   const unf = await unfRetail(conn);
-  const trade = !unf && ((await looksLikeTrade(conn)) || (await tradeWithAccounting(conn)));
+  const trade = !unf && (await tradeBase(conn));
   // Бухгалтерия без регистра бухгалтерии: защита откажет почти всем инструментам, остальное перечислять рано.
   if (!unf && !trade && (await withoutAccounting(conn))) {
     missing.set(accountingRegister(conn.cfg)[0]!, ["почти все инструменты записи Бухгалтерии"]);

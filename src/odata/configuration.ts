@@ -61,6 +61,14 @@ export async function looksLikeTrade(conn: Connection): Promise<boolean> {
   return (await withoutAccounting(conn)) && !(await unfRetail(conn)) && (await shapedAsTrade(conn));
 }
 
+/**
+ * База узнана как УТ, КА или ERP, даже если часть регистров не опубликована. По этому признаку решают и допуск к записи
+ * своих справочников, и проверка их реквизитов: при разных признаках допуск открывался там, где проверка молчала.
+ */
+export async function tradeBase(conn: Connection): Promise<boolean> {
+  return (await looksLikeTrade(conn)) || (await tradeWithAccounting(conn));
+}
+
 /** Оперативный учёт устроен как в УТ: сама УТ или КА 2 / ERP 2. Для отчётов и регистров. */
 export async function tradeAccounting(conn: Connection): Promise<boolean> {
   return (await tradeWithoutAccounting(conn)) || (await tradeWithAccounting(conn));

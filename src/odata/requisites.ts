@@ -57,8 +57,14 @@ const KEY = Array.from({ length: 23 }, (_, i) => [7, 1, 3][i % 3]!);
 const keyFits = (prefix: string, account: string): boolean =>
   weighted(digits(prefix + account), KEY) % 10 === 0;
 
-/** Участник расчётов без корреспондентского счёта — РКЦ, ГРКЦ, казначейство: ключ считается по другим цифрам БИК. */
-const byBranch = (bik: string): boolean => /00[012]$/.test(bik) || bik.startsWith("01");
+/** Участник расчётов без корреспондентского счёта — РКЦ, ГРКЦ: ключ считается по другим цифрам БИК. */
+const byBranch = (bik: string): boolean => /00[012]$/.test(bik);
+
+/**
+ * Ключ проверяется только у банков (БИК на 04). У казначейства и Банка России правило другое, и ложный отказ там не
+ * обойти: проверяется лишь формат, а инструмент говорит, что ключ не проверен.
+ */
+export const keyChecked = (bik: string): boolean => bik.startsWith("04");
 
 export const bikError = (bik: string): string | undefined =>
   /^\d{9}$/.test(bik) && !zeros(bik) ? undefined : `БИК «${bik}»: нужно 9 цифр`;
@@ -66,6 +72,7 @@ export const bikError = (bik: string): string | undefined =>
 /** Ключ счёта с БИК. Сошедшийся ключ не доказывает, что БИК верен: одному счёту подходят БИК многих банков. */
 export function accountError(account: string, bik: string): string | undefined {
   if (!/^\d{20}$/.test(account)) return `Номер счёта «${account}»: нужно 20 цифр`;
+  if (!keyChecked(bik)) return undefined;
   const prefix = byBranch(bik) ? `0${bik.slice(4, 6)}` : bik.slice(-3);
   return keyFits(prefix, account)
     ? undefined
@@ -75,7 +82,7 @@ export function accountError(account: string, bik: string): string | undefined {
 /** Корреспондентский счёт банка: ключ — всегда по 5-й и 6-й цифрам БИК. */
 export function corrAccountError(account: string, bik: string): string | undefined {
   if (!/^\d{20}$/.test(account)) return `Корреспондентский счёт «${account}»: нужно 20 цифр`;
-  return keyFits(`0${bik.slice(4, 6)}`, account)
+  return !keyChecked(bik) || keyFits(`0${bik.slice(4, 6)}`, account)
     ? undefined
     : `Корреспондентский счёт «${account}»: ключ не сходится с БИК ${bik}`;
 }

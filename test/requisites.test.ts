@@ -54,8 +54,8 @@ describe("контрольные разряды", () => {
     expect(snilsError("001-001-999 77")).toContain("контрольное число");
   });
 
-  it("ключ счёта: банк — по последним цифрам БИК, РКЦ и казначейство — по пятой и шестой", () => {
-    for (const bik of ["049876543", "049876001", "019876543"]) {
+  it("ключ счёта: банк — по последним цифрам БИК, РКЦ — по пятой и шестой", () => {
+    for (const bik of ["049876543", "049876001"]) {
       const a = account(5, bik);
       expect(accountError(a, bik), bik).toBeUndefined();
       for (const t of typos(a)) expect(accountError(t, bik), t).toContain("ключ не сходится");
@@ -65,6 +65,15 @@ describe("контрольные разряды", () => {
     const fits = Array.from({ length: 900 }, (_, i) => `049876${i + 100}`).filter((b) => !accountError(a, b));
     expect(fits.length).toBeGreaterThan(50);
     expect(accountError("123", "049876543")).toContain("20 цифр");
+  });
+
+  // Ревью 26.12: счета казначейства с верным ключом отвергались, а обхода в инструменте не было.
+  it("казначейство и Банк России: ключ не проверяется, формат — да", () => {
+    for (const bik of ["019876543", "009876543"]) {
+      expect(accountError("03100000000000000001", bik), bik).toBeUndefined();
+      expect(corrAccountError("40102000000000000001", bik), bik).toBeUndefined();
+      expect(accountError("0310", bik)).toContain("20 цифр");
+    }
   });
 
   it("корреспондентский счёт и БИК", () => {
