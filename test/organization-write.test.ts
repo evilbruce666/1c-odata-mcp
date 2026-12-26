@@ -668,6 +668,9 @@ describe("ответ «создано» сверен с тем, что сохр�
     ["организация", ORGS, "ИНН", `${O}create_organization`, LEGAL],
     ["контакт", ORGS, "КонтактнаяИнформация", `${O}create_organization`, LEGAL],
     ["регистрация", REGS, "КПП", `${O}create_organization`, LEGAL],
+    ["организация", ORGS, "РегистрацияВНалоговомОргане_Key", `${O}create_organization`, LEGAL],
+    ["организация", ORGS, "ГоловнаяОрганизация_Key", `${O}create_organization`, LEGAL],
+    ["регистрация", REGS, "Owner_Key", `${O}create_organization`, LEGAL],
     ["физлицо", PERSONS, "ИНН", `${C}create_person`, PERSON],
     ["контакт", PERSONS, "КонтактнаяИнформация", `${C}create_person`, PERSON],
   ] as const)(
@@ -703,6 +706,27 @@ describe("ответ «создано» сверен с тем, что сохр�
     const r = await m.run(`${O}update_organization`, { organization: org, oktmo: "99000002" });
     expect(r.sc["verified"]).toBe(false);
     expect(String(r.sc["warning"])).toContain("КодПоОКТМО");
+  });
+
+  it("правка: регистрация создана, а организация на неё не ссылается — предупреждение", async () => {
+    const m = base();
+    const org = await organization(m, { type: "legal", name: "БЕЗ НАЛОГОВОЙ", inn: inn10(9) });
+    drop(ORGS, "РегистрацияВНалоговомОргане_Key");
+    const r = await m.run(`${O}update_organization`, { organization: org, taxAuthority: "9801" });
+    expect(r.sc["verified"]).toBe(false);
+    expect(String(r.sc["warning"])).toContain("РегистрацияВНалоговомОргане_Key");
+  });
+
+  it("повтор после обрыва и повторное подтверждение сверяют заново, а не отвечают из журнала", async () => {
+    const m = base();
+    drop(PERSONS, "ИНН");
+    const p = await m.call(`${C}create_person`, PERSON);
+    const args = { ...PERSON, confirm: true, operationId: p.sc["operationId"] };
+    m.fail({ match: (_, set) => set === PERSONS, lost: true });
+    expect((await m.call(`${C}create_person`, args)).isError).toBe(true);
+    for (let i = 0; i < 2; i++)
+      expect(String((await m.call(`${C}create_person`, args)).sc["warning"])).toContain("ИНН");
+    expect(m.db[PERSONS]).toHaveLength(1);
   });
 
   it("перечитать не удалось — так и сказано, а не отказ", async () => {

@@ -1290,13 +1290,20 @@ export function createServer(ctx: ServerContext): McpServer {
   const POST_CREATE_STEP = new Set([
     "write.counterparty.create_bank_account",
     "write.counterparty.create_contact_person",
-    "write.organization.create_bank_account",
   ]);
-  /** Создание, которое после POST всегда дописывает связанные записи: повтор идёт через инструмент. */
+  /**
+   * Создание, которое после POST всегда дописывает связанные записи или сверяет сохранённое: повтор идёт через
+   * инструмент, иначе ответ из журнала потерял бы и дозапись, и предупреждение сверки.
+   */
   const LINKED_CREATE = new Set([
     "write.crm.create_deal",
     "write.organization.create_organization",
     "write.organization.set_responsible_person",
+    "write.organization.create_bank_account",
+    "write.catalog.create_person",
+    "write.catalog.create_warehouse",
+    "write.catalog.create_cash_desk",
+    "write.catalog.create_nomenclature_kind",
   ]);
   const DOCUMENT_CREATE =
     /^write\.(sales|purchase|warehouse|money)\.create_|^write\.document\.copy_document$/;

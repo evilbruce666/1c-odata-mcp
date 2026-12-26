@@ -102,8 +102,21 @@ const readEntity = (conn: Connection, set: string, ref: string, select?: string[
     `${set}(${odataGuid(refGuid(ref))})${select ? buildQuery({ select }) : "?$format=json"}`,
   );
 
-const patchEntity = (conn: Connection, set: string, ref: string, fields: Row): Promise<unknown> =>
-  conn.client.patch(`${set}(${odataGuid(refGuid(ref))})?$format=json`, fields);
+/**
+ * Дополнительная запись операции. Отправленное сразу попадает в список сверки: забыть его там нельзя, и «verified»
+ * говорит обо всём, что операция записала, включая ссылки между объектами.
+ */
+async function patchEntity(
+  conn: Connection,
+  sent: StoredCheck[],
+  what: string,
+  set: string,
+  ref: string,
+  fields: Row,
+): Promise<void> {
+  await conn.client.patch(`${set}(${odataGuid(refGuid(ref))})?$format=json`, fields);
+  sent.push({ what, set, ref, sent: fields });
+}
 
 /** Вторая запись не удалась, первая есть: без этого текста агент сделал бы новый предпросмотр и второй объект. */
 function unfinished(done: string, left: string, cause: unknown): never {
@@ -256,20 +269,33 @@ async function entityOrUndefined(
  * Регистрация организации в налоговой: есть — правка, нет — создание и ссылка из организации. Каждый шаг начинается с
  * чтения, поэтому повторять безопасно с любого места.
  */
-async function writeRegistration(conn: Connection, orgRef: string, fields: Row): Promise<string> {
+async function writeRegistration(
+  conn: Connection,
+  sent: StoredCheck[],
+  orgRef: string,
+  fields: Row,
+): Promise<string> {
+  const what = "регистрация в налоговой";
   const org = await readEntity(conn, ORGS, orgRef, ["Ref_Key", "РегистрацияВНалоговомОргане_Key"]);
   const linked = real(org["РегистрацияВНалоговомОргане_Key"]);
   const ref = linked ?? registrationRef(orgRef);
   const existing = await entityOrUndefined(conn, REGISTRATIONS, ref);
-  if (existing) await patchEntity(conn, REGISTRATIONS, ref, fields);
-  else
+  const owner = { Owner_Key: refGuid(orgRef) };
+  if (existing) await patchEntity(conn, sent, what, REGISTRATIONS, ref, fields);
+  else {
     // Мимо журнала: под этим operationId в нём уже записана организация.
     await conn.client.request(`${REGISTRATIONS}?$format=json`, "POST", {
       Ref_Key: ref,
-      Owner_Key: refGuid(orgRef),
+      ...owner,
       ...fields,
     });
-  if (!linked) await patchEntity(conn, ORGS, orgRef, { РегистрацияВНалоговомОргане_Key: ref });
+    sent.push({ what, set: REGISTRATIONS, ref, sent: fields });
+  }
+  if (!linked) {
+    // Владелец — и у найденной при повторе: её создала эта же операция.
+    sent.push({ what, set: REGISTRATIONS, ref, sent: owner });
+    await patchEntity(conn, sent, "организация", ORGS, orgRef, { РегистрацияВНалоговомОргане_Key: ref });
+  }
   return ref;
 }
 
@@ -329,13 +355,6 @@ function codeNameNotes(r: Requisites, props: ReadonlySet<string>, card: Row = {}
       `${left.some(([arg]) => arg === "taxAuthority") ? ", название инспекции — аргументом taxAuthorityName" : ""}.`,
   ];
 }
-
-const registrationCheck = (ref: string, sent: Row): StoredCheck => ({
-  what: "регистрация в налоговой",
-  set: REGISTRATIONS,
-  ref,
-  sent,
-});
 
 const contactsOf = (conn: Connection, r: Requisites): Promise<Row[]> =>
   contactRows(conn, ORGS, ORGANIZATION_CONTACTS, r);
@@ -429,22 +448,20 @@ async function createOrganization(conn: Connection, a: OrganizationInput): Promi
   const ref = String(sc["ref"]);
   if (sc["deletionMark"] === true) return result;
   let registered: string | undefined;
+  const sent: StoredCheck[] = [{ what: "организация", set: ORGS, ref, sent: payload }];
   try {
     // Без головной организации (ссылки на саму себя) карточка в 1С неполная; ссылка известна только после записи.
     const saved = await readEntity(conn, ORGS, ref, ["Ref_Key", "ГоловнаяОрганизация_Key"]);
     if (!real(saved["ГоловнаяОрганизация_Key"]))
-      await patchEntity(conn, ORGS, ref, { ГоловнаяОрганизация_Key: ref });
-    if (registration) registered = await writeRegistration(conn, ref, registration);
+      await patchEntity(conn, sent, "организация", ORGS, ref, { ГоловнаяОрганизация_Key: ref });
+    if (registration) registered = await writeRegistration(conn, sent, ref, registration);
   } catch (e) {
     unfinished(`организация (${ref})`, registration ? "регистрация в налоговой" : "головная организация", e);
   }
   return withStoredCheck(
     conn,
     withContent(result, { ...sc, ...(registered ? { registrationRef: registered } : {}) }),
-    [
-      { what: "организация", set: ORGS, ref, sent: payload },
-      ...(registered && registration ? [registrationCheck(registered, registration)] : []),
-    ],
+    sent,
   );
 }
 
@@ -478,10 +495,10 @@ async function updateOrganization(
         ? "Изменится и регистрация организации в налоговой."
         : "У организации нет регистрации в налоговой: она будет создана.",
     );
-  let registered: string | undefined;
+  const linkedWrites: StoredCheck[] = [];
   if (registration && a.confirm) {
     try {
-      registered = await writeRegistration(conn, found.ref, registration);
+      await writeRegistration(conn, linkedWrites, found.ref, registration);
     } catch (e) {
       throw new ODataError({
         kind: e instanceof ODataError ? e.kind : "unknown",
@@ -507,10 +524,8 @@ async function updateOrganization(
   const sent = fields["КонтактнаяИнформация"] as Row[] | undefined;
   if (a.confirm && sent) sc = await withContactsCheck(conn, ORGS, found.ref, sent, sc);
   if (!registration) return withContent(result, sc);
-  if (!registered) return withContent(result, { ...sc, registration });
-  return withStoredCheck(conn, withContent(result, { ...sc, registrationUpdated: true }), [
-    registrationCheck(registered, registration),
-  ]);
+  if (!a.confirm) return withContent(result, { ...sc, registration });
+  return withStoredCheck(conn, withContent(result, { ...sc, registrationUpdated: true }), linkedWrites);
 }
 
 // ─── Банковский счёт ───
@@ -581,12 +596,7 @@ async function bankFields(
   };
 }
 
-const mainAccountCheck = (org: string, account: string): StoredCheck => ({
-  what: "основной счёт организации",
-  set: ORGS,
-  ref: org,
-  sent: { [MAIN_ACCOUNT]: account },
-});
+const MAIN = "основной счёт организации";
 
 const makeMainField = z.boolean().default(false).describe("Сделать основным счётом организации");
 
@@ -652,17 +662,14 @@ async function createAccount(
   const sc = result.structuredContent as Row;
   if (sc["deletionMark"] === true)
     return a.makeMain ? withContent(result, { ...sc, setAsMain: false }) : result;
-  const saved: StoredCheck = { what: "счёт", set: ACCOUNTS, ref: String(sc["ref"]), sent: payload };
-  if (!a.makeMain) return withStoredCheck(conn, result, [saved]);
+  const sent: StoredCheck[] = [{ what: "счёт", set: ACCOUNTS, ref: String(sc["ref"]), sent: payload }];
+  if (!a.makeMain) return withStoredCheck(conn, result, sent);
   try {
-    await patchEntity(conn, ORGS, org.ref, { [MAIN_ACCOUNT]: String(sc["ref"]) });
+    await patchEntity(conn, sent, MAIN, ORGS, org.ref, { [MAIN_ACCOUNT]: String(sc["ref"]) });
   } catch (e) {
     unfinished(`счёт (${String(sc["ref"])})`, "признак основного счёта у организации", e);
   }
-  return withStoredCheck(conn, withContent(result, { ...sc, setAsMain: true }), [
-    saved,
-    mainAccountCheck(org.ref, saved.ref),
-  ]);
+  return withStoredCheck(conn, withContent(result, { ...sc, setAsMain: true }), sent);
 }
 
 async function updateAccount(
@@ -701,8 +708,11 @@ async function updateAccount(
   const own = Object.keys(fields).length ? fields : { Description: String(account["Description"]) };
   const result = await patchOrPreview(conn, ACCOUNTS, a.ref, own, a.confirm, notes);
   if (!a.confirm || result.isError || !a.makeMain) return result;
+  const sent: StoredCheck[] = [];
   try {
-    await patchEntity(conn, ORGS, String(account["Owner_Key"]), { [MAIN_ACCOUNT]: refGuid(a.ref) });
+    await patchEntity(conn, sent, MAIN, ORGS, String(account["Owner_Key"]), {
+      [MAIN_ACCOUNT]: refGuid(a.ref),
+    });
   } catch (e) {
     throw new ODataError({
       kind: e instanceof ODataError ? e.kind : "unknown",
@@ -712,7 +722,7 @@ async function updateAccount(
   return withStoredCheck(
     conn,
     withContent(result, { ...(result.structuredContent as Row), setAsMain: true }),
-    [mainAccountCheck(String(account["Owner_Key"]), refGuid(a.ref))],
+    sent,
   );
 }
 
@@ -796,9 +806,14 @@ async function setResponsible(
   if (!a.confirm || result.isError) return result;
   const sc = result.structuredContent as Row;
   if (sc["deletionMark"] === true) return result;
+  // Наименование составил коннектор, и 1С вправе его обрезать: пользователь его не задавал.
+  const { Description: _composed, ...given } = payload;
+  const sent: StoredCheck[] = [{ what: role.label, set: OFFICERS, ref: String(sc["ref"]), sent: given }];
   try {
     for (const r of active)
-      await patchEntity(conn, OFFICERS, String(r["Ref_Key"]), { ДатаОкончания: day(previousDay(from)) });
+      await patchEntity(conn, sent, `прежний ${role.label}`, OFFICERS, String(r["Ref_Key"]), {
+        ДатаОкончания: day(previousDay(from)),
+      });
   } catch (e) {
     unfinished(`новый ${role.label} (${String(sc["ref"])})`, "дата окончания у прежнего", e);
   }
@@ -808,15 +823,7 @@ async function setResponsible(
       ...sc,
       ...(active.length ? { replaced: active.map((r) => String(r["Ref_Key"])) } : {}),
     }),
-    [
-      { what: role.label, set: OFFICERS, ref: String(sc["ref"]), sent: payload },
-      ...active.map((r) => ({
-        what: `прежний ${role.label}`,
-        set: OFFICERS,
-        ref: String(r["Ref_Key"]),
-        sent: { ДатаОкончания: day(previousDay(from)) },
-      })),
-    ],
+    sent,
   );
 }
 
