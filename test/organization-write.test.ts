@@ -634,6 +634,112 @@ describe("физлицо", () => {
   });
 });
 
+describe("ответ «создано» сверен с тем, что сохранилось", () => {
+  /** 1С принимает запрос, но поле молча отбрасывает. */
+  const drop = (set: string, field: string) => {
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const path = decodeURIComponent(String(input)).replace(/^.*?standard\.odata\//, "");
+      if (!init?.body || !path.startsWith(set)) return inner(input, init);
+      const body = JSON.parse(String(init.body)) as Row;
+      delete body[field];
+      return inner(input, { ...init, body: JSON.stringify(body) });
+    });
+  };
+  const PERSON = { fullName: "Тестов Тест Тестович", inn: inn12(1), phone: "+7 (900) 000-00-03" };
+  const accountArgs = (organization: string) => ({
+    organization,
+    accountNumber: account(1, BIK),
+    bik: BIK,
+    makeMain: true,
+  });
+
+  it("всё сохранилось — verified, без предупреждения", async () => {
+    const m = base();
+    const org = await m.run(`${O}create_organization`, LEGAL);
+    const acc = await m.run(`${O}create_bank_account`, accountArgs(String(org.sc["ref"])));
+    for (const r of [org, acc, await m.run(`${C}create_person`, PERSON)]) {
+      expect(r.sc["verified"], r.text).toBe(true);
+      expect(r.sc).not.toHaveProperty("warning");
+    }
+  });
+
+  it.each([
+    ["организация", ORGS, "ИНН", `${O}create_organization`, LEGAL],
+    ["контакт", ORGS, "КонтактнаяИнформация", `${O}create_organization`, LEGAL],
+    ["регистрация", REGS, "КПП", `${O}create_organization`, LEGAL],
+    ["физлицо", PERSONS, "ИНН", `${C}create_person`, PERSON],
+    ["контакт", PERSONS, "КонтактнаяИнформация", `${C}create_person`, PERSON],
+  ] as const)(
+    "%s: 1С отбросила %s.%s — предупреждение, объект один",
+    async (what, set, field, tool, args) => {
+      const m = base();
+      drop(set, field);
+      const r = await m.run(tool, args);
+      expect(r.isError, r.text).toBe(false);
+      expect(r.sc).toMatchObject({ created: true, verified: false });
+      expect(String(r.sc["warning"])).toContain(what);
+      if (what !== "контакт") expect(String(r.sc["warning"])).toContain(field);
+      expect(String(r.sc["warning"])).toContain("заново не создавайте");
+      expect(m.db[set]!.filter((x) => x["Predefined"] !== true)).toHaveLength(1);
+    },
+  );
+
+  it("счёт, признак основного, дата прежнего директора и регистрация при правке — тоже", async () => {
+    const m = base();
+    const org = await organization(m);
+    const [first, second] = [await person(m, "Первый Тест"), await person(m, "Второй Тест")];
+    const director = { organization: org, role: "director" };
+    await m.run(`${O}set_responsible_person`, { ...director, personRef: first, from: "2026-01-01" });
+    drop(ACCOUNTS, "НомерСчета");
+    drop(ORGS, "ОсновнойБанковскийСчет_Key");
+    const acc = String((await m.run(`${O}create_bank_account`, accountArgs(org))).sc["warning"]);
+    expect(acc).toContain("НомерСчета");
+    expect(acc).toContain("основной счёт");
+    drop(OFFICERS, "ДатаОкончания");
+    const change = { ...director, personRef: second, from: "2026-02-01", replace: true };
+    expect(String((await m.run(`${O}set_responsible_person`, change)).sc["warning"])).toContain("прежний");
+    drop(REGS, "КодПоОКТМО");
+    const r = await m.run(`${O}update_organization`, { organization: org, oktmo: "99000002" });
+    expect(r.sc["verified"]).toBe(false);
+    expect(String(r.sc["warning"])).toContain("КодПоОКТМО");
+  });
+
+  it("перечитать не удалось — так и сказано, а не отказ", async () => {
+    const m = base();
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const path = decodeURIComponent(String(input)).replace(/^.*?standard\.odata\//, "");
+      if ((init?.method ?? "GET") === "GET" && path.startsWith(`${PERSONS}(`))
+        throw new TypeError("обрыв связи");
+      return inner(input, init);
+    });
+    const r = await m.run(`${C}create_person`, PERSON);
+    expect(r.isError).toBe(false);
+    expect(r.sc["verified"]).toBe(false);
+    expect(String(r.sc["warning"])).toContain("перечитать не удалось");
+  });
+
+  it("справочник валют не прочитался — отказ с причиной, а не «рубль не найден»", async () => {
+    const m = base();
+    const org = await organization(m);
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (decodeURIComponent(String(input)).includes("Catalog_Валюты")) throw new TypeError("обрыв связи");
+      return inner(input, init);
+    });
+    for (const [tool, args] of [
+      [`${O}create_organization`, { type: "legal", name: "ВТОРАЯ", inn: inn10(2) }],
+      [`${O}create_bank_account`, accountArgs(org)],
+      [`${C}create_cash_desk`, { organization: org, name: "Касса" }],
+    ] as const) {
+      const r = await m.call(tool, args);
+      expect(r.isError, tool).toBe(true);
+      expect(r.text, tool).not.toContain("Рубль");
+    }
+  });
+});
+
 describe("общая правка и пометка этих справочников", () => {
   const edit = "write.entity.update_entity";
   const mark = "write.entity.mark_for_deletion";

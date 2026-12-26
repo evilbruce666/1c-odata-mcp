@@ -151,17 +151,23 @@ export async function contactRows<K extends string>(
   });
 }
 
-/** Контакты, которых после записи в 1С нет или они другие: сверка по виду и представлению. */
+/** Контакты, которых в прочитанной карточке нет или они другие: сверка по виду и представлению. */
+export function lostContacts(stored: ODataEntity, sent: readonly Row[]): string[] {
+  const id = (r: Row) => `${String(r["Вид_Key"]).toLowerCase()} ${String(r["Представление"]).trim()}`;
+  const found = new Set(((stored["КонтактнаяИнформация"] as Row[] | undefined) ?? []).map(id));
+  return sent.filter((r) => !found.has(id(r))).map((r) => String(r["Представление"]));
+}
+
 export async function unsavedContacts(
   conn: Connection,
   set: string,
   ref: string,
   sent: readonly Row[],
 ): Promise<string[]> {
-  const stored = await conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(ref)})?$format=json`);
-  const id = (r: Row) => `${String(r["Вид_Key"]).toLowerCase()} ${String(r["Представление"]).trim()}`;
-  const found = new Set(((stored["КонтактнаяИнформация"] as Row[] | undefined) ?? []).map(id));
-  return sent.filter((r) => !found.has(id(r))).map((r) => String(r["Представление"]));
+  return lostContacts(
+    await conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(ref)})?$format=json`),
+    sent,
+  );
 }
 
 /** Ответ правки с итогом сверки контактов: общая правка табличные части не перечитывает. */

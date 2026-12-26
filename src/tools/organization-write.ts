@@ -27,6 +27,7 @@ import {
   ogrnError,
 } from "../odata/requisites.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
+import { type StoredCheck, withStoredCheck } from "./stored-check.js";
 import { databaseField, guard, withContent } from "./_shared.js";
 import { findCountry } from "./receipt-line.js";
 import {
@@ -329,6 +330,13 @@ function codeNameNotes(r: Requisites, props: ReadonlySet<string>, card: Row = {}
   ];
 }
 
+const registrationCheck = (ref: string, sent: Row): StoredCheck => ({
+  what: "регистрация в налоговой",
+  set: REGISTRATIONS,
+  ref,
+  sent,
+});
+
 const contactsOf = (conn: Connection, r: Requisites): Promise<Row[]> =>
   contactRows(conn, ORGS, ORGANIZATION_CONTACTS, r);
 
@@ -375,7 +383,7 @@ async function createOrganization(conn: Connection, a: OrganizationInput): Promi
   const registration = await registrationFields(conn, a);
   const contacts = await contactsOf(conn, a);
   const currency = props.has("ВалютаРегламентированногоУчета_Key")
-    ? await resolveDefaultCurrency(conn)
+    ? await resolveDefaultCurrency(conn, true)
     : undefined;
   let country: string | undefined;
   if (props.has("СтранаРегистрации_Key") && (await conn.available()).has("Catalog_СтраныМира")) {
@@ -430,7 +438,14 @@ async function createOrganization(conn: Connection, a: OrganizationInput): Promi
   } catch (e) {
     unfinished(`организация (${ref})`, registration ? "регистрация в налоговой" : "головная организация", e);
   }
-  return withContent(result, { ...sc, ...(registered ? { registrationRef: registered } : {}) });
+  return withStoredCheck(
+    conn,
+    withContent(result, { ...sc, ...(registered ? { registrationRef: registered } : {}) }),
+    [
+      { what: "организация", set: ORGS, ref, sent: payload },
+      ...(registered && registration ? [registrationCheck(registered, registration)] : []),
+    ],
+  );
 }
 
 async function updateOrganization(
@@ -463,9 +478,10 @@ async function updateOrganization(
         ? "Изменится и регистрация организации в налоговой."
         : "У организации нет регистрации в налоговой: она будет создана.",
     );
+  let registered: string | undefined;
   if (registration && a.confirm) {
     try {
-      await writeRegistration(conn, found.ref, registration);
+      registered = await writeRegistration(conn, found.ref, registration);
     } catch (e) {
       throw new ODataError({
         kind: e instanceof ODataError ? e.kind : "unknown",
@@ -491,10 +507,10 @@ async function updateOrganization(
   const sent = fields["КонтактнаяИнформация"] as Row[] | undefined;
   if (a.confirm && sent) sc = await withContactsCheck(conn, ORGS, found.ref, sent, sc);
   if (!registration) return withContent(result, sc);
-  return withContent(result, {
-    ...sc,
-    ...(a.confirm ? { registrationUpdated: true } : { registration }),
-  });
+  if (!registered) return withContent(result, { ...sc, registration });
+  return withStoredCheck(conn, withContent(result, { ...sc, registrationUpdated: true }), [
+    registrationCheck(registered, registration),
+  ]);
 }
 
 // ─── Банковский счёт ───
@@ -565,6 +581,13 @@ async function bankFields(
   };
 }
 
+const mainAccountCheck = (org: string, account: string): StoredCheck => ({
+  what: "основной счёт организации",
+  set: ORGS,
+  ref: org,
+  sent: { [MAIN_ACCOUNT]: account },
+});
+
 const makeMainField = z.boolean().default(false).describe("Сделать основным счётом организации");
 
 async function createAccount(
@@ -604,7 +627,7 @@ async function createAccount(
   const props = await propsOf(conn, ACCOUNTS);
   const currency = a.currency
     ? (await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", a.currency)).ref
-    : await resolveDefaultCurrency(conn);
+    : await resolveDefaultCurrency(conn, true);
   if (!currency) refuse("Рубль (код 643) в справочнике валют не найден: укажите currency");
   const notes = [
     `Организация: «${org.name}».`,
@@ -625,15 +648,21 @@ async function createAccount(
     ...bank,
   };
   const result = await createCore(conn, ACCOUNTS, payload, a.confirm, notes, () => undefined);
-  if (!a.confirm || result.isError || !a.makeMain) return result;
+  if (!a.confirm || result.isError) return result;
   const sc = result.structuredContent as Row;
-  if (sc["deletionMark"] === true) return withContent(result, { ...sc, setAsMain: false });
+  if (sc["deletionMark"] === true)
+    return a.makeMain ? withContent(result, { ...sc, setAsMain: false }) : result;
+  const saved: StoredCheck = { what: "счёт", set: ACCOUNTS, ref: String(sc["ref"]), sent: payload };
+  if (!a.makeMain) return withStoredCheck(conn, result, [saved]);
   try {
     await patchEntity(conn, ORGS, org.ref, { [MAIN_ACCOUNT]: String(sc["ref"]) });
   } catch (e) {
     unfinished(`счёт (${String(sc["ref"])})`, "признак основного счёта у организации", e);
   }
-  return withContent(result, { ...sc, setAsMain: true });
+  return withStoredCheck(conn, withContent(result, { ...sc, setAsMain: true }), [
+    saved,
+    mainAccountCheck(org.ref, saved.ref),
+  ]);
 }
 
 async function updateAccount(
@@ -680,7 +709,11 @@ async function updateAccount(
       message: `Счёт изменён, но основным не стал: ${errorText(e)}. Повторите вызов с теми же аргументами.`,
     });
   }
-  return withContent(result, { ...(result.structuredContent as Row), setAsMain: true });
+  return withStoredCheck(
+    conn,
+    withContent(result, { ...(result.structuredContent as Row), setAsMain: true }),
+    [mainAccountCheck(String(account["Owner_Key"]), refGuid(a.ref))],
+  );
 }
 
 // ─── Ответственные лица ───
@@ -769,10 +802,22 @@ async function setResponsible(
   } catch (e) {
     unfinished(`новый ${role.label} (${String(sc["ref"])})`, "дата окончания у прежнего", e);
   }
-  return withContent(result, {
-    ...sc,
-    ...(active.length ? { replaced: active.map((r) => String(r["Ref_Key"])) } : {}),
-  });
+  return withStoredCheck(
+    conn,
+    withContent(result, {
+      ...sc,
+      ...(active.length ? { replaced: active.map((r) => String(r["Ref_Key"])) } : {}),
+    }),
+    [
+      { what: role.label, set: OFFICERS, ref: String(sc["ref"]), sent: payload },
+      ...active.map((r) => ({
+        what: `прежний ${role.label}`,
+        set: OFFICERS,
+        ref: String(r["Ref_Key"]),
+        sent: { ДатаОкончания: day(previousDay(from)) },
+      })),
+    ],
+  );
 }
 
 // ─── Регистрация инструментов ───

@@ -1591,7 +1591,11 @@ async function mainOrgBankAccount(conn: Connection, orgKey: string): Promise<str
 }
 
 /** Валюта документа по умолчанию: код 643 (рубль), иначе — единственная в справочнике. */
-export async function resolveDefaultCurrency(conn: Connection): Promise<string | undefined> {
+export async function resolveDefaultCurrency(
+  conn: Connection,
+  /** true — сбой чтения бросается: иначе он выглядел бы как «рубля нет», и объект создался бы без валюты. */
+  strict = false,
+): Promise<string | undefined> {
   const set = resolveEntity(CATALOGS.currencies, await conn.available());
   if (!set) return undefined;
   try {
@@ -1605,7 +1609,8 @@ export async function resolveDefaultCurrency(conn: Connection): Promise<string |
     if (byCode.rows[0]) return String(byCode.rows[0]["Ref_Key"]);
     const all = await fetchAll(conn.client, set, { select: ["Ref_Key"] }, 2, 2);
     return all.rows.length === 1 ? String((all.rows[0] as ODataEntity)["Ref_Key"]) : undefined;
-  } catch {
+  } catch (e) {
+    if (strict) throw e;
     return undefined;
   }
 }

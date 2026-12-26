@@ -11,6 +11,7 @@ import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or, refGuid } from "../odata/query.js";
 import { innError, snilsError, snilsFormat } from "../odata/requisites.js";
 import { createResultSchema, patchResultSchema } from "../schemas/output.js";
+import { createdAndChecked } from "./stored-check.js";
 import { databaseField, guard, withContent } from "./_shared.js";
 import { ownRef } from "./organization-write.js";
 import { KINDS, UNITS, resolveUnit, vatRateFor } from "./trade-nomenclature.js";
@@ -68,6 +69,19 @@ async function nameTwin(
   );
   return rows.find((r) => r["DeletionMark"] !== true && low(r["Ref_Key"]) !== own);
 }
+
+/** Создание с чтением записанного: ответ «создано» — только о том, что в 1С действительно сохранилось. */
+const create = (
+  conn: Connection,
+  what: string,
+  set: string,
+  payload: Row,
+  confirm: boolean,
+  notes: string[],
+): Promise<CallToolResult> =>
+  createdAndChecked(conn, what, set, payload, () =>
+    createCore(conn, set, payload, confirm, notes, () => undefined),
+  );
 
 // ─── Физлицо ───
 
@@ -178,7 +192,7 @@ async function createPerson(
       notes.push("ФИО не из двух-трёх слов: фамилию, имя и отчество по отдельности проверьте в 1С.");
   }
   const payload = { ...(props.has("IsFolder") ? { IsFolder: false } : {}), ...fields };
-  return createCore(conn, PERSONS, payload, a.confirm, notes, () => undefined);
+  return create(conn, "физлицо", PERSONS, payload, a.confirm, notes);
 }
 
 async function updatePerson(
@@ -255,8 +269,9 @@ async function createWarehouse(
   const price = a.retailPriceKind
     ? await resolveCatalogItem(conn, ["Catalog_ВидыЦен"], "Вид цен", a.retailPriceKind)
     : undefined;
-  return createCore(
+  return create(
     conn,
+    "склад",
     WAREHOUSES,
     {
       Description: a.name,
@@ -271,7 +286,6 @@ async function createWarehouse(
       "Склад без ордерной схемы и адресного хранения: их включают в карточке склада в 1С.",
       ...(price ? [`Вид розничных цен: «${price.name}».`] : []),
     ],
-    () => undefined,
   );
 }
 
@@ -292,10 +306,11 @@ async function createCashDesk(
   if (twin) refuse(`Касса «${a.name}» у организации «${org.name}» уже есть (${String(twin["Ref_Key"])})`);
   const currency = a.currency
     ? (await resolveCatalogItem(conn, CATALOGS.currencies, "Справочник «Валюты»", a.currency)).ref
-    : await resolveDefaultCurrency(conn);
+    : await resolveDefaultCurrency(conn, true);
   if (!currency) refuse("Рубль (код 643) в справочнике валют не найден: укажите currency");
-  return createCore(
+  return create(
     conn,
+    "касса",
     CASH_DESKS,
     {
       Description: a.name,
@@ -306,7 +321,6 @@ async function createCashDesk(
     },
     a.confirm,
     [`Организация: «${org.name}». Это касса предприятия, а не касса ККМ.`],
-    () => undefined,
   );
 }
 
@@ -354,13 +368,13 @@ async function createItemKind(
     СтавкаНДС_Key: String(rate["Ref_Key"]),
     ...(group ? { ГруппаФинансовогоУчета_Key: group.ref } : {}),
   };
-  return createCore(
+  return create(
     conn,
+    "вид номенклатуры",
     KINDS,
     Object.fromEntries(Object.entries(payload).filter(([k]) => props.has(k))),
     a.confirm,
     notes,
-    () => undefined,
   );
 }
 
