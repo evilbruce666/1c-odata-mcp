@@ -109,6 +109,8 @@ export interface RuntimeConfig {
   behavior: Behavior;
   logLevel: LogLevel;
   http?: HttpTransport | undefined;
+  /** Настройки, которые не мешают запуску, но, похоже, действуют не так, как задумано. */
+  warnings: string[];
 }
 
 const normalizeUrl = (u: string): string => (u.endsWith("/") ? u : `${u}/`);
@@ -345,6 +347,26 @@ export function unencryptedDatabases(connections: readonly ConnectionConfig[]): 
     .map((c) => c.name);
 }
 
+/** Настройки, которые раньше подменялись молча: опечатка в имени базы, переменная без действия, «True» вместо true. */
+function settingWarnings(env: Env, connections: readonly ConnectionConfig[]): string[] {
+  const names = connections.map((c) => c.name).sort();
+  const wanted = nonblank(env.ODATA_DEFAULT_DB)?.toLowerCase();
+  const indexed = Object.keys(env).some((k) => /^ODATA_DB_.+_BASE_URL$/.test(k));
+  return [
+    ...(wanted && !names.includes(wanted)
+      ? [
+          `ODATA_DEFAULT_DB=${wanted}: такой базы нет (есть: ${names.join(", ")}). По умолчанию используется «${names[0]}».`,
+        ]
+      : []),
+    ...(indexed && nonblank(env.ODATA_BASE_URL)
+      ? ["ODATA_BASE_URL не действует: базы заданы переменными ODATA_DB_<ИМЯ>_BASE_URL."]
+      : []),
+    ...Object.entries(env)
+      .filter(([k, v]) => /^ODATA_(DB_.+_)?WRITABLE$/.test(k) && nonblank(v) && v !== "true" && v !== "false")
+      .map(([k, v]) => `${k}=${v}: ожидается true или false — запись в эту базу выключена.`),
+  ];
+}
+
 /** Чистый разбор конфигурации из объекта env (без кеша) — удобно для тестов. */
 export function parseConfig(env: Env): RuntimeConfig {
   const issues: string[] = [];
@@ -423,11 +445,13 @@ export function parseConfig(env: Env): RuntimeConfig {
   const b = behaviorParsed.success ? behaviorParsed.data : BehaviorSchema.parse({});
   const wantDefault = env.ODATA_DEFAULT_DB?.toLowerCase();
   const sortedNames = connections.map((c) => c.name).sort();
+  const warnings = settingWarnings(env, connections);
   const defaultName = wantDefault && seen.has(wantDefault) ? wantDefault : (sortedNames[0] as string);
 
   return {
     connections,
     defaultName,
+    warnings,
     logLevel: b.LOG_LEVEL,
     http:
       b.MCP_TRANSPORT === "http"

@@ -1,4 +1,5 @@
 import { logger } from "../logger.js";
+import { runtimeNotice } from "../runtime.js";
 import { reportGap } from "../odata/gaps.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -108,6 +109,8 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
                 organizations: organizations.map((o) => ({ name: o.name, ...(o.inn ? { inn: o.inn } : {}) })),
               }
             : {}),
+          ...(ctx.configWarnings.length ? { configWarnings: ctx.configWarnings } : {}),
+          ...(runtimeNotice() ? { runtimeNotice: runtimeNotice() } : {}),
           ...(ctx.passwordNotice?.() ? { passwordNotice: ctx.passwordNotice() } : {}),
           readOnly: conn.behavior.readOnly,
           // Режим записи этой базы (#67): включена ли запись и срок предпросмотра — видно и по HTTP.

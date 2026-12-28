@@ -148,7 +148,11 @@ export async function guard(toolName: string, fn: () => Promise<CallToolResult>)
     }
     if (e instanceof ODataError) {
       logger.warn({ tool: toolName, kind: e.kind }, e.message);
-      return fail(`[${e.kind}] ${e.message}`, e.kind);
+      const hint =
+        e.kind === "network"
+          ? " Проверьте адрес, сеть и VPN; разобраться поможет проверка из терминала: npx -y 1c-odata-mcp --check"
+          : "";
+      return fail(`[${e.kind}] ${e.message}${hint}`, e.kind);
     }
     const msg = e instanceof Error ? e.message : String(e);
     logger.error({ tool: toolName }, msg);

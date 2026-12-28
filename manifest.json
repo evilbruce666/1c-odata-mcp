@@ -211,6 +211,15 @@
           "passwordNotice": {
             "type": "string"
           },
+          "configWarnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runtimeNotice": {
+            "type": "string"
+          },
           "readOnly": {
             "type": "boolean"
           },

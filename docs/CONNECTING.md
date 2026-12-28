@@ -230,7 +230,7 @@ cp .env.example .env      # заполните ODATA_BASE_URL / USERNAME / PASSW
     `/opt/homebrew/bin/node` — brew сам переключает его на актуальную версию при
     каждом апгрейде, конфиг не ломается. (На Intel-Mac — `/usr/local/bin/node`.)
 - **Абсолютные пути** к `.env` и `dist/index.js` (не относительные, не `~`).
-- **Нужен Node.js 22 или новее** (`node -v`).
+- **Нужен Node.js 24; подойдёт и 22, начиная с 22.12** (`node -v`).
 
 ### Проверка без Claude (для варианта Б, рекомендуется)
 

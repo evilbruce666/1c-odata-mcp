@@ -47,7 +47,7 @@ import {
   guardedDocumentAction,
 } from "../odata/existing-bank-settlement.js";
 import { operationKind as configuredOperationKind, type AccountDefault } from "../config/accounting.js";
-import type { McpServer } from "@modelcontextprotocol/server";
+import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import { ok, fail, guard, databaseField, organizationField, withContent } from "./_shared.js";
@@ -2153,6 +2153,24 @@ async function verifyMovements(conn: Connection, entitySet: string, guid: string
     (await verifyDebtAdjustmentMovements(conn, entitySet, guid, post)) ??
     (await verifyUnfDocMovements(conn, entitySet, guid, post))
   );
+}
+
+/** Параметры Бухгалтерии, которых в Управлении торговлей нет: раньше отбрасывались молча. */
+function notInTrade(
+  result: CallToolResult,
+  given: Record<string, unknown>,
+  lines: ReadonlyArray<Record<string, unknown>>,
+): CallToolResult {
+  const dropped = [
+    ...Object.keys(given).filter((k) => given[k] !== undefined),
+    ...["incomeAccount", "expenseAccount"]
+      .filter((k) => lines.some((l) => l[k] !== undefined))
+      .map((k) => `lines[].${k}`),
+  ];
+  const data = result.structuredContent as Record<string, unknown> | undefined;
+  if (!dropped.length || result.isError || !data) return result;
+  const note = `Не применены: ${dropped.join(", ")} — только для Бухгалтерии, в Управлении торговлей таких реквизитов у документа нет.`;
+  return withContent(result, { ...data, notes: [...((data["notes"] as string[] | undefined) ?? []), note] });
 }
 
 export function registerWriteTools(server: McpServer, ctx: ServerContext): void {
@@ -4682,7 +4700,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           lines,
           confirm,
         });
-        if (trade) return trade;
+        if (trade) return notInTrade(trade, { incomeAccount, expenseAccount, orgBankAccount }, lines);
         noTradeSales(ut);
         if (orderRef) return fail(BP_ORDER_REF);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
@@ -5000,7 +5018,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           lines,
           confirm,
         });
-        if (trade) return trade;
+        if (trade) return notInTrade(trade, { incomeAccount, expenseAccount }, lines);
         noTradeSales(ut);
         const set = await requireEntity(
           conn,
@@ -5945,7 +5963,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           },
           { services: true },
         );
-        if (trade) return trade;
+        if (trade)
+          return notInTrade(
+            trade,
+            { operationKind, incomeAccount, expenseAccount, orgBankAccount, invoiceRef },
+            lines,
+          );
         noTradeSales(ut);
         if (orderRef) return fail(BP_ORDER_REF);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");

@@ -3,6 +3,7 @@ import { loadConfig, unencryptedDatabases, type HttpTransport } from "./config/e
 import { ServerContext } from "./context.js";
 import { createServer } from "./mcp/server.js";
 import { logger } from "./logger.js";
+import { runtimeNotice } from "./runtime.js";
 import { systemDialogs } from "./secrets/dialog.js";
 import { MigrationOffer } from "./secrets/migrate.js";
 import { systemStore } from "./secrets/store.js";
@@ -19,6 +20,7 @@ async function main(): Promise<void> {
       "Адрес 1С без HTTPS: логин и пароль идут открытым текстом. Если сеть не защищена, используйте https://",
     );
   }
+  for (const text of [...cfg.warnings, runtimeNotice()]) if (text) logger.warn(text);
   if (cfg.http) return runHttp(new ServerContext(cfg), cfg.http);
   // Окна — только у локального сервера: за компьютером сидит тот, чей это пароль.
   const dialogs = systemDialogs();

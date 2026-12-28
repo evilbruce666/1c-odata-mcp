@@ -5,6 +5,7 @@
  * Настройки у новичка лежат не в терминале, а в блоке env конфига приложения — его читает --config.
  */
 import { parseConfig, unencryptedDatabases } from "../config/env.js";
+import { runtimeNotice } from "../runtime.js";
 import { accountingChart, accountingRegister } from "../config/accounting.js";
 import { CATALOGS, REGISTERS } from "../config/mapping.js";
 import { ServerContext, type Connection } from "../context.js";
@@ -135,6 +136,7 @@ async function checkEnv(env: Env, print: Print, tools?: ClientTools): Promise<bo
   const unencrypted = unencryptedDatabases(cfg.connections);
   if (unencrypted.length)
     print(`Внимание: адрес без HTTPS (${unencrypted.join(", ")}) — логин и пароль идут открытым текстом.`);
+  for (const text of cfg.warnings) print(`Внимание: ${text}`);
   const ctx = new ServerContext(cfg, tools);
   let ok = true;
   for (const c of cfg.connections) ok = (await checkBase(ctx, c.name, print)) && ok;
@@ -165,6 +167,8 @@ export async function runCheck(
   print: Print,
   tools?: ClientTools,
 ): Promise<number> {
+  const notice = runtimeNotice();
+  if (notice) print(`Внимание: ${notice}`);
   const at = args.indexOf("--config");
   try {
     if (at >= 0) {

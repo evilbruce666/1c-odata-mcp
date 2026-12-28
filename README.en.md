@@ -48,7 +48,7 @@ Reference — [docs/TOOLS.md](docs/TOOLS.md), all parameters — [docs/TOOLS-REF
 
 ## Quick start
 
-1. **Node.js 22 or newer** (`node -v`).
+1. **Node.js 24 (22.12 or newer also works)** (`node -v`).
 2. **Publish OData** in 1C and add the objects you need to its «Состав» (content) — your 1C administrator or cloud
    provider does this; step by step — [docs/ODATA-SETUP.md](docs/ODATA-SETUP.md). Connect through a **separate 1C user**
    with rights only to what it needs: whatever 1C forbids that user, the connector cannot do either.

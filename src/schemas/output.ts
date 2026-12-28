@@ -250,6 +250,10 @@ export const healthCheckResultSchema = z
     login: z.string().optional(),
     organizations: z.array(z.object({ name: z.string(), inn: z.string().optional() })).optional(),
     passwordNotice: z.string().optional(),
+    /** Настройки, которые, похоже, действуют не так, как задумано. */
+    configWarnings: z.array(z.string()).optional(),
+    /** Версия Node.js, поддержка которой заканчивается. */
+    runtimeNotice: z.string().optional(),
     readOnly: z.boolean(),
     writeEnabled: z.boolean().optional(),
     previewMaxAgeMinutes: z.number().optional(),

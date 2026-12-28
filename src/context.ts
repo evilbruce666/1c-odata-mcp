@@ -44,11 +44,14 @@ export class ServerContext {
   readonly behavior: Behavior;
   /** Пароль открытым текстом в файле приложения — для health_check; только у локального сервера. */
   passwordNotice: (() => string | undefined) | undefined;
+  /** Сомнительные настройки — для health_check. */
+  readonly configWarnings: readonly string[];
   private readonly map = new Map<string, Connection>();
 
   constructor(rc: RuntimeConfig, tools?: ClientTools) {
     this.defaultName = rc.defaultName;
     this.behavior = rc.behavior;
+    this.configWarnings = rc.warnings;
     for (const c of rc.connections) this.map.set(c.name, new Connection(c, rc.behavior, tools));
   }
 

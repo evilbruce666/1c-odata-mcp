@@ -258,7 +258,7 @@ export class ODataClient {
         return parseBody<T>(text, res.headers.get("Content-Type"), url, method);
       } catch (e) {
         if (signal?.aborted) throw callAbortError();
-        const err = normalize(e, url);
+        const err = normalize(e, url, this.conn.name);
         if (err.retryable && attempt < maxAttempts) {
           lastErr = err;
           logger.warn({ url: withoutQuery(url), kind: err.kind, attempt }, "retrying");
@@ -515,7 +515,7 @@ export class ODataClient {
       return text;
     } catch (e) {
       if (signal?.aborted) throw callAbortError();
-      throw normalize(e, url);
+      throw normalize(e, url, this.conn.name);
     } finally {
       clearTimeout(timer);
       release();
@@ -590,15 +590,35 @@ function writeNote(method: string): string {
     : " Запрос на запись отправлен, исход неизвестен — сверьте результат в 1С, прежде чем повторять.";
 }
 
+/** Причина обрыва словами: fetch говорит только «fetch failed», настоящий код — в cause. */
+function networkReason(e: unknown): string {
+  const cause =
+    e instanceof Error ? (e.cause as { code?: unknown; message?: unknown } | undefined) : undefined;
+  const code = typeof cause?.code === "string" ? cause.code : "";
+  const known: ReadonlyArray<readonly [RegExp, string]> = [
+    [/ENOTFOUND|EAI_AGAIN/, "имя сервера не найдено"],
+    [/ECONNREFUSED/, "соединение отклонено — по этому адресу и порту никто не отвечает"],
+    [/ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT/, "сервер недоступен из этой сети"],
+    [/ECONNRESET|UND_ERR_SOCKET|EPIPE/, "соединение оборвалось"],
+    [/CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO/, "сертификат сервера не принят"],
+  ];
+  const text = known.find(([re]) => re.test(code))?.[1];
+  if (text) return `${text} (${code})`;
+  const message = typeof cause?.message === "string" ? cause.message : e instanceof Error ? e.message : "";
+  return [message || "причина неизвестна", code && !message.includes(code) ? `(${code})` : ""]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** Преобразует исключение fetch/AbortController в ODataError. */
-function normalize(e: unknown, url: string): ODataError {
+function normalize(e: unknown, url: string, base: string): ODataError {
   if (e instanceof ODataError) return e;
   if (e instanceof Error && e.name === "AbortError") {
     return new ODataError({ kind: "timeout", message: "Превышен таймаут запроса", url, cause: e });
   }
   return new ODataError({
     kind: "network",
-    message: e instanceof Error ? e.message : "Сетевая ошибка",
+    message: `Нет связи с сервером 1С базы «${base}»: ${networkReason(e)}`,
     url,
     cause: e,
   });
