@@ -134,6 +134,7 @@ import {
   SALES_OPS,
   copyTradeSales,
   editTradeSalesLines,
+  finishOrderAsInvoice,
   salesPostedRefusal,
   salesWhitelistRefusal,
   tradeSalesEditKind,
@@ -346,34 +347,40 @@ const rowsTotal = (rows: Array<Record<string, unknown>>): number =>
  */
 const NOT_CARRIED_ROW_FIELDS = ["LineNumber", "Сумма", "СуммаНДС", "СуммаСНДС", "Ref_Key"] as const;
 
+/** Количество и цена те же, что в исходной строке документа. */
+const sameAsSource = (l: GoodsLine): boolean =>
+  !!l.source &&
+  Number(l.source["Количество"] ?? 0) === l.quantity &&
+  Number(l.source["Цена"] ?? 0) === l.price;
+
 /**
- * Слагаемые суммы НДС строки не изменились — значит прежняя сумма налога верна.
- * Её мог поправить бухгалтер, поэтому она переносится; у изменённой строки налог считает
- * withVat (src/odata/money.ts).
+ * Сумма строки. Нетронутая строка документа сохраняет свою: она бывает не равна количеству × цене — цена, округлённая от
+ * суммы, ручная скидка, услуга одной суммой без количества или цены (в одной из рабочих баз таких половина строк услуг,
+ * 28.12.2026).
  */
-function vatInputsUnchanged(l: GoodsLine): boolean {
-  const s = l.source;
-  if (!s) return false;
-  return (
-    Number(s["Количество"]) === l.quantity &&
-    Number(s["Цена"]) === l.price &&
-    String(s["СтавкаНДС"] ?? "БезНДС") === l.vatRate &&
-    // Сумму строки мы считаем как количество×цену. Если в исходной строке она была
-    // другой (ручная скидка в 1С), то и прежний налог посчитан не от нашей суммы.
-    Number(s["Сумма"]) === lineSum(l)
-  );
-}
+const rowSum = (l: GoodsLine): number => {
+  const kept = Number(l.source?.["Сумма"]);
+  return sameAsSource(l) && Number.isFinite(kept) ? kept : lineSum(l);
+};
 
 /**
  * Прочие поля исходной строки (номенклатурная группа, ГТД, страна происхождения,
  * субконто) — переносим как есть: мы ими не управляем, но терять их нельзя.
- * СуммаНДС переносится только при неизменных количестве/цене/ставке.
+ * СуммаНДС переносится только при неизменных количестве/цене/ставке: её мог поправить бухгалтер. У изменённой строки
+ * налог считает withVat (src/odata/money.ts).
  */
 export function carriedRowFields(l: GoodsLine): Record<string, unknown> {
   if (!l.source) return {};
   const out: Record<string, unknown> = { ...l.source };
   for (const f of NOT_CARRIED_ROW_FIELDS) delete out[f];
-  if (vatInputsUnchanged(l)) out["СуммаНДС"] = l.source["СуммаНДС"];
+  if (sameAsSource(l)) {
+    if (String(l.source["СтавкаНДС"] ?? "БезНДС") === l.vatRate) out["СуммаНДС"] = l.source["СуммаНДС"];
+  } else {
+    // Скидка строки счёта хранится суммой рядом с «Суммой» до скидки: новые количество или цена меняют её пропорционально.
+    const gross = Number(out["Количество"] ?? 0) * Number(out["Цена"] ?? 0);
+    const discount = Number(out["СуммаСкидки"] ?? 0);
+    if (discount && gross > 0) out["СуммаСкидки"] = round2((discount * lineSum(l)) / gross);
+  }
   return out;
 }
 
@@ -404,7 +411,7 @@ export function buildGoodsRows(
       ...(l.content === undefined ? {} : { Содержание: l.content }),
       Количество: l.quantity,
       Цена: l.price,
-      Сумма: lineSum(l),
+      Сумма: rowSum(l),
       СтавкаНДС: l.vatRate,
       ...lineAccountsFor(l),
     }),
@@ -424,7 +431,7 @@ export function buildInvoiceRows(lines: GoodsLine[]): Array<Record<string, unkno
       ...(l.content === undefined ? {} : { Содержание: l.content }),
       Количество: l.quantity,
       Цена: l.price,
-      Сумма: lineSum(l),
+      Сумма: rowSum(l),
       СтавкаНДС: l.vatRate,
     }),
   );
@@ -804,9 +811,15 @@ async function agentServiceRows(
   });
 }
 
-/** Сумма строк, которые правка таблицы section не трогает: вторая табличная часть и агентские услуги. */
+/**
+ * Часть суммы документа, которую правка таблицы section не трогает: вторая табличная часть, агентские услуги и скидка на
+ * весь счёт из шапки (1С вычитает её отдельно от скидок строк).
+ */
 const untouchedTotal = (doc: Record<string, unknown>, section: Section): number =>
-  documentTotal([...sectionRows(doc, otherSection(section)), ...agentRows(doc)], includesVat(doc));
+  round2(
+    documentTotal([...sectionRows(doc, otherSection(section)), ...agentRows(doc)], includesVat(doc)) -
+      Number(doc["СуммаСкидки"] ?? 0),
+  );
 
 /** Признак «сумма включает НДС» документа; у документов без него налог в сумму не добавляется. */
 const includesVat = (doc: Record<string, unknown>): boolean => doc["СуммаВключаетНДС"] !== false;
@@ -1052,7 +1065,7 @@ async function buildSectionRowsOf(
         ...(l.content === undefined ? {} : { Содержание: l.content }),
         Количество: l.quantity,
         Цена: l.price,
-        ...(withSum ? { Сумма: lineSum(l) } : {}),
+        ...(withSum ? { Сумма: rowSum(l) } : {}),
         ...lineAcc(l.nomenclatureRef),
       }),
     );
@@ -1105,7 +1118,7 @@ async function purchaseServiceRows(
       ...(l.content === undefined ? {} : { Содержание: l.content }),
       Количество: l.quantity,
       Цена: l.price,
-      Сумма: lineSum(l),
+      Сумма: rowSum(l),
       СтавкаНДС: l.vatRate,
     }),
   );
@@ -4761,7 +4774,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .describe(
             "Новый полный набор строк (заменяет прежние). В Бухгалтерии строка сохраняет прежние содержание, " +
               "субконто и счета доходов и расходов, если номенклатура встречается в документе один раз и content и счета " +
-              "в строке не заданы; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно. " +
+              "в строке не заданы; при тех же количестве и цене — и сумму; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно. " +
               "В Управлении торговлей у товара с характеристикой укажите characteristicRef: без него — отказ",
           ),
         expectedDataVersion: editVersionField,
@@ -4803,11 +4816,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Документ проведён. Сначала отмените проведение (post_document с post=false), затем меняйте строки.",
           );
         }
+        const next = inheritPreviousRows(lines, info.lines);
+        const lostDiscount = info.lines.some(
+          (l) => Number(l.source?.["СуммаСкидки"] ?? 0) && !next.some((n) => n.source === l.source),
+        );
         const built = await buildSectionRows(
           conn,
           entitySet,
           info.orgKey,
-          inheritPreviousRows(lines, info.lines),
+          next,
           info.section,
           info.warehouseKey,
           info.receiverKey,
@@ -4828,6 +4845,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
           { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
           confirm,
+          lostDiscount
+            ? [
+                "У прежних строк была скидка, и в новых её нет: скидка сохраняется, только если номенклатура встречается в документе один раз. Проверьте суммы.",
+              ]
+            : undefined,
         );
       }),
   );
@@ -4885,8 +4907,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         title,
         _meta: traits({
           write: "create",
-          // Статус заказа в режиме «заказ как счёт» меняется после создания.
-          ...(kind === "customerOrder" ? { secondStep: true } : {}),
+          ...(kind === "customerOrder" ? { onReplay: finishOrderAsInvoice } : {}),
         }),
         description:
           `Управление торговлей (и КА, ERP): создаёт «Заказ ${what}» со строками товаров, складом и соглашением. По умолчанию ` +
@@ -5703,6 +5724,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const payload = stripForCopy(source);
         payload["Date"] = await docDate(conn, date);
         payload["Posted"] = false;
+        // Признак могли сменить этим же вызовом: налог считается по новому.
+        const included = includesVat({ ...payload, ...fields });
 
         if (lines?.length) {
           const section = pickSection(
@@ -5723,7 +5746,6 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               .filter((l) => ("Сумма" in l.fields || "СтавкаНДС" in l.fields) && !("СуммаНДС" in l.fields))
               .map((l) => l.lineNumber),
           );
-          const included = includesVat(payload);
           const patched = withVat(
             applyLineOverrides(rows, lines).map((r, i) => (stale.has(i + 1) ? { ...r, СуммаНДС: 0 } : r)),
             included,
@@ -5732,8 +5754,22 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           const total = totalFromRows(patched) === undefined ? undefined : documentTotal(patched, included);
           // Остальные ТЧ (в том числе агентские услуги) копируются как есть, но в сумму документа входят.
           if (total !== undefined)
-            payload["СуммаДокумента"] = round2(total + untouchedTotal(payload, section));
+            payload["СуммаДокумента"] = round2(total + untouchedTotal({ ...payload, ...fields }, section));
         }
+        // Нулевой налог в образце — след старой ошибки (withVat): без пересчёта копия повторила бы его.
+        let addedVat = 0;
+        for (const section of ["Товары", "Услуги"] as const) {
+          const rows = sectionRows(payload, section);
+          const fixed = withVat(rows, included);
+          if (fixed.every((r, i) => r === rows[i])) continue;
+          payload[section] = fixed;
+          addedVat += fixed.reduce(
+            (s, r, i) => s + Number(r["СуммаНДС"] ?? 0) - Number(rows[i]!["СуммаНДС"] ?? 0),
+            0,
+          );
+        }
+        if (addedVat && !included)
+          payload["СуммаДокумента"] = round2(Number(payload["СуммаДокумента"] ?? 0) + addedVat);
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         Object.assign(payload, fields ?? {});
         const refusedKind = await writeoffKindRefusal(conn, entitySet, payload);

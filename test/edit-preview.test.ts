@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -143,6 +143,24 @@ describe("подтверждение привязано к предпросмо�
     expect(s.row["Description"]).toBe("Новое");
   });
 
+  it.each([
+    [EDIT, args],
+    ["write.document.post_document", { entitySet: "Document_РеализацияТоваровУслуг", ref: REF, post: true }],
+  ])(
+    "%s: одновременный повтор — «ещё выполняется», запись одна; после ответа повтор снова можно",
+    async (tool, a) => {
+      // Прежние тесты повторяли подтверждение только после ответа.
+      const s = setup();
+      const p = await s.call(tool, a);
+      const confirm = { ...a, confirm: true, operationId: p.sc["operationId"] };
+      const both = await Promise.all([s.call(tool, confirm), s.call(tool, confirm)]);
+      expect(both.map((r) => r.isError).sort()).toEqual([false, true]);
+      expect(both.find((r) => r.isError)!.text).toContain("ещё выполняется");
+      expect(s.writes).toHaveLength(1);
+      expect((await s.call(tool, confirm)).text).not.toContain("ещё выполняется");
+    },
+  );
+
   it("срок предпросмотра действует; повтора уже отправленной правки не касается", async () => {
     let fail = true;
     const s = setup({ ODATA_WRITE_PREVIEW_MAX_AGE: "5" }, () =>
@@ -160,6 +178,40 @@ describe("подтверждение привязано к предпросмо�
     const again = await s.call(EDIT, { ...args, confirm: true, operationId: sent.sc["operationId"] });
     vi.restoreAllMocks();
     expect(again.isError, again.text).toBe(false);
+  });
+
+  it.each([
+    ["чужая версия, до 1С не дошло", {}, { expectedDataVersion: "AAAAAAAAAA9=" }],
+    ["1С отклонила", { reject: true }, {}],
+  ] as const)("отклонённое подтверждение срок предпросмотра не снимает: %s", async (_n, how, extra) => {
+    let reject = "reject" in how;
+    const s = setup({ ODATA_WRITE_PREVIEW_MAX_AGE: "5" }, () =>
+      reject ? new Response("", { status: 400 }) : undefined,
+    );
+    const p = await s.call(EDIT, args);
+    const confirm = { ...args, confirm: true, operationId: p.sc["operationId"] };
+    expect((await s.call(EDIT, { ...confirm, ...extra })).isError).toBe(true);
+    reject = false;
+    const sent = s.writes.length;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+    const late = await s.call(EDIT, confirm);
+    vi.restoreAllMocks();
+    expect(late.isError).toBe(true);
+    expect(late.text).toContain("ODATA_WRITE_PREVIEW_MAX_AGE");
+    expect(s.writes).toHaveLength(sent);
+  });
+
+  it("каталог журнала недоступен: причина названа; без обязательного предпросмотра показ работает", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "1c-edit-")), "file");
+    writeFileSync(file, "");
+    const env = { ODATA_WRITE_JOURNAL_DIR: join(file, "journal") };
+    const refused = await setup(env).call(EDIT, args);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("ODATA_WRITE_JOURNAL_DIR");
+    vi.unstubAllGlobals();
+    const free = await setup({ ...env, ODATA_REQUIRE_PREVIEW: "false" }).call(EDIT, args);
+    expect(free.isError, free.text).toBe(false);
+    expect(free.sc).not.toHaveProperty("operationId");
   });
 
   it("ODATA_REQUIRE_PREVIEW=false — запись первым вызовом, как раньше; неверный operationId и тогда отказ", async () => {

@@ -109,4 +109,42 @@ describe("правка и копия: налог следует за суммо�
     expect(await copy({ Содержание: "новое" }, { ...old, СуммаНДС: 39.99 })).toEqual([39.99, 239.99]);
     expect(await copy({ Сумма: 100, СуммаНДС: 19 })).toEqual([19, 119]);
   });
+
+  it("copy_document без правки строк: нулевой налог образца не повторяется, заполненный не трогается", async () => {
+    // Копия проверялась только с lines, а налог считался лишь в этой ветке (ревью 1.8).
+    const copy = async (row: Row, head: Row = {}, more: Row = {}) => {
+      const { result } = await callTool(
+        "write.document.copy_document",
+        { entitySet: SET, ref: g(9), date: "2026-12-01", ...more },
+        (q) => doc(row)(q)?.map((d) => ({ ...d, ...head })),
+      );
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      const payload = result.structuredContent!["payload"] as Row;
+      return [rowsOf(payload).map((r) => r["СуммаНДС"]), payload["СуммаДокумента"]];
+    };
+    const zero = { ...old, СуммаНДС: 0 };
+    expect(await copy(zero, { СуммаДокумента: 200 })).toEqual([[40], 240]);
+    expect(await copy(zero, { СуммаДокумента: 200, СуммаВключаетНДС: true })).toEqual([[33.33], 200]);
+    expect(await copy({ ...old, СуммаНДС: 39.99 }, { СуммаДокумента: 239.99 })).toEqual([[39.99], 239.99]);
+    expect(await copy({ ...zero, СтавкаНДС: "БезНДС" }, { СуммаДокумента: 200 })).toEqual([[0], 200]);
+    // Рядом строка без ставки, где поля налога нет вовсе.
+    const { СуммаНДС: _no, СтавкаНДС: _rate, ...plain } = old;
+    expect(await copy(zero, { СуммаДокумента: 400, Товары: [zero, { ...plain, LineNumber: 2 }] })).toEqual([
+      [40, undefined],
+      440,
+    ]);
+    // Правят услуги, а налога нет и в товарах: 200 + 40 и 50 + 10.
+    expect(
+      await copy(
+        zero,
+        { СуммаДокумента: 300, Услуги: [{ ...zero, Сумма: 100 }] },
+        { lines: [{ lineNumber: 1, fields: { Количество: 1, Сумма: 50 } }] },
+      ),
+    ).toEqual([[40, 10], 300]);
+    // Признак сменили этим же вызовом.
+    expect(await copy(zero, { СуммаДокумента: 200 }, { fields: { СуммаВключаетНДС: true } })).toEqual([
+      [33.33],
+      200,
+    ]);
+  });
 });

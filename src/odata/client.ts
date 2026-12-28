@@ -10,7 +10,9 @@ import {
   isRetryableCreate,
   type JournalEntry,
   type OperationCheck,
+  isDefinitiveRejection,
 } from "./write-journal.js";
+import { versionCheck } from "./version-context.js";
 import { loadMetadata } from "./metadata.js";
 import { resourceUrl } from "./query.js";
 import type { MetadataMap } from "../types/odata.js";
@@ -203,6 +205,8 @@ export class ODataClient {
     const url = this.url(path);
     // Любая запись, включая bodyless Post/Unpost, отправляется один раз; retry только чтению.
     const maxAttempts = READ_METHODS.has(method) ? this.behavior.retries + 1 : 1;
+    const edit = READ_METHODS.has(method) ? undefined : versionCheck();
+    const reached = edit?.reached ?? false;
     // Отмена и лимит вызова — только чтению: обрыв отправленной записи оставил бы неизвестный исход.
     const signal = READ_METHODS.has(method) ? callSignal() : undefined;
 
@@ -225,6 +229,7 @@ export class ODataClient {
       const started = performance.now();
       try {
         logger.debug({ url, method, attempt }, "odata request");
+        if (edit) edit.reached = true;
         const res = await fetch(url, {
           method,
           headers: {
@@ -259,6 +264,7 @@ export class ODataClient {
       } catch (e) {
         if (signal?.aborted) throw callAbortError();
         const err = normalize(e, url, this.conn.name);
+        if (edit && isDefinitiveRejection(err)) edit.reached = reached;
         if (err.retryable && attempt < maxAttempts) {
           lastErr = err;
           logger.warn({ url: withoutQuery(url), kind: err.kind, attempt }, "retrying");
@@ -367,8 +373,12 @@ export class ODataClient {
     return this.writeJournal.editPreview(operationId, requestHash);
   }
 
-  markEdit(entry: JournalEntry, done: boolean): Promise<void> {
-    return this.writeJournal.markEdit(entry, done);
+  claimEdit(operationId: string): () => void {
+    return this.writeJournal.claimEdit(operationId);
+  }
+
+  markEdit(entry: JournalEntry, done: boolean, attempted = true): Promise<void> {
+    return this.writeJournal.markEdit(entry, done, attempted);
   }
 
   /** Запись журнала операции записи (для write.operation.status). */

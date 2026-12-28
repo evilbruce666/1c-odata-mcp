@@ -844,6 +844,15 @@ describe("продажи и закупки УТ: строки, копия, по�
       ЭтапыГрафикаОплаты: [{ СуммаПлатежа: 30, СуммаВзаиморасчетов: 30 }],
     });
     expect(r.sc).toMatchObject({ verified: true });
+    expect(JSON.stringify(r.sc["notes"] ?? "")).not.toContain("скидки");
+    // Скидка прежней строки при замене не переносится — об этом сказано.
+    (s.docs.get(ref)!.body["Товары"] as Array<Record<string, unknown>>)[0]!["СуммаРучнойСкидки"] = 3;
+    const p = await s.call("write.document.update_document_lines", {
+      entitySet: SET,
+      ref,
+      lines: [line(3, 10)],
+    });
+    expect(JSON.stringify(p.sc["notes"])).toContain("были скидки");
   });
 
   it("добавление сохраняет поля прежних строк; удаление уносит серии позиции; проведённый — отказ", async () => {
@@ -1060,6 +1069,23 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
     // Третий раз менять нечего.
     await s.call("write.sales.create_customer_order", confirm);
     expect(s.patches).toHaveLength(1);
+    expect(s.posts).toHaveLength(1);
+  });
+
+  it("повтор созданного заказа отвечает из журнала, даже если собрать его заново уже нельзя", async () => {
+    // Прежний тест повторял подтверждение при неизменной базе и отказа сборки не видел (ревью 1.8).
+    const s = ka();
+    const args = { ...base, lines: [line()] };
+    const p = await s.call("write.sales.create_customer_order", args);
+    const confirm = { ...args, confirm: true, operationId: p.sc["operationId"] };
+    const first = await s.call("write.sales.create_customer_order", confirm);
+    vi.spyOn(s.fake.conn.client, "getCollection").mockRejectedValue(
+      new ODataError({ kind: "bad_request", message: "данные изменились" }),
+    );
+    const again = await s.call("write.sales.create_customer_order", confirm);
+    vi.restoreAllMocks();
+    expect(again.isError, again.text).toBeFalsy();
+    expect(again.sc).toMatchObject({ replayed: true, ref: first.sc["ref"] });
     expect(s.posts).toHaveLength(1);
   });
 

@@ -34,10 +34,14 @@ export function staleRefusal(entry: JournalEntry | undefined, maxAgeMs: number):
  * тому же состоянию, и блокировать его до ручной сверки незачем.
  */
 export function previewedEdit(ctx: ServerContext, name: string, handler: Handler): Handler {
-  const run = (args: Args, extra: unknown) =>
+  const run = (args: Args, extra: unknown, after?: (call: { reached: boolean }) => void) =>
     withVersionCheck(
       typeof args.expectedDataVersion === "string" ? args.expectedDataVersion : undefined,
-      () => handler(args, extra),
+      async (call) => {
+        const result = await handler(args, extra);
+        after?.(call);
+        return result;
+      },
     );
   const fit = (result: CallToolResult, reserve: number) =>
     fitWritePreview(result, ctx.behavior.maxResponseChars, reserve);
@@ -56,8 +60,22 @@ export function previewedEdit(ctx: ServerContext, name: string, handler: Handler
       const saved = await guard(name, async () => {
         const { client } = connection();
         if (!client.writesAllowed) return result;
-        id = randomUUID();
-        await client.prepareEdit(id, typeof args.entitySet === "string" ? args.entitySet : name, requestHash);
+        const fresh = randomUUID();
+        try {
+          await client.prepareEdit(
+            fresh,
+            typeof args.entitySet === "string" ? args.entitySet : name,
+            requestHash,
+          );
+        } catch (e) {
+          // Без обязательного предпросмотра operationId не нужен: показ не зависит от журнала.
+          if (ctx.behavior.requirePreview === false) return result;
+          return fail(
+            `Предпросмотр не сохранён: каталог журнала недоступен для записи (${(e as Error).message}). Без него правку ` +
+              "не подтвердить. Задайте доступный каталог в ODATA_WRITE_JOURNAL_DIR. Ничего не записано.",
+          );
+        }
+        id = fresh;
         return result;
       });
       if (saved.isError || !id) return fit(saved, 0);
@@ -67,33 +85,41 @@ export function previewedEdit(ctx: ServerContext, name: string, handler: Handler
 
     let entry: JournalEntry | undefined;
     let refusal: CallToolResult | undefined;
-    const checked = await guard(name, async () => {
-      const { client } = connection();
-      // Запись выключена — об этом скажет сам инструмент; совет «сделайте предпросмотр» водил бы по кругу.
-      if (!client.writesAllowed) return { content: [] };
-      if (!operationId) {
-        if (ctx.behavior.requirePreview !== false)
-          refusal = fail(
-            "Сначала предпросмотр: тот же вызов без confirm. Покажите его пользователю, а при confirm=true передайте " +
-              "operationId из ответа и те же аргументы. Ничего не записано.",
-          );
+    let release = (): void => {};
+    let result: CallToolResult;
+    try {
+      const checked = await guard(name, async () => {
+        const { client } = connection();
+        // Запись выключена — об этом скажет сам инструмент; совет «сделайте предпросмотр» водил бы по кругу.
+        if (!client.writesAllowed) return { content: [] };
+        if (!operationId) {
+          if (ctx.behavior.requirePreview !== false)
+            refusal = fail(
+              "Сначала предпросмотр: тот же вызов без confirm. Покажите его пользователю, а при confirm=true передайте " +
+                "operationId из ответа и те же аргументы. Ничего не записано.",
+            );
+          return { content: [] };
+        }
+        release = client.claimEdit(operationId);
+        entry = await client.editPreview(operationId, requestHash);
+        refusal = staleRefusal(entry, ctx.behavior.previewMaxAgeMs ?? 0);
+        if (!refusal) await client.markEdit(entry, false);
         return { content: [] };
-      }
-      entry = await client.editPreview(operationId, requestHash);
-      refusal = staleRefusal(entry, ctx.behavior.previewMaxAgeMs ?? 0);
-      if (!refusal) await client.markEdit(entry, false);
-      return { content: [] };
-    });
-    if (checked.isError) return checked;
-    if (refusal) return refusal;
+      });
+      if (checked.isError) return checked;
+      if (refusal) return refusal;
 
-    const result = await run(args, extra);
-    if (entry && !result.isError) {
-      const done = entry;
-      // Запись прошла: сбой журнала успеха не отменяет, повтор и так безопасен.
-      await connection()
-        .client.markEdit(done, true)
-        .catch(() => undefined);
+      let reached = true;
+      result = await run(args, extra, (call) => (reached = call.reached));
+      if (entry && (!result.isError || (!reached && !entry.edit?.attempted))) {
+        // Отказ до отправки или отказ самой 1С попыткой не считается: иначе срок предпросмотра перестал бы действовать.
+        // Сбой журнала исхода не меняет: повтор и так безопасен.
+        await connection()
+          .client.markEdit(entry, !result.isError, !result.isError)
+          .catch(() => undefined);
+      }
+    } finally {
+      release();
     }
     if (!operationId || result.isError || !result.structuredContent) return fit(result, 0);
     const fitted = fit(result, OPERATION_ID_CHARS);

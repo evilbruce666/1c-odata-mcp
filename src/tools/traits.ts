@@ -1,3 +1,6 @@
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { Connection } from "../context.js";
+
 /**
  * Свойства инструмента, от которых зависит обёртка сервера: журнал, повтор, подсказки клиенту, страницы. Задаются в
  * конфиге самого инструмента (_meta: traits({…})) и клиенту не уходят. Раньше они лежали списками имён в server.ts, и
@@ -22,6 +25,15 @@ export interface ToolTraits {
    * иначе второй шаг пропал бы молча. Функция — если шаг зависит от аргументов.
    */
   secondStep?: true | ((args: Record<string, unknown>) => boolean);
+  /**
+   * Дополнить ответ повтора, взятый из журнала. В отличие от secondStep, инструмент заново не собирает объект: данные в
+   * 1С могли измениться, и сборка отказала бы «ничего не записано» по уже созданному.
+   */
+  onReplay?: (
+    conn: Connection,
+    result: CallToolResult,
+    args: Record<string, unknown>,
+  ) => Promise<CallToolResult>;
   /** Ответ повтора из журнала — квитанция, а не новое чтение документа из 1С. */
   receipt?: true;
   /** Отчёт по бухгалтерским проводкам: в КА 2 и ERP 2 к нему нужна приписка об отставании. */

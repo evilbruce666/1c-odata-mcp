@@ -1412,6 +1412,7 @@ export function createServer(ctx: ServerContext): McpServer {
               ...(settled.result["Code"] ? { code: settled.result["Code"] } : {}),
               operationId,
             });
+            if (own.onReplay) replay = await own.onReplay(conn, replay, args);
           }
           return ok({});
         });

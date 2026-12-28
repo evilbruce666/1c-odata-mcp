@@ -709,7 +709,7 @@ export async function createTradeSales(
       );
   }
   if (kind === "customerOrder") {
-    head["Статус"] = input.status ?? "КОбеспечению";
+    head["Статус"] = input.status ?? ORDER_STATUS;
     if (input.dealRef) head["Сделка_Key"] = await dealForDocument(conn, input.dealRef, partner!);
     if (input.shipDate) {
       const ship = DAY(input.shipDate);
@@ -756,11 +756,23 @@ export async function createTradeSales(
       kind === "customerOrder" && created["ЭтоЗаказКакСчет"] === true && head["Статус"] !== "НеСогласован";
     return rowsSavedNote(sent, built.Товары, created);
   });
-  const sc = result.structuredContent as { ref?: string; replayed?: boolean } | undefined;
-  // Повтор подтверждения: ответ на создание мог потеряться до смены статуса, поэтому заказ читается заново.
-  if (kind === "customerOrder" && confirm && sc?.replayed && sc.ref)
-    asInvoice = await stillAsInvoice(conn, set, sc.ref, head["Статус"]);
   return asInvoice ? orderAsInvoice(conn, set, result, input.status) : result;
+}
+
+const ORDER_STATUS = "КОбеспечению";
+
+/** Повтор подтверждения заказа: ответ на создание мог потеряться до смены статуса, поэтому заказ читается заново. */
+export async function finishOrderAsInvoice(
+  conn: Connection,
+  result: CallToolResult,
+  args: Record<string, unknown>,
+): Promise<CallToolResult> {
+  const { ref, entitySet } = (result.structuredContent ?? {}) as { ref?: string; entitySet?: string };
+  const status = typeof args.status === "string" ? args.status : undefined;
+  if (!ref || entitySet !== SALES_DOCS.customerOrder) return result;
+  return (await stillAsInvoice(conn, entitySet, ref, status ?? ORDER_STATUS))
+    ? orderAsInvoice(conn, entitySet, result, status)
+    : result;
 }
 
 /** Заказ остался с тем статусом, с которым создан, а база проводит его только «Не согласован». */
@@ -1271,6 +1283,13 @@ export type SalesLineOp =
  * всеми полями, которые заполнила 1С; серии идут вместе со строкой (неоднозначно — отказ); итог и график оплаты
  * пересчитываются; только непроведённые. Запись делает patch, сверку строк — rowsCheck (trade-edit).
  */
+const DISCOUNT_FIELDS = [
+  "ПроцентРучнойСкидки",
+  "СуммаРучнойСкидки",
+  "ПроцентАвтоматическойСкидки",
+  "СуммаАвтоматическойСкидки",
+];
+
 export async function editTradeSalesLines(
   conn: Connection,
   set: string,
@@ -1295,6 +1314,11 @@ export async function editTradeSalesLines(
     const b = await builtRows(conn, kind, doc, edit.lines);
     next = carryOrderLinks(kind, doc, before, b.Товары, true);
     notes = b.notes;
+    if (before.some((r) => DISCOUNT_FIELDS.some((f) => Number(r[f] ?? 0))))
+      notes = [
+        ...notes,
+        "В прежних строках были скидки: при замене они не переносятся, сумма — количество × цена. Чтобы сохранить их, меняйте строки по одной (add_document_line, remove_document_line).",
+      ];
     nextSeries = b.Серии ?? (series.length ? [] : undefined);
   } else if (edit.op === "add") {
     const b = await builtRows(conn, kind, doc, [edit.line]);

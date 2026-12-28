@@ -175,19 +175,30 @@ export class WriteOperationJournal {
     return entry;
   }
 
-  /** Отметить ход правки: перед отправкой и после успеха. */
-  async markEdit(entry: JournalEntry, done: boolean): Promise<void> {
+  /** Отметить ход правки: перед отправкой, после успеха и (attempted=false) если до 1С точно ничего не дошло. */
+  async markEdit(entry: JournalEntry, done: boolean, attempted = true): Promise<void> {
     await this.replace({
       ...entry,
       state: done ? "succeeded" : "prepared",
       updatedAt: new Date().toISOString(),
-      edit: { attempted: true },
+      edit: { attempted },
     });
   }
 
   /** Запрос по операции идёт в этом процессе прямо сейчас. */
   isLive(operationId: string): boolean {
     return LIVE.has(this.liveKey(operationId));
+  }
+
+  /**
+   * Занять подтверждение правки на время вызова: одновременный повтор с тем же id — отказ «ещё выполняется», а не вторая
+   * запись. Возвращает освобождение. Повтор после ответа по-прежнему разрешён.
+   */
+  claimEdit(operationId: string): () => void {
+    const key = this.liveKey(operationId);
+    if (LIVE.has(key)) throw inProgressError(operationId);
+    const token = markLive(key);
+    return () => unmarkLive(key, token);
   }
 
   private liveKey(operationId: string): string {
@@ -782,7 +793,7 @@ function boundedMessage(message: string): string {
   return message.length > ERROR_MESSAGE_MAX ? `${message.slice(0, ERROR_MESSAGE_MAX)}…` : message;
 }
 
-function isDefinitiveRejection(error: unknown): boolean {
+export function isDefinitiveRejection(error: unknown): boolean {
   // busy — запрос не дождался места под HTTP и в 1С не отправлялся: исход известен, дубля не будет.
   // InputError — адрес не прошёл проверку до отправки.
   if (error instanceof InputError) return true;
