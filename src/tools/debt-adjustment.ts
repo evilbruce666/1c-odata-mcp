@@ -12,7 +12,7 @@ import { buildQuery, odataGuid } from "../odata/query.js";
 import { settlementAccountsFor } from "../odata/settlement-accounts.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, guard, organizationField } from "./_shared.js";
-import { confirmField, createCore, docDate, resolveDefaultCurrency, resolveOrgRef } from "./write.js";
+import { confirmField, createCore, docDate, resolveDefaultCurrency, resolveOrgRef } from "./write-core.js";
 
 /**
  * Корректировка долга — взаимозачёт, перенос долга или аванса, зачёт аванса, списание — одним инструментом для трёх

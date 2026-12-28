@@ -51,7 +51,7 @@ import {
 } from "../odata/configuration.js";
 import { PRICE_DOC, priceMechanisms, unfPriceSchema } from "../odata/pricing.js";
 import { PARTNERS, tradeCounterpartySchema } from "../tools/trade-counterparty.js";
-import { tradeNomenclatureSchema } from "../tools/trade-nomenclature.js";
+import { tradeNomenclatureSchema } from "../odata/configuration.js";
 import { accountingRegister } from "../config/accounting.js";
 import { TRADE_ADVANCE, tradeAdvanceSet } from "../tools/trade-advance.js";
 import { STOCK_DOCS, tradeStockSchema } from "../tools/trade-warehouse.js";

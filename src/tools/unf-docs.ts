@@ -8,7 +8,7 @@ import { odataGuid } from "../odata/query.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
 import { fail } from "./_shared.js";
 import { RATE, vatRefs } from "./unf-sales.js";
-import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.js";
+import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write-core.js";
 
 /**
  * Счета-фактуры и авансовый отчёт 1С:Розница 3.0 и УНФ (живая rtl, 17.12.2026). Счёт-фактура — на основании

@@ -36,7 +36,7 @@ import {
   patchOrPreview,
   resolveCatalogItem,
   resolveDefaultCurrency,
-} from "./write.js";
+} from "./write-core.js";
 
 /**
  * Карточка своей организации в Управлении торговлей, КА 2 и ERP 2: создание, правка, банковские счета и ответственные

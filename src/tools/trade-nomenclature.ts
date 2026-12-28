@@ -1,10 +1,11 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { KINDS, UNITS } from "../odata/configuration.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or } from "../odata/query.js";
 import { fail } from "./_shared.js";
-import { createCore } from "./write.js";
+import { createCore } from "./write-core.js";
 import { previewDay } from "./trade-counterparty.js";
 
 /**
@@ -14,8 +15,6 @@ import { previewDay } from "./trade-counterparty.js";
  * основная действующая (решение владельца, 20.11.2026).
  */
 
-export const KINDS = "Catalog_ВидыНоменклатуры";
-export const UNITS = "Catalog_УпаковкиЕдиницыИзмерения";
 const RATES = "Catalog_СтавкиНДС";
 
 /** Поля, которые 1С копирует из вида номенклатуры в позицию (проверено на живой базе: совпадают у всех позиций). */
@@ -56,14 +55,6 @@ const FROM_KIND = [
 
 const isEmpty = (v: unknown) =>
   v === undefined || v === null || v === "" || v === false || v === 0 || v === "0" || v === EMPTY_REF;
-
-/** Схема номенклатуры УТ: у позиции есть вид номенклатуры и единица из «Упаковки и единицы измерения». */
-export async function tradeNomenclatureSchema(conn: Connection, set: string): Promise<boolean> {
-  const available = await conn.available();
-  if (!available.has(KINDS) || !available.has(UNITS)) return false;
-  const props = (await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? [];
-  return props.includes("ВидНоменклатуры_Key") && props.includes("ЕдиницаИзмерения_Key");
-}
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

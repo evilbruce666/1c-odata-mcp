@@ -15,7 +15,7 @@ import { commissionPendingResultSchema, createResultSchema } from "../schemas/ou
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { recordsOf } from "./trade-money.js";
 import { round2 } from "../odata/money.js";
-import { confirmField, createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { confirmField, createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 
 /**
  * Комиссия и агентская схема: что продано из чужого и ещё не попало в отчёт комитенту (принципалу), и сам отчёт.

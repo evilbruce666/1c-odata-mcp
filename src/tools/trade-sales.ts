@@ -10,7 +10,7 @@ import { tradeWriting } from "../odata/configuration.js";
 import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 import { dealForDocument } from "./deals.js";
-import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
 import {
   CHARACTERISTICS_SET,

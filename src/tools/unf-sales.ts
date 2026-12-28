@@ -12,7 +12,7 @@ import { and, buildQuery, odataGuid } from "../odata/query.js";
 import { readByRefs as readRefs } from "../odata/accounting.js";
 import { fail } from "./_shared.js";
 import { NO_CHARACTERISTICS_RETAIL, namesCharacteristic } from "./characteristic.js";
-import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.js";
+import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write-core.js";
 
 /**
  * Накладные 1С:Розница 3.0 и УНФ: поступление и возврат от покупателя — «Приходная накладная», отгрузка и возврат

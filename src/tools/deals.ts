@@ -13,7 +13,7 @@ import { dayOf, normRef } from "../odata/supplier-orders.js";
 import { createResultSchema, dealsResultSchema, patchResultSchema } from "../schemas/output.js";
 import { writableHint } from "../config/env.js";
 import { databaseField, guard, ok, withContent } from "./_shared.js";
-import { confirmField, createCore } from "./write.js";
+import { confirmField, createCore } from "./write-core.js";
 
 /**
  * Сделки с клиентами (CRM) в КА 2.6; в УТ 11 и ERP 2 объекты те же, но вживую не проверялись. Объекты появляются в

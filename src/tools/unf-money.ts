@@ -7,7 +7,7 @@ import { ODataError } from "../odata/errors.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { and, buildQuery, odataGuid } from "../odata/query.js";
 import { fail } from "./_shared.js";
-import { createCore, docDate, resolveOrgRef } from "./write.js";
+import { createCore, docDate, resolveOrgRef } from "./write-core.js";
 
 /**
  * Деньги 1С:Розница 3.0 и УНФ: поступление в кассу, расход из кассы, поступление на счёт и расход со счёта — расчёты

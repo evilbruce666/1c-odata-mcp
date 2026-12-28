@@ -4,7 +4,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { lostContacts } from "../odata/contact-info.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { withContent } from "./_shared.js";
-import { sameStoredValue } from "./write.js";
+import { sameStoredValue } from "./write-core.js";
 
 type Row = Record<string, unknown>;
 

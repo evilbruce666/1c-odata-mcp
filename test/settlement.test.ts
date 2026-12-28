@@ -5,7 +5,8 @@ import {
   pickSettlementAccounts,
   settlementSideOf,
 } from "../src/odata/settlement-accounts.js";
-import { emptySettlementWarning, withSettlementAccounts } from "../src/tools/write.js";
+import { emptySettlementWarning } from "../src/tools/write-core.js";
+import { withSettlementAccounts } from "../src/tools/write.js";
 
 // Заглушки схемы в этом файле без регистра бухгалтерии, а запись в такую базу запрещена. Здесь проверяется сама
 // запись в Бухгалтерию; запрет — в fake-1c.test.ts на настоящих схемах.

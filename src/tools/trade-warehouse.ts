@@ -15,7 +15,7 @@ import {
   characteristicsSavedNote,
   readLineItems,
 } from "./characteristic.js";
-import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 
 /**
  * Складские документы Управления торговлей: перемещение, оприходование излишков, списание недостач, пересчёт.

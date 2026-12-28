@@ -14,7 +14,8 @@ import { createResultSchema, patchResultSchema } from "../schemas/output.js";
 import { createdAndChecked } from "./stored-check.js";
 import { databaseField, guard, withContent } from "./_shared.js";
 import { ownRef } from "./organization-write.js";
-import { KINDS, UNITS, resolveUnit, vatRateFor } from "./trade-nomenclature.js";
+import { KINDS, UNITS } from "../odata/configuration.js";
+import { resolveUnit, vatRateFor } from "./trade-nomenclature.js";
 import { previewDay } from "./trade-counterparty.js";
 import {
   confirmField,
@@ -22,7 +23,7 @@ import {
   patchOrPreview,
   resolveCatalogItem,
   resolveDefaultCurrency,
-} from "./write.js";
+} from "./write-core.js";
 
 /**
  * Справочники, без которых в чистой базе не завести ни товара, ни документа: физлицо, склад, касса, вид номенклатуры.

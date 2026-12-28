@@ -8,7 +8,7 @@ import { and, buildQuery, odataGuid, refGuid } from "../odata/query.js";
 import { getDocumentPostings } from "./registers.js";
 import { round2 } from "../odata/money.js";
 import { RATE } from "./trade-sales.js";
-import { createCore, docDate } from "./write.js";
+import { createCore, docDate } from "./write-core.js";
 
 /**
  * Корректировка реализации и корректировка поступления в Бухгалтерии. Документ хранит все строки основания: значения

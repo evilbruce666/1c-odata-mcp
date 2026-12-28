@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createServer } from "../src/mcp/server.js";
-import { emptySettlementWarning } from "../src/tools/write.js";
+import { emptySettlementWarning } from "../src/tools/write-core.js";
 import { fake1C } from "./helpers/fake-1c.js";
 
 /**

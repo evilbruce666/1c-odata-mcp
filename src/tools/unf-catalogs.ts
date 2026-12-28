@@ -6,7 +6,7 @@ import { buildQuery, odataGuid } from "../odata/query.js";
 import { InputError } from "../errors.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { fail } from "./_shared.js";
-import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import type { LegalType, Relation } from "./trade-counterparty.js";
 import { resolveUnit } from "./trade-nomenclature.js";
 

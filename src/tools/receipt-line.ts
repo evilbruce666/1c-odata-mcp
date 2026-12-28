@@ -2,7 +2,7 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, odataString } from "../odata/query.js";
-import { findCatalogObject } from "./write.js";
+import { findCatalogObject } from "./write-core.js";
 
 /**
  * Номер ГТД и страна происхождения строки поступления — общие для Розницы и Бухгалтерии. Номер ГТД — только

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { odataDate } from "../src/tools/write.js";
+import { odataDate } from "../src/tools/write-core.js";
 
 describe("odataDate", () => {
   // Регресс: дата НЕ должна уезжать на день назад в плюсовых поясах.

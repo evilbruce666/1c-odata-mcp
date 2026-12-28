@@ -6,7 +6,7 @@ import { EMPTY_REF } from "../odata/pricing.js";
 import { and, buildQuery, cmp, odataString } from "../odata/query.js";
 import { currentWriteOperationId } from "../odata/write-operation-context.js";
 import { fail } from "./_shared.js";
-import { createCore } from "./write.js";
+import { createCore } from "./write-core.js";
 
 /**
  * Контрагент Управления торговлей: юрлицо (Catalog_Контрагенты) всегда принадлежит партнёру (Catalog_Партнеры) —

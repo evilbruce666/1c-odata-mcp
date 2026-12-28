@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { stripForCopy, applyLineOverrides, totalFromRows } from "../src/tools/write.js";
+import { stripForCopy } from "../src/tools/write-core.js";
+import { applyLineOverrides, totalFromRows } from "../src/tools/write.js";
 import { InputError } from "../src/errors.js";
 
 const doc = {

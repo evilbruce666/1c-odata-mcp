@@ -5,7 +5,7 @@ import { ODataError } from "../odata/errors.js";
 import { buildQuery, cmp, odataGuid, refGuid } from "../odata/query.js";
 import { tradeWriting } from "../odata/configuration.js";
 import { InputError } from "../errors.js";
-import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
 import { withContent } from "./_shared.js";
 

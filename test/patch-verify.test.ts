@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { createServer } from "../src/mcp/server.js";
-import { sameStoredValue } from "../src/tools/write.js";
+import { sameStoredValue } from "../src/tools/write-core.js";
 import { fake1C } from "./helpers/fake-1c.js";
 
 // #60: изменение — успех только по фактически сохранённым значениям, а не по ответу на PATCH.

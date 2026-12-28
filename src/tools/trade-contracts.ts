@@ -5,7 +5,7 @@ import { ODataError } from "../odata/errors.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { buildQuery } from "../odata/query.js";
 import { fail } from "./_shared.js";
-import { createCore, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { createCore, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { previewDay } from "./trade-counterparty.js";
 
 /**

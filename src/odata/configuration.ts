@@ -200,3 +200,14 @@ export const tradeRefusal = (what: string): string =>
   `${what} В этой базе нет регистра бухгалтерии «Хозрасчётный», а объекты — как в оперативном учёте: похоже, это ` +
   "Управление торговлей, бухгалтерского учёта в ней нет. Если это КА или ERP, опубликуйте «Хозрасчётный» в составе " +
   `OData. ${TRADE_TOOLS_HINT}`;
+
+export const KINDS = "Catalog_ВидыНоменклатуры";
+export const UNITS = "Catalog_УпаковкиЕдиницыИзмерения";
+
+/** Схема номенклатуры УТ: у позиции есть вид номенклатуры и единица из «Упаковки и единицы измерения». */
+export async function tradeNomenclatureSchema(conn: Connection, set: string): Promise<boolean> {
+  const available = await conn.available();
+  if (!available.has(KINDS) || !available.has(UNITS)) return false;
+  const props = (await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? [];
+  return props.includes("ВидНоменклатуры_Key") && props.includes("ЕдиницаИзмерения_Key");
+}

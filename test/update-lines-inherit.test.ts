@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { inheritPreviousRows, lineFromRow, type GoodsLine } from "../src/tools/write.js";
+import { type GoodsLine } from "../src/tools/write-core.js";
+import { inheritPreviousRows, lineFromRow } from "../src/tools/write.js";
 import { snapshotConnection, snapshotTools, SNAPSHOT_REF } from "./helpers/metadata-snapshot.js";
 
 const NOM_A = "aaaaaaaa-0000-4000-8000-000000000001";

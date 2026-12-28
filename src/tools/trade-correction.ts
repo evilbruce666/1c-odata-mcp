@@ -12,7 +12,7 @@ import { createAccountingCorrection, type Section } from "./accounting-correctio
 import { databaseField, fail, guard } from "./_shared.js";
 import { recordsOf, vatPercent } from "./trade-money.js";
 import { round2 } from "../odata/money.js";
-import { confirmField, createCore, docDate } from "./write.js";
+import { confirmField, createCore, docDate } from "./write-core.js";
 
 /**
  * Корректировка реализации и корректировка приобретения (УТ, КА 2, ERP 2). Копия УТ 11.5 (24.12.2026, 197 и 56 документов):

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
-import { createCore } from "../src/tools/write.js";
+import { createCore } from "../src/tools/write-core.js";
 import { withResponsible } from "../src/odata/responsible-context.js";
 import { withWriteOperation } from "../src/odata/write-operation-context.js";
 import { randomUUID } from "node:crypto";

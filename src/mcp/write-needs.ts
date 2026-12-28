@@ -15,7 +15,7 @@ import { TRADE_ADVANCE } from "../tools/trade-advance.js";
 import { CORRECTION_SETS } from "../tools/trade-correction.js";
 import { PARTNERS } from "../tools/trade-counterparty.js";
 import { MONEY_DOCS, MONEY_HEAD, type MoneyKind } from "../tools/trade-money.js";
-import { KINDS, UNITS } from "../tools/trade-nomenclature.js";
+import { KINDS, UNITS } from "../odata/configuration.js";
 import { SALES_DOCS, SALES_HEAD, type SalesKind } from "../tools/trade-sales.js";
 import { STOCK_DOCS, STOCK_HEAD, STOCK_ROWS, type StockKind } from "../tools/trade-warehouse.js";
 

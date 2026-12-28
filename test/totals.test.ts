@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { carriedRowFields, sectionRows, type GoodsLine } from "../src/tools/write.js";
+import { type GoodsLine } from "../src/tools/write-core.js";
+import { carriedRowFields, sectionRows } from "../src/tools/write.js";
 import { documentTotal, round2, vatAmount, withVat } from "../src/odata/money.js";
 
 const line = (over: Partial<GoodsLine> = {}): GoodsLine => ({

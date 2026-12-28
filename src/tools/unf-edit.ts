@@ -18,7 +18,7 @@ import {
   type UnfStockKind,
 } from "./unf-sales.js";
 import { UNF_MONEY_OPS, UNF_MONEY_SETS } from "./unf-money.js";
-import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write.js";
+import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write-core.js";
 
 /**
  * Правка, копия и поля шапки документов Розницы и УНФ, которые создаёт коннектор: накладные, заказы и счета

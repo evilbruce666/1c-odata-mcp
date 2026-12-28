@@ -4,7 +4,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { fail, withContent } from "./_shared.js";
 import { refuseLostCharacteristics, seriesWithout, withNotes } from "./characteristic.js";
-import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write.js";
+import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write-core.js";
 import {
   STOCK_DOCS,
   consumptionExpense,

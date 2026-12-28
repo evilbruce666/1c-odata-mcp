@@ -1,12 +1,6 @@
 import { describe, it, expect } from "vitest";
-import {
-  buildGoodsRows,
-  buildInvoiceRows,
-  carriedRowFields,
-  lineFromRow,
-  splitAccountRefs,
-  type GoodsLine,
-} from "../src/tools/write.js";
+import { splitAccountRefs, type GoodsLine } from "../src/tools/write-core.js";
+import { buildGoodsRows, buildInvoiceRows, carriedRowFields, lineFromRow } from "../src/tools/write.js";
 
 /** Счета строки в тестах не резолвим — проверяем сами строки. */
 const noAccounts = (): Record<string, string> => ({});

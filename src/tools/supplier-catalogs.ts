@@ -11,7 +11,7 @@ import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard } from "./_shared.js";
 import { characteristicOwner, lineItemFields } from "./characteristic.js";
 import { findCountry } from "./receipt-line.js";
-import { confirmField, createCore } from "./write.js";
+import { confirmField, createCore } from "./write-core.js";
 
 /**
  * Справочники для поступления от поставщика: номер ГТД и характеристика номенклатуры. Каждый — отдельной записью

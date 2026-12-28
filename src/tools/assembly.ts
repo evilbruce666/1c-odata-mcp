@@ -28,7 +28,7 @@ import {
   resolveOrgRef,
   resolveWarehouse,
   findCatalogObject,
-} from "./write.js";
+} from "./write-core.js";
 
 /**
  * Комплектация и разукомплектация: из комплектующих собирается комплект (и обратно) на одном складе.

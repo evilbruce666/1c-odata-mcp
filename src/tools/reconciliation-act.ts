@@ -12,7 +12,7 @@ import { localToday } from "../odata/settlements-aging.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard, organizationField } from "./_shared.js";
 import { reconciliation } from "./card.js";
-import { confirmField, createCore, docDate, resolveDefaultCurrency, resolveOrgRef } from "./write.js";
+import { confirmField, createCore, docDate, resolveDefaultCurrency, resolveOrgRef } from "./write-core.js";
 
 /**
  * Документ «Акт сверки расчётов с контрагентом» Бухгалтерии 3.0. Строки — те же, что отдаёт get_reconciliation. Рабочая база

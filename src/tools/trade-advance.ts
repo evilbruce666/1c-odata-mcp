@@ -7,7 +7,7 @@ import { odataGuid, refGuid } from "../odata/query.js";
 import { recordsOf } from "./trade-money.js";
 import { round2 } from "../odata/money.js";
 import { RATE, rateRefs } from "./trade-sales.js";
-import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
+import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 
 /**
  * Авансовый отчёт в УТ, КА 2 и ERP 2: таблица «Прочие расходы», статья расходов вместо счёта затрат. Живая КА 2.6 и

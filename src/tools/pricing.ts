@@ -45,7 +45,7 @@ import {
   requireOwnCharacteristics,
 } from "./characteristic.js";
 import { MAX_RESPONSE_CHARS, databaseField, fitToChars, guard, ok, renderJson } from "./_shared.js";
-import { confirmField, createCore } from "./write.js";
+import { confirmField, createCore } from "./write-core.js";
 import type { PreviewView } from "./preview-view.js";
 import { OPERATION_ID_CHARS, RESPONSE_RESERVE } from "./preview-fit.js";
 

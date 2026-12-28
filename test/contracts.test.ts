@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { createServer } from "../src/mcp/server.js";
 import { ODataError } from "../src/odata/errors.js";
-import { withDefaultContract, withEnumValues } from "../src/tools/write.js";
+import { withEnumValues } from "../src/tools/write-core.js";
+import { withDefaultContract } from "../src/tools/write.js";
 
 // Заглушки схемы в этом файле без регистра бухгалтерии, а запись в такую базу запрещена. Здесь проверяется сама
 // запись в Бухгалтерию; запрет — в fake-1c.test.ts на настоящих схемах.
