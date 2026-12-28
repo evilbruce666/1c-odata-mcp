@@ -1,4 +1,5 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
+import { collectGaps } from "../odata/gaps.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerOrganizationWriteTools } from "../tools/organization-write.js";
@@ -102,6 +103,7 @@ import {
   responseCharsLimit,
   serverVersion,
   toolListed,
+  withContent,
 } from "../tools/_shared.js";
 
 const INSTRUCTIONS =
@@ -226,6 +228,20 @@ async function withPostingsLag(
   return ok({
     ...data,
     note: [data["note"], lag].filter((t) => typeof t === "string" && t).join(" "),
+  });
+}
+
+/** Неполнота ответа — в его заметки: у записи и части отчётов это notes, у остальных note. */
+function withGapNote(result: CallToolResult, gaps: readonly string[]): CallToolResult {
+  const data = result.structuredContent as Record<string, unknown> | undefined;
+  if (!gaps.length || result.isError || !data) return result;
+  const text = `Ответ неполный: ${gaps.join("; ")}.`;
+  const list = Array.isArray(data["notes"]) || "payload" in data;
+  return withContent(result, {
+    ...data,
+    ...(list
+      ? { notes: [...((data["notes"] as string[] | undefined) ?? []), text] }
+      : { note: [data["note"], text].filter((t) => typeof t === "string" && t).join(" ") }),
   });
 }
 
@@ -1346,8 +1362,12 @@ export function createServer(ctx: ServerContext): McpServer {
   const registerTool = (
     name: string,
     config: Record<string, unknown>,
-    handler: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
+    own: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => {
+    const handler = async (args: Record<string, unknown>, extra: unknown) => {
+      const { result, gaps } = await collectGaps(() => own(args, extra));
+      return withGapNote(result, gaps);
+    };
     known.add(name);
     if (!listed(name)) return undefined;
     const cb =

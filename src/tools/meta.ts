@@ -1,4 +1,5 @@
 import { logger } from "../logger.js";
+import { reportGap } from "../odata/gaps.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
@@ -80,7 +81,10 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
         const meta = await conn.client.refreshMetadata();
         const journal = await conn.client.journalSummary();
         // Сбой справочника организаций не делает базу недоступной: проверка соединения уже прошла.
-        const organizations = await listOrganizations(conn).catch(() => undefined);
+        const organizations = await listOrganizations(conn).catch((e: unknown) => {
+          reportGap("список организаций не прочитан", e);
+          return undefined;
+        });
         // По сети клиент видит только факт сбоя журнала — полный текст (с путями) здесь, в журнале сервера.
         if (journal?.error)
           logger.warn({ db: conn.cfg.name, err: journal.error }, "журнал записи недоступен");

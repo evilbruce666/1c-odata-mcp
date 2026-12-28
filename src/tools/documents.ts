@@ -1,4 +1,5 @@
 import { unfUserEmployees } from "../odata/item-sales.js";
+import { namesOrGap } from "../odata/gaps.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { resolveNames } from "../odata/accounting.js";
 import { USERS } from "../odata/users.js";
@@ -658,7 +659,7 @@ async function withResponsibleNames(conn: Connection, rows: DocumentSummary[]): 
   // Розница и УНФ: ответственный документа — сотрудник.
   const catalog = (await unfRetail(conn)) ? "Catalog_Сотрудники" : USERS;
   if (!refs.length || !(await conn.available()).has(catalog)) return rows;
-  const names = await resolveNames(conn, catalog, refs).catch(() => new Map<string, string>());
+  const names = await namesOrGap("ответственные", resolveNames(conn, catalog, refs));
   return rows.map((r) => {
     const name = typeof r.responsibleRef === "string" ? names.get(r.responsibleRef) : undefined;
     return name ? { ...r, responsible: name } : r;

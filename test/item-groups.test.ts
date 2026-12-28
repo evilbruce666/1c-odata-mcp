@@ -375,7 +375,7 @@ describe("groups: несколько групп за один вызов", () =>
     const { all, counter } = await setup();
     const many = await all(STOCK, { groups: LIST, limit: 1000 });
     expect(counter.balance).toBe(1);
-    const single = [];
+    const single: Awaited<ReturnType<typeof all>>[] = [];
     for (const group of LIST) single.push(await all(STOCK, { group, limit: 1000 }));
     const singleRows = single.flatMap((s) => s.rows);
     expect(many.rows.map(key).sort()).toEqual(singleRows.map(key).sort());
@@ -399,7 +399,7 @@ describe("groups: несколько групп за один вызов", () =>
     const { all, counter } = await setup();
     const many = await all(SALES_TOOL, { ...PERIOD, groups: LIST, limit: 1000 });
     expect(counter.turnovers).toBe(1);
-    const single = [];
+    const single: Awaited<ReturnType<typeof all>>[] = [];
     for (const group of LIST) single.push(await all(SALES_TOOL, { ...PERIOD, group, limit: 1000 }));
     expect(many.rows.map(key).sort()).toEqual(single.flatMap((s) => s.rows.map(key)).sort());
     const cents = (v: unknown) => Math.round((v as number) * 100);

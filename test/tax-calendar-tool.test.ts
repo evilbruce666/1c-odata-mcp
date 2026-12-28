@@ -458,7 +458,9 @@ describe("границы", () => {
       const { result } = await callTool(TOOL, args);
       expect(result.isError).toBe(true);
     }
-    await expect(callTool(TOOL, { from: "2027-02-30" })).rejects.toThrow();
+    const { result } = await callTool(TOOL, { from: "2027-02-30" });
+    expect(result.isError).toBe(true);
+    expect(result.content?.[0]?.text).toContain("Такой даты нет");
   });
 
   it("в Управлении торговлей с несколькими организациями отказ сразу, без просьбы выбрать", async () => {
@@ -948,11 +950,12 @@ describe("отчёты за сотрудников", () => {
   });
 
   it("режим не важен: неизвестный, ОСНО, названный пользователем — сроки те же", async () => {
-    for (const [rows, args] of [
+    const cases: Array<[Rows, Record<string, unknown>]> = [
       [{ [SET.settings]: [] }, {}],
       [{ [SET.settings]: [setting({ СистемаНалогообложения: "Общая" })] }, {}],
       [{}, { regime: ["psn"] }],
-    ] as const) {
+    ];
+    for (const [rows, args] of cases) {
       const c = await calendar({ [SET.chart]: chart, [SET.accruals]: [ndfl], ...rows }, args, {
         type: "ЮридическоеЛицо",
       });

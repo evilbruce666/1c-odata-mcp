@@ -69,7 +69,7 @@ describe("названия объектов для подсказки о «Со�
   });
 
   it("в каждой группе кандидатов хотя бы одно имя с названием", () => {
-    const groups = [CATALOGS, DOCUMENTS, REGISTERS].flatMap((g) => Object.entries(g));
+    const groups = [CATALOGS, DOCUMENTS, REGISTERS].flatMap((g) => Object.entries<readonly string[]>(g));
     const bare = groups.filter(([, c]) => !c.some((n) => SYNONYMS[n.replace(/_RecordType$/, "")]));
     expect(bare.map(([k]) => k)).toEqual([]);
   });

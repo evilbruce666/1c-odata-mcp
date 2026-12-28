@@ -33,7 +33,7 @@
     "start": "node dist/index.js",
     "dev": "tsc --watch",
     "probe": "node dist/scripts/probe-metadata.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.test.json",
     "test": "vitest run",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm run build && npm test",
     "test:watch": "vitest",
@@ -50,6 +50,7 @@
     "snapshot:metadata": "npm run build && node --env-file=.env dist/scripts/snapshot-metadata.js",
     "test:live:http": "npm run build && node --env-file=.env dist/scripts/live-http-write.js",
     "test:live:ut": "npm run build && node --env-file=.env dist/scripts/live-trade-write.js",
+    "package:check": "node scripts/package-check.mjs",
     "compat": "node scripts/compat.mjs",
     "contract:update": "node scripts/contract-update.mjs"
   },
@@ -88,7 +89,7 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "dependencies": {
     "@modelcontextprotocol/node": "^2.1.3",

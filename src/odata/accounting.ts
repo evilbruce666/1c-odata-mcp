@@ -4,6 +4,7 @@ import {
   defaultAccountCodes,
   type AccountDefault,
 } from "../config/accounting.js";
+import { reportGap } from "./gaps.js";
 import type { Connection } from "../context.js";
 import { fetchAll } from "./pagination.js";
 import { and, cmp, odataGuid, odataString, or } from "./query.js";
@@ -224,8 +225,8 @@ async function readParents(
           parent.set(guidKey(String(item["Ref_Key"])), guidKey(p));
           if (!seen.has(guidKey(p))) next.add(guidKey(p));
         }
-      } catch {
-        // без групп для этой пачки
+      } catch (e) {
+        reportGap("счета учёта подобраны без групп номенклатуры: 1С не ответила на их чтение", e);
       }
     todo = [...next];
   }
@@ -308,8 +309,9 @@ export async function nomenclatureAccountsByWarehouses(
         for (const k of chunk)
           try {
             take(k, await conn.client.getEntity(`${nomSet}(guid'${k}')${buildQuery({ select: fields })}`));
-          } catch {
-            // нет такого объекта — матчим без вида и групп
+          } catch (e) {
+            // Нет такого объекта — матчим без вида и групп; прочие сбои называем.
+            reportGap("счета учёта подобраны без вида и групп номенклатуры: 1С не ответила на их чтение", e);
           }
       }
     }
@@ -357,8 +359,9 @@ export async function nomenclatureAccountsByWarehouses(
         );
         whType =
           typeof w["ТипСклада"] === "string" && w["ТипСклада"] ? (w["ТипСклада"] as string) : undefined;
-      } catch {
-        // тип склада не прочитался — записи типа склада не подходят
+      } catch (e) {
+        // Записи типа склада тогда не подходят.
+        reportGap("счета учёта подобраны без типа склада: 1С не ответила на его чтение", e);
       }
 
     // Ссылки сравниваются без учёта регистра букв, скобок и пробелов по краям, как их сравнивает 1С.

@@ -12,7 +12,9 @@ function fixture() {
     DeletionMark: false,
     DataVersion: "v1",
   };
-  const getCollection = vi.fn(async () => ({ value: [row] }));
+  const getCollection = vi.fn<(path: string) => Promise<{ value: Array<typeof row> }>>(async () => ({
+    value: [row],
+  }));
   const conn = {
     cfg: { name: "test" },
     available: async () => new Set(["Catalog_Контрагенты"]),

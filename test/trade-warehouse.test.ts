@@ -76,7 +76,9 @@ function movesOf(set: string, doc: Record<string, unknown>): Record<string, unkn
         : set === "Document_ПеремещениеТоваров"
           ? [
               ["Expense", doc["СкладОтправитель_Key"]],
-              ...(doc["Статус"] === "Принято" ? ([["Receipt", doc["СкладПолучатель_Key"]]] as const) : []),
+              ...(doc["Статус"] === "Принято"
+                ? ([["Receipt", doc["СкладПолучатель_Key"]]] as Array<[string, unknown]>)
+                : []),
             ]
           : [];
   return sides.flatMap(([RecordType, Склад_Key]) =>

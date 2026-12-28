@@ -34,7 +34,7 @@ function fixture() {
     if (path.startsWith("Catalog_Валюты")) return { Code: "643" };
     return contract;
   });
-  const getCollection = vi.fn(async () => ({ value: [] as object[] }));
+  const getCollection = vi.fn<(path: string) => Promise<{ value: object[] }>>(async () => ({ value: [] }));
   const conn = {
     getMetadata: async () => ({ entities }),
     available: async () => new Set([CAT, REG, "Catalog_ДоговорыКонтрагентов", "Catalog_Валюты"]),

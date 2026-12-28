@@ -38,7 +38,7 @@ const TRANSIT = [
   },
 ];
 
-const CLIENT_ROWS = [
+const CLIENT_ROWS: Array<{ k: number; due: string; debt: number; pre: number; m?: number }> = [
   // Партнёр 1, организация 1: долг 100 просрочен 40 дней (на 2026-11-10), 50 — в срок; предоплата 20.
   // Менеджер объекта расчётов (1.1): у партнёра 1 — два менеджера, у партнёра 2 — второй.
   { k: 1, due: "2026-10-01T00:00:00", debt: 100, pre: 0, m: 1 },
@@ -71,7 +71,7 @@ function data(q: FakeQuery) {
         АналитикаУчетаПоПартнерам_Key: KEY(r.k),
         АналитикаУчетаПоПартнерам: KEYS.get(KEY(r.k)),
         ...(q.params.get("$expand")?.includes("ОбъектРасчетов")
-          ? { ОбъектРасчетов: { Менеджер_Key: uuid("9", r.m) } }
+          ? { ОбъектРасчетов: { Менеджер_Key: uuid("9", r.m!) } }
           : {}),
         ДатаПлановогоПогашения: r.due,
         ДолгРеглBalance: r.debt,
@@ -116,7 +116,7 @@ async function setup(withoutTradeRegisters = false) {
   await createServer(fake.ctx).connect(a);
   const client = new Client({ name: "t", version: "1" });
   await client.connect(b);
-  const call = async (name: string, args: object = {}) => {
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
     const r = (await client.callTool({ name, arguments: args })) as {
       isError?: boolean;
       structuredContent: Record<string, unknown>;

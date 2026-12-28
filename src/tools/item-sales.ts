@@ -1,4 +1,5 @@
 import { fetchAllForAggregation } from "../odata/aggregate.js";
+import { namesOrGap } from "../odata/gaps.js";
 import type { Connection } from "../context.js";
 import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -534,14 +535,14 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         ].filter(Boolean);
         const departmentNames =
           depSet && depRefs.length
-            ? await resolveNames(conn, depSet, depRefs).catch(() => new Map<string, string>())
+            ? await namesOrGap("подразделения", resolveNames(conn, depSet, depRefs))
             : new Map<string, string>();
         const managerRefs = [
           ...managerTotals.keys(),
           ...(managers ?? []).map((m) => m.replace(/[{}]/g, "").toLowerCase()),
         ].filter(Boolean);
         const managerNames = managerRefs.length
-          ? await resolveNames(conn, USERS, managerRefs).catch(() => new Map<string, string>())
+          ? await namesOrGap("менеджеры", resolveNames(conn, USERS, managerRefs))
           : new Map<string, string>();
         // Сотрудник без пользователя — название из справочника сотрудников.
         for (const [ref, name] of staff?.names ?? []) if (!managerNames.has(ref)) managerNames.set(ref, name);

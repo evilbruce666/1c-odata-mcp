@@ -430,6 +430,7 @@ describe("get_sales_register: без продаж своим организац�
       excludedOwnOrganizations: {
         quantity: number;
         revenue: number;
+        revenueExVat: number;
         counterparties: { ref: string; inn: string }[];
         organizationsWithoutInn?: number;
       };
@@ -443,7 +444,7 @@ describe("get_sales_register: без продаж своим организац�
       organizationsWithoutInn: 1,
     });
     expect(s.revenue + s.excludedOwnOrganizations.revenue).toBeCloseTo(base.revenue, 2);
-    const ex = s.excludedOwnOrganizations as { revenueExVat: number };
+    const ex = s.excludedOwnOrganizations;
     expect((s as unknown as { revenueExVat: number }).revenueExVat + ex.revenueExVat).toBeCloseTo(
       (base as unknown as { revenueExVat: number }).revenueExVat,
       2,
@@ -660,10 +661,11 @@ describe("1.1: маржа — себестоимость и валовая пр�
     expect([s["cost"], s["costExVat"]]).toEqual([976, 816]);
     expect(s["margin"]).toBeCloseTo(s["revenue"]! - 976, 2);
     expect(s["marginExVat"]).toBeCloseTo(s["revenueExVat"]! - 816, 2);
-    const i1 = s.items.find((i) => i.ref === I(1))!;
+    const i1 = s.items.find((i) => i.ref === I(1))! as SalesItem & Record<string, number>;
     expect([i1["cost"], i1["costExVat"]]).toEqual([8 * 61, 8 * 51]);
     expect(i1["margin"]).toBeCloseTo(i1["revenue"]! - 8 * 61, 2);
-    expect(s.byOperation.reduce((t, o) => t + o["margin"]!, 0)).toBeCloseTo(s["margin"]!, 2);
+    const ops = s.byOperation as Array<NonNullable<Sales["byOperation"]>[number] & Record<string, number>>;
+    expect(ops.reduce((t, o) => t + o["margin"]!, 0)).toBeCloseTo(s["margin"]!, 2);
     expect(String(s["note"])).toContain("cost и margin");
     // Ресурсы себестоимости — тем же запросом, без лишнего измерения.
     expect(

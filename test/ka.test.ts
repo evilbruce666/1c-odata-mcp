@@ -18,7 +18,10 @@ import { SNAPSHOT_REF as ID } from "./helpers/metadata-snapshot.js";
  */
 type Tool = {
   inputSchema: { safeParse: (v: unknown) => { success: boolean; data?: object; error?: unknown } };
-  handler: (a: object, e: object) => Promise<CallToolResult>;
+  handler: (
+    a: object,
+    e: object,
+  ) => Promise<CallToolResult & { structuredContent?: Record<string, unknown> }>;
 };
 function base(schema: FakeSchema = "ka26", options: Parameters<typeof fake1C>[1] = {}) {
   const fake = fake1C(

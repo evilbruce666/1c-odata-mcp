@@ -15,7 +15,7 @@ import { renderToolsReference } from "../src/mcp/tools-reference.js";
  * Если тест упал — `npm run manifest` и поправить числа в текстах.
  */
 const read = (path: string) => readFileSync(path, "utf8");
-const pkg = JSON.parse(read("package.json")) as { version: string; description: string };
+const pkg = JSON.parse(read("package.json")) as { name: string; version: string; description: string };
 const manifest = JSON.parse(read("manifest.json")) as {
   version: string;
   long_description: string;

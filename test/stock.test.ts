@@ -205,7 +205,7 @@ async function setup({
   const client = new Client({ name: "t", version: "1" });
   await client.connect(b);
   // Настоящий клиент: ответ проходит outputSchema.
-  const call = async (args: object = {}, name = "read.analytics.get_warehouse_stock") => {
+  const call = async (args: Record<string, unknown> = {}, name = "read.analytics.get_warehouse_stock") => {
     const r = (await client.callTool({ name, arguments: args })) as {
       isError?: boolean;
       structuredContent: Stock;
@@ -748,7 +748,7 @@ describe("1.1: get_inventory в УТ — количество и стоимос�
     await createServer(fake.ctx).connect(a);
     const client = new Client({ name: "t", version: "1" });
     await client.connect(b);
-    const call = async (args: object = {}) => {
+    const call = async (args: Record<string, unknown> = {}) => {
       const r = (await client.callTool({ name: "read.analytics.get_inventory", arguments: args })) as {
         isError?: boolean;
         structuredContent: Record<string, unknown> & { items: Array<Record<string, unknown>> };

@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { namesOrGap } from "../odata/gaps.js";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
 import { CATALOGS } from "../config/mapping.js";
@@ -146,7 +147,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
         ];
         const priceNames =
           priceRefs.length && (await conn.available()).has(PRICE_KINDS)
-            ? await resolveNames(conn, PRICE_KINDS, priceRefs).catch(() => new Map<string, string>())
+            ? await namesOrGap("виды цен", resolveNames(conn, PRICE_KINDS, priceRefs))
             : new Map<string, string>();
         const items = page.map((w) => {
           const name = w.retailPriceTypeRef ? priceNames.get(w.retailPriceTypeRef) : undefined;

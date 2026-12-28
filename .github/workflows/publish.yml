@@ -27,7 +27,9 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           cache: npm
       - run: npm ci
-      - run: npm test
+      # Тот же гейт, что в CI и локально, и сам пакет: тег может стоять на коммите, который CI не проверял.
+      - run: npm run check
+      - run: npm run package:check
       # prepublishOnly соберёт пакет и уберёт probe-скрипты; токен не передаётся
       - run: npm publish --access public
 

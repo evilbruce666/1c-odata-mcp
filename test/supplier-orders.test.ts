@@ -186,7 +186,7 @@ async function setup({
   const client = new Client({ name: "t", version: "1" });
   await client.connect(b);
   // Настоящий клиент: ответ проходит outputSchema.
-  const call = async (args: object = {}) => {
+  const call = async (args: Record<string, unknown> = {}) => {
     const r = (await client.callTool({ name: TOOL, arguments: args })) as {
       isError?: boolean;
       structuredContent: Orders;

@@ -1,4 +1,5 @@
 import { unfRetail } from "../odata/configuration.js";
+import { namesOrGap } from "../odata/gaps.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { USERS } from "../odata/users.js";
 import { buckets } from "../odata/sales-report.js";
@@ -197,7 +198,7 @@ export function registerPartnerSettlementTools(server: McpServer, ctx: ServerCon
           ...(managers ?? []).map((m) => m.replace(/[{}]/g, "").toLowerCase()),
         ].filter(Boolean);
         const managerNames = managerRefs.length
-          ? await resolveNames(conn, USERS, managerRefs).catch(() => new Map<string, string>())
+          ? await namesOrGap("менеджеры", resolveNames(conn, USERS, managerRefs))
           : new Map<string, string>();
 
         const byPartner = new Map<string, Totals>();

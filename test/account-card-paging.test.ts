@@ -243,13 +243,13 @@ describe("get_account_card: страницы, предел размера, гр�
       Сумма: i + 1,
       Содержание: "Реализация услуг покупателю с длинным описанием операции",
     }));
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       if (decodeURIComponent(url).includes("RecordsWithExtDimensions")) {
         const skip = Number(/\$skip=(\d+)/.exec(url)?.[1] ?? 0);
         const top = Number(/\$top=(\d+)/.exec(url)?.[1] ?? rows.length);
         return { value: rows.slice(skip, skip + top) as never[] };
       }
-      return realGet(url, ...rest);
+      return realGet(url);
     });
     const tools = (
       createServer(f.ctx) as unknown as {
@@ -371,10 +371,10 @@ describe("get_account_card: страницы, предел размера, гр�
       ExtDimensionDr1_Type: "StandardODATA.Catalog_ДоговорыКонтрагентов",
       Сумма: 1,
     }));
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) =>
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) =>
       decodeURIComponent(url).includes("RecordsWithExtDimensions")
         ? { value: rows as never[] }
-        : realGet(url, ...rest),
+        : realGet(url),
     );
     const tool = (
       createServer(f.ctx) as unknown as {
@@ -424,11 +424,11 @@ describe("get_account_card: субконто только с оборотами"
       ExtDimensionCr2_Type: T,
       Сумма: 100,
     }));
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       const u = decodeURIComponent(url);
       if (u.includes("RecordsWithExtDimensions")) return { value: rows as never[] };
       if (u.includes("/Balance")) return { value: [] };
-      return realGet(url, ...rest);
+      return realGet(url);
     });
     const chart = vi.spyOn(f.conn.client, "getEntity").mockImplementation(async () => {
       if (chartFails) throw new Error("сеть");
@@ -497,9 +497,9 @@ describe("get_payments_breakdown: groupBy month", () => {
   it("месяцы идут по порядку, а не по сумме", async () => {
     const f = fake1C();
     const realGet = f.conn.client.getCollection.bind(f.conn.client);
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       if (!decodeURIComponent(url).includes("Document_ПоступлениеНаРасчетныйСчет")) {
-        return /Document_/.test(decodeURIComponent(url)) ? { value: [] } : realGet(url, ...rest);
+        return /Document_/.test(decodeURIComponent(url)) ? { value: [] } : realGet(url);
       }
       return {
         value: [

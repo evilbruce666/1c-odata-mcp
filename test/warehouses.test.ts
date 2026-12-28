@@ -79,7 +79,7 @@ async function setup(schema: FakeSchema = "ut11") {
   await createServer(fake.ctx).connect(a);
   const client = new Client({ name: "t", version: "1" });
   await client.connect(b);
-  const call = async (args: object = {}) => {
+  const call = async (args: Record<string, unknown> = {}) => {
     const r = (await client.callTool({ name: "read.catalog.list_warehouses", arguments: args })) as {
       isError?: boolean;
       structuredContent: {

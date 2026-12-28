@@ -199,6 +199,13 @@ function setup(o: Fake1C = {}) {
       maxRows: 1000,
       analyticsMaxRows: 200_000,
       readOnly: false,
+      writeJournalDir: "",
+      writeOperationMarker: false,
+      maxConcurrentRequests: 0,
+      queueTimeoutMs: 30_000,
+      toolDeadlineMs: 0,
+      maxResponseChars: 45_000,
+      toolsProfile: "all",
     },
   );
   const ctx = { db: () => conn, databases: () => [] } as unknown as ServerContext;

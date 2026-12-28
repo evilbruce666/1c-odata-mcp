@@ -124,9 +124,9 @@ describe("большие ответы укладываются в норму, н
     }));
     // Как настоящая 1С: заказанная сортировка, поэтому первые N строк всегда одни и те же.
     docs.sort((a, b) => b.Date.localeCompare(a.Date) || a.Ref_Key.localeCompare(b.Ref_Key));
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       const u = decodeURIComponent(url);
-      if (!u.startsWith("Document_СписаниеСРасчетногоСчета")) return realGet(url, ...rest);
+      if (!u.startsWith("Document_СписаниеСРасчетногоСчета")) return realGet(url);
       const top = Number(/\$top=(\d+)/.exec(u)![1]);
       const skip = Number(/\$skip=(\d+)/.exec(u)?.[1] ?? 0);
       return { value: docs.slice(skip, skip + top) as never[] };
@@ -172,9 +172,9 @@ describe("большие ответы укладываются в норму, н
       НазначениеПлатежа: "договор поставки ".repeat(12),
     }));
     const realGet = f.conn.client.getCollection.bind(f.conn.client);
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       if (!decodeURIComponent(url).startsWith("Document_ПоступлениеНаРасчетныйСчет")) {
-        return /^Document_/.test(decodeURIComponent(url)) ? { value: [] } : realGet(url, ...rest);
+        return /^Document_/.test(decodeURIComponent(url)) ? { value: [] } : realGet(url);
       }
       const u = decodeURIComponent(url);
       const top = Number(/\$top=(\d+)/.exec(u)![1]);
@@ -205,11 +205,11 @@ describe("большие ответы укладываются в норму, н
       Сумма: 1,
     }));
     const realGet = f.conn.client.getCollection.bind(f.conn.client);
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       const u = decodeURIComponent(url);
       if (u.includes("RecordsWithExtDimensions")) return { value: rows as never[] };
       if (u.includes("/Balance")) return { value: [] };
-      return realGet(url, ...rest);
+      return realGet(url);
     });
     const { out, first } = await readAll(
       toolOf(f, "read.counterparty.get_reconciliation"),

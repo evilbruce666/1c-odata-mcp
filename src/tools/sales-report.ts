@@ -1,4 +1,5 @@
 import { unfRetail } from "../odata/configuration.js";
+import { namesOrGap } from "../odata/gaps.js";
 import { unfEmployeeUsers } from "../odata/item-sales.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -148,7 +149,7 @@ async function dimNames(
   const available = await conn.available();
   const values = (d: Dim) => [...new Set(page.flatMap((a) => (a.dims[d] ? [a.dims[d]!] : [])))];
   const out = new Map<Dim, Map<string, string>>();
-  const safe = (p: Promise<Map<string, string>>) => p.catch(() => new Map<string, string>());
+  const safe = (p: Promise<Map<string, string>>) => namesOrGap("разрезы отчёта", p);
   for (const d of dims) {
     const v = values(d);
     if (!v.length) continue;

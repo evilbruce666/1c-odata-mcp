@@ -128,7 +128,7 @@ const SEP = [
 
 async function tradeSetup(
   schema: FakeSchema = "ut11",
-  byStart?: (start: string) => object[],
+  byStart?: (start: string) => Record<string, unknown>[],
   env: Record<string, string> = {},
 ) {
   const seen: FakeQuery[] = [];

@@ -102,7 +102,7 @@ async function setup(balance: object[]) {
   const client = new Client({ name: "t", version: "1" });
   await client.connect(b);
   // Настоящий клиент: ответ проходит outputSchema.
-  const call = async (args: object = {}) => {
+  const call = async (args: Record<string, unknown> = {}) => {
     const r = (await client.callTool({ name: "read.analytics.get_inventory", arguments: args })) as {
       isError?: boolean;
       structuredContent: Record<string, never>;

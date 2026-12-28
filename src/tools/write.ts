@@ -1,4 +1,5 @@
 import { createUnfAdvanceReport, createUnfInvoice, verifyUnfDocMovements } from "./unf-docs.js";
+import { reportGap } from "../odata/gaps.js";
 import { versionCheck } from "../odata/version-context.js";
 import { documentTotal, round2, vatAmount, withVat } from "../odata/money.js";
 import { BARCODE_RE, barcodeOwners, barcodeRefusal, writeBarcode } from "./barcode-write.js";
@@ -1495,7 +1496,10 @@ export async function resolveOrgBankAccount(
     if (main) return main;
     // Подбор не удался — не критично: 1С подставит счёт организации по умолчанию. Из неполного
     // списка «первый по алфавиту» был бы случайным счётом, поэтому тогда не подставляем ничего.
-    const list = await orgBankAccounts(conn, orgKey).catch(() => undefined);
+    const list = await orgBankAccounts(conn, orgKey).catch((e: unknown) => {
+      reportGap("банковский счёт организации не подобран: 1С не ответила на чтение счетов", e);
+      return undefined;
+    });
     return list && !list.truncated ? list.accounts[0]?.ref : undefined;
   }
   // Ошибка чтения — не «счёта нет»: пусть дойдёт до пользователя как есть (#54).

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { createServer } from "../src/mcp/server.js";
 import { publicationHelp } from "../src/odata/publication.js";
@@ -116,21 +116,23 @@ describe("точная диагностика OData", () => {
   });
 });
 
+type FetchStub = (url: unknown, init?: unknown) => Promise<Response>;
+
 /**
  * health_check читает и организации базы: считаем только запросы схемы, остальные — пустой ответ мимо счётчика.
  */
 const metadataOnly =
-  (fetchMock: ReturnType<typeof vi.fn>) =>
+  (fetchMock: Mock<FetchStub>) =>
   (url: unknown, init?: unknown): Promise<Response> =>
     String(url).includes("$metadata")
-      ? (fetchMock(url, init) as Promise<Response>)
+      ? fetchMock(url, init)
       : Promise.resolve(new Response(JSON.stringify({ value: [] })));
 
 describe("health_check перечитывает общую схему", () => {
   it("делает один свежий запрос на вызов и обновляет schema/tools cache", async () => {
     const { ctx, conn } = fake1C();
     const fetchMock = vi
-      .fn()
+      .fn<FetchStub>()
       .mockResolvedValueOnce(response(WITHOUT_ENTITY))
       .mockResolvedValueOnce(response())
       .mockResolvedValueOnce(response(WITHOUT_ENTITY));
@@ -152,7 +154,7 @@ describe("health_check перечитывает общую схему", () => {
   it("сбой обновления не превращается в ok по старому кешу; следующее чтение восстанавливается", async () => {
     const { ctx, conn } = fake1C();
     const fetchMock = vi
-      .fn()
+      .fn<FetchStub>()
       .mockResolvedValueOnce(response())
       .mockResolvedValueOnce(denied(403))
       .mockResolvedValueOnce(response(WITHOUT_ENTITY));
@@ -169,7 +171,7 @@ describe("health_check перечитывает общую схему", () => {
     const old = new Promise<Response>((_resolve, reject) => {
       rejectOld = reject;
     });
-    const fetchMock = vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce(response());
+    const fetchMock = vi.fn<FetchStub>().mockReturnValueOnce(old).mockResolvedValueOnce(response());
     vi.stubGlobal("fetch", metadataOnly(fetchMock));
     const first = conn.getMetadata().catch(() => undefined);
     const result = await tools(ctx)["read.system.health_check"]!.handler({}, {});

@@ -37,7 +37,7 @@ describe("WriteOperationJournal", () => {
       return { Ref_Key: "ref-1", Code: "00001", Description: "do not persist" };
     });
     const restartedJournal = new WriteOperationJournal(roots[0]!, database, baseUrl);
-    const replayed = await restartedJournal.execute(
+    const replayed = await restartedJournal.execute<typeof created>(
       operationId,
       entitySet,
       payload,

@@ -1,15 +1,34 @@
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../../src/mcp/server.js";
+import type { ServerContext } from "../../src/context.js";
 import { fake1C, type FakeOptions, type FakeQuery } from "./fake-1c.js";
 
-type Result = { isError?: boolean; content?: unknown[]; structuredContent?: Record<string, unknown> };
-type Registered = {
-  inputSchema?: { parse: (a: unknown) => Record<string, unknown> };
-  handler: (a: Record<string, unknown>, e: unknown) => Promise<Result>;
-};
+export interface ToolResult {
+  isError?: boolean;
+  content?: Array<{ text: string }>;
+  structuredContent?: Record<string, unknown>;
+}
+
+/** Вызов настоящим клиентом MCP: вход проверяет схема инструмента, ответ — его outputSchema. */
+export async function callServer(
+  ctx: ServerContext,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await createServer(ctx).connect(a);
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(b);
+  try {
+    return (await client.callTool({ name, arguments: args })) as ToolResult;
+  } finally {
+    await client.close();
+  }
+}
 
 /**
- * Один вызов инструмента против поддельной 1С так же, как делает SDK (аргументы проходят схему). data — свои строки
- * объекта; queries — GET-запросы коллекций, дошедшие до данных.
+ * Один вызов инструмента против поддельной 1С. data — свои строки объекта; queries — GET-запросы коллекций, дошедшие
+ * до данных.
  */
 export async function callTool(
   name: string,
@@ -34,8 +53,6 @@ export async function callTool(
     const published = fake.conn.available.bind(fake.conn);
     fake.conn.available = async () => new Set([...(await published())].filter((n) => !hidden.includes(n)));
   }
-  const tool = (createServer(fake.ctx) as unknown as { _registeredTools: Record<string, Registered> })
-    ._registeredTools[name]!;
-  const result = await tool.handler(tool.inputSchema ? tool.inputSchema.parse(raw) : raw, {});
+  const result = await callServer(fake.ctx, name, raw);
   return { result, queries, fake, violations: fake.violations };
 }

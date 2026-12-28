@@ -138,7 +138,7 @@ describe("data_freshness: окно регламентных операций", (
   it("операций больше окна — об этом сказано, и список закрытий остаётся", async () => {
     const f = fake1C();
     const realGet = f.conn.client.getCollection.bind(f.conn.client);
-    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string, ...rest: never[]) => {
+    vi.spyOn(f.conn.client, "getCollection").mockImplementation(async (url: string) => {
       const u = decodeURIComponent(url);
       if (u.startsWith("Document_РегламентнаяОперация")) {
         return {
@@ -149,7 +149,7 @@ describe("data_freshness: окно регламентных операций", (
           })) as never[],
         };
       }
-      return u.startsWith("Document_") ? { value: [] } : realGet(url, ...rest);
+      return u.startsWith("Document_") ? { value: [] } : realGet(url);
     });
     const tool = toolsOf(f.ctx)["read.system.data_freshness"]!;
     const r = await tool.handler(tool.inputSchema.parse({}), {});

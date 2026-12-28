@@ -153,7 +153,7 @@ describe("перемещение в иерархии: move_to_folder и update_e
       vi.spyOn(t.conn.client, "getEntity").mockImplementation(async (path: string) => {
         if (decodeURIComponent(path).toLowerCase().includes(ITEM.toLowerCase()))
           throw new ODataError({ kind: "network", message: "обрыв" });
-        return read(path, undefined as never);
+        return read(path);
       });
       const r = await t.movers[i]!(ITEM, MARKED, true);
       expect(r.error).toBe(true);

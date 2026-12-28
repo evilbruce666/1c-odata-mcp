@@ -644,7 +644,15 @@ describe("реализация по заказу", () => {
   });
 
   it("характеристика не та, что в заказе, — отказ, а не «нет в заказе»", () => {
-    const order = { ref: ORDER, agreement: undefined, contract: undefined, rows: [orderRow(SHOE, C42, 1)] };
+    const order = {
+      ref: ORDER,
+      agreement: undefined,
+      contract: undefined,
+      settlement: undefined,
+      deal: undefined,
+      asInvoice: false,
+      rows: [orderRow(SHOE, C42, 1)],
+    };
     const row = { Номенклатура_Key: SHOE, Характеристика_Key: C43, Количество: 1 };
     expect(() => linkOrderRows([row], order)).toThrow(/как в заказе/);
     const given: SalesLine = { ...line(SHOE, C43), vatRate: "БезНДС" };

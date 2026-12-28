@@ -43,7 +43,7 @@ describe.each(SETS)("набор для маленького контекста: 
   });
 
   it("каждый инструмент проверен вживую в этой конфигурации (SUPPORT.md)", () => {
-    expect([...short].filter((n) => !support.get(n)?.[column].startsWith("вживую"))).toEqual([]);
+    expect([...short].filter((n) => !support.get(n)?.[column]!.startsWith("вживую"))).toEqual([]);
   });
 
   it("сценарии этой конфигурации доступны", () => {

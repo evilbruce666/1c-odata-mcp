@@ -1,4 +1,5 @@
 import type { Connection } from "../context.js";
+import { namesOrGap } from "./gaps.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { ODataError } from "./errors.js";
@@ -64,7 +65,7 @@ export async function departmentNames(
   const set = resolveEntity(DEPARTMENTS, await conn.available());
   const keys = [...new Set(refs)];
   if (!set || !keys.length) return new Map();
-  return resolveNames(conn, set, keys).catch(() => new Map<string, string>());
+  return namesOrGap("пользователи", resolveNames(conn, set, keys));
 }
 
 /**

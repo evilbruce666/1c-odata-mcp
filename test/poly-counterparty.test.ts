@@ -472,7 +472,7 @@ function expectedPayments(docs: Doc[], c: PayCase) {
     return c.direction === "both" || (c.direction === "in") === isIn;
   });
   const rows = docs
-    .filter((d) => sets.includes(d.set))
+    .filter((d) => (sets as string[]).includes(d.set))
     .filter((d) => d["Posted"] === true)
     .filter((d) => norm(d["Контрагент"]) === c.ref)
     .filter((d) => !c.organization || d["Организация_Key"] === c.organization)

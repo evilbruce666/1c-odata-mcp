@@ -38,7 +38,7 @@ async function client(schema: FakeSchema) {
   await createServer(f.ctx).connect(a);
   const c = new Client({ name: "t", version: "1" });
   await c.connect(b);
-  const call = async (name: string, args: object) => {
+  const call = async (name: string, args: Record<string, unknown>) => {
     const r = (await c.callTool({ name, arguments: args })) as {
       isError?: boolean;
       structuredContent: Record<string, unknown>;
@@ -60,7 +60,10 @@ describe("createCore: поле ответственного по схеме до
   ])("%s → %s, «Автор» не заполняется", async (set, field) => {
     const f = fake("ut11");
     const r = await withResponsible(U(1), () => op(() => createCore(f.conn, set, { Posted: false }, false)));
-    const payload = r.structuredContent?.["payload"] as Record<string, unknown>;
+    const payload = (r.structuredContent as Record<string, unknown> | undefined)?.["payload"] as Record<
+      string,
+      unknown
+    >;
     expect(payload[field]).toBe(U(1));
     expect(payload).not.toHaveProperty("Автор_Key");
   });
@@ -80,11 +83,15 @@ describe("createCore: поле ответственного по схеме до
     const plain = await op(() =>
       createCore(f.conn, "Document_РеализацияТоваровУслуг", { Posted: false }, false),
     );
-    expect(plain.structuredContent?.["payload"]).not.toHaveProperty("Менеджер_Key");
+    expect((plain.structuredContent as Record<string, unknown> | undefined)?.["payload"]).not.toHaveProperty(
+      "Менеджер_Key",
+    );
     const cat = await withResponsible(U(1), () =>
       op(() => createCore(f.conn, "Catalog_Контрагенты", { Description: "x" }, false)),
     );
-    expect(cat.structuredContent?.["payload"]).not.toHaveProperty("Ответственный_Key");
+    expect((cat.structuredContent as Record<string, unknown> | undefined)?.["payload"]).not.toHaveProperty(
+      "Ответственный_Key",
+    );
   });
 });
 
