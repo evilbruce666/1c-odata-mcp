@@ -141,6 +141,16 @@ describe("правка и копия: налог следует за суммо�
         { lines: [{ lineNumber: 1, fields: { Количество: 1, Сумма: 50 } }] },
       ),
     ).toEqual([[40, 10], 300]);
+    // Услуги комитентов: цикл сначала шёл только по товарам и услугам (ревью 1.8, второй раунд).
+    const agent = { ...zero, Контрагент_Key: g(5) };
+    const { result } = await callTool(
+      "write.document.copy_document",
+      { entitySet: SET, ref: g(9), date: "2026-12-01" },
+      (q) => doc(zero)(q)?.map((d) => ({ ...d, СуммаДокумента: 400, АгентскиеУслуги: [agent] })),
+    );
+    const payload = result.structuredContent!["payload"] as Row;
+    expect((payload["АгентскиеУслуги"] as Row[])[0]!["СуммаНДС"]).toBe(40);
+    expect(payload["СуммаДокумента"]).toBe(480);
     // Признак сменили этим же вызовом.
     expect(await copy(zero, { СуммаДокумента: 200 }, { fields: { СуммаВключаетНДС: true } })).toEqual([
       [33.33],

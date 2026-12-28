@@ -125,6 +125,10 @@ describe("скидка в счёте", () => {
         (await edit("write.document.update_document_lines", { lines }, INVOICE, "Товары", rows)).notes ?? "",
       );
     expect(await notes([withDiscount, { ...withDiscount, LineNumber: 2 }])).toContain("была скидка");
+    // Сумма не равна произведению и без полей скидки, как в реализации.
+    expect(
+      await notes([discounted, { ...plain, Номенклатура_Key: g(1), Номенклатура: g(1), LineNumber: 2 }]),
+    ).toContain("была скидка");
     expect(await notes([withDiscount])).not.toContain("была скидка");
   });
 

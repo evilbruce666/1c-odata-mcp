@@ -359,7 +359,7 @@ const sameAsSource = (l: GoodsLine): boolean =>
  * 28.12.2026).
  */
 const rowSum = (l: GoodsLine): number => {
-  const kept = Number(l.source?.["Сумма"]);
+  const kept = Number(l.source?.["Сумма"] ?? NaN);
   return sameAsSource(l) && Number.isFinite(kept) ? kept : lineSum(l);
 };
 
@@ -4817,8 +4817,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         }
         const next = inheritPreviousRows(lines, info.lines);
-        const lostDiscount = info.lines.some(
-          (l) => Number(l.source?.["СуммаСкидки"] ?? 0) && !next.some((n) => n.source === l.source),
+        // Своя сумма или скидка прежней строки, которую новая не унаследовала.
+        const lostSum = info.lines.some(
+          (l) =>
+            (Number(l.source?.["СуммаСкидки"] ?? 0) || rowSum(l) !== lineSum(l)) &&
+            !next.some((n) => n.source === l.source),
         );
         const built = await buildSectionRows(
           conn,
@@ -4845,9 +4848,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
           { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
           confirm,
-          lostDiscount
+          lostSum
             ? [
-                "У прежних строк была скидка, и в новых её нет: скидка сохраняется, только если номенклатура встречается в документе один раз. Проверьте суммы.",
+                "У прежних строк была скидка или сумма, не равная количеству × цене, и в новых её нет: она сохраняется, только если номенклатура встречается в документе один раз. Проверьте суммы; одну строку безопаснее менять через remove_document_line и add_document_line.",
               ]
             : undefined,
         );
@@ -5758,8 +5761,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Нулевой налог в образце — след старой ошибки (withVat): без пересчёта копия повторила бы его.
         let addedVat = 0;
-        for (const section of ["Товары", "Услуги"] as const) {
-          const rows = sectionRows(payload, section);
+        for (const section of ["Товары", "Услуги", AGENT_SECTION] as const) {
+          const rows = (payload[section] as Array<Record<string, unknown>> | undefined) ?? [];
           const fixed = withVat(rows, included);
           if (fixed.every((r, i) => r === rows[i])) continue;
           payload[section] = fixed;
