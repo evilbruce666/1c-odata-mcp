@@ -254,7 +254,7 @@ describe("создание организации", () => {
     m.fail({ match: (x, s) => x === "POST" && s === REGS, lost: false });
     const broken = await m.call(`${O}create_organization`, confirm);
     expect(broken.text).toContain("Записано: организация");
-    expect(broken.text).toContain("Не записано: регистрация в налоговой");
+    expect(broken.text).toContain("Не подтверждено: регистрация в налоговой");
 
     const n = base();
     const q = await n.call(`${O}create_organization`, LEGAL);
@@ -470,7 +470,7 @@ describe("банковский счёт организации", () => {
     const confirm = { ...a, confirm: true, operationId: p.sc["operationId"] };
     m.fail({ match: (x, s) => x === "PATCH" && s === ORGS, lost: false });
     expect((await m.call(`${O}create_bank_account`, confirm)).text).toContain(
-      "Не записано: признак основного",
+      "Не подтверждено: признак основного",
     );
     const done = await m.call(`${O}create_bank_account`, confirm);
     expect(done.isError, done.text).toBe(false);
@@ -522,7 +522,7 @@ describe("ответственные лица", () => {
     const confirm = { ...next, confirm: true, operationId: p.sc["operationId"] };
     m.fail({ match: (x, s) => x === "PATCH" && s === OFFICERS, lost: false });
     expect((await m.call(`${O}set_responsible_person`, confirm)).text).toContain(
-      "Не записано: дата окончания",
+      "Не подтверждено: дата окончания",
     );
     expect((await m.call(`${O}set_responsible_person`, confirm)).isError).toBe(false);
     expect(m.db[OFFICERS]).toHaveLength(2);

@@ -452,7 +452,7 @@ describe("create_deal", () => {
     const confirm = { ...args, confirm: true, operationId: p.sc["operationId"] };
     const r = await s.call(CREATE, confirm);
     expect(r.isError).toBe(false);
-    expect(r.text).toContain("первый этап не записан");
+    expect(r.text).toContain("первый этап не подтверждён");
     await s.call(CREATE, confirm);
     expect(s.rows(String(r.sc["ref"]))).toHaveLength(1);
     expect(s.db[DEALS]).toHaveLength(4);

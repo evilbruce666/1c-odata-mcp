@@ -1,3 +1,4 @@
+import { outcomeUnknown } from "./write-core.js";
 import { requirePublished } from "../odata/publication.js";
 import { round2, vatAmount } from "../odata/money.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
@@ -860,9 +861,7 @@ async function orderAsInvoice(
       });
       note = `${why} — такой и установлен.`;
     } catch (e) {
-      const unknown =
-        !(e instanceof ODataError) || ["timeout", "network", "parse", "unknown"].includes(e.kind);
-      note = unknown
+      note = outcomeUnknown(e)
         ? `${why}. Ответ 1С на смену статуса не получен: статус мог измениться. Перечитайте заказ перед проведением.`
         : `${why}, но установить его не удалось: поменяйте статус перед проведением (update_entity).`;
     }

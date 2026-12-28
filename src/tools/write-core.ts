@@ -19,7 +19,13 @@ import { NO_SETTLEMENT_KINDS } from "../odata/corr-account.js";
 import { ALIGN_HINT } from "../odata/existing-bank-settlement.js";
 import { ODataError } from "../odata/errors.js";
 import { currentResponsible, RESPONSIBLE_FIELDS } from "../odata/responsible-context.js";
-import { erpBase, ERP_NOTE, tradeNomenclatureSchema } from "../odata/configuration.js";
+import {
+  erpBase,
+  ERP_NOTE,
+  familyOf,
+  UNKNOWN_BASE_NOTE,
+  tradeNomenclatureSchema,
+} from "../odata/configuration.js";
 import { ok, fail } from "./_shared.js";
 import { tryPreviewView } from "./preview-view.js";
 import { writableHint } from "../config/env.js";
@@ -627,6 +633,8 @@ export async function createCore(
   }
   payload = await withOperationMarker(conn, entitySet, payload);
   if (await erpBase(conn)) allNotes.push(ERP_NOTE);
+  else if (entitySet.startsWith("Document_") && (await familyOf(conn)) === "unknown")
+    allNotes.push(UNKNOWN_BASE_NOTE);
   const extra = allNotes.length ? { notes: allNotes } : {};
   if (!confirm) {
     // Назначенная ссылка будущего объекта (1.1): интеграция сохраняет её до подтверждения и может сама найти объект.
@@ -918,5 +926,24 @@ export async function patchLinesOrPreview(
     entitySet,
     ref: updated["Ref_Key"] ?? guid,
     description: updated["Description"],
+  });
+}
+
+/** Запрос ушёл, а ответа нет или он непонятен: 1С могла выполнить запись, «не записано» было бы догадкой. */
+export const outcomeUnknown = (e: unknown): boolean =>
+  !(e instanceof ODataError) || ["timeout", "network", "parse", "server", "unknown"].includes(e.kind);
+
+/**
+ * Второй шаг операции (основной счёт, штрихкод, регистрация) не удался, первый записан. Инструмент с таким шагом
+ * помечен secondStep (traits.ts): повтор подтверждения идёт через него и доделывает недостающее. Без этого текста агент
+ * сделал бы новый предпросмотр и второй объект.
+ */
+export function unfinished(done: string, left: string, cause: unknown): never {
+  throw new ODataError({
+    kind: cause instanceof ODataError ? cause.kind : "unknown",
+    message:
+      `Записано: ${done}. ${outcomeUnknown(cause) ? "Не подтверждено" : "Не записано"}: ${left} — ` +
+      `${cause instanceof Error ? cause.message : String(cause)}. Повторите подтверждение с тем же operationId и ` +
+      "аргументами: записанное не задвоится, остальное допишется. Новый предпросмотр не делайте.",
   });
 }

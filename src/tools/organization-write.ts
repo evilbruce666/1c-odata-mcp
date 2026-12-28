@@ -1,3 +1,4 @@
+import { unfinished } from "./write-core.js";
 import { traits } from "./traits.js";
 import { createHash } from "node:crypto";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
@@ -117,16 +118,6 @@ async function patchEntity(
 ): Promise<void> {
   await conn.client.patch(`${set}(${odataGuid(refGuid(ref))})?$format=json`, fields);
   sent.push({ what, set, ref, sent: fields });
-}
-
-/** Вторая запись не удалась, первая есть: без этого текста агент сделал бы новый предпросмотр и второй объект. */
-function unfinished(done: string, left: string, cause: unknown): never {
-  throw new ODataError({
-    kind: cause instanceof ODataError ? cause.kind : "unknown",
-    message:
-      `Записано: ${done}. Не записано: ${left} — ${errorText(cause)}. Повторите подтверждение с тем же operationId и ` +
-      "аргументами: записанное не задвоится, остальное допишется. Новый предпросмотр не делайте.",
-  });
 }
 
 // ─── Реквизиты ───

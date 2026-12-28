@@ -1,3 +1,4 @@
+import { outcomeUnknown, unfinished } from "./write-core.js";
 import { traits } from "./traits.js";
 import {
   stripForCopy,
@@ -2110,14 +2111,7 @@ async function createSubordinate(
     try {
       await conn.client.patch(`${main.ownerSet}(guid'${g}')?$format=json`, { [main.field]: ref });
     } catch (e) {
-      // Объект уже создан: без этого текста агент сделал бы новый предпросмотр и второй объект (ревью 1.1).
-      const why = e instanceof Error ? e.message : String(e);
-      throw new ODataError({
-        kind: e instanceof ODataError ? e.kind : "unknown",
-        message:
-          `Объект создан (${set}, ${ref}), но основным у владельца не стал: ${why}. Повторите подтверждение с тем же ` +
-          "operationId и аргументами — объект не задвоится, а владельцу поставится эта ссылка. Новый предпросмотр не делайте.",
-      });
+      unfinished(`объект (${set}, ${ref})`, "признак основного у владельца", e);
     }
   }
   return ok({
@@ -2782,14 +2776,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             ],
           });
         } catch (e) {
-          // Позиция уже создана: без этого текста агент сделал бы новый предпросмотр и вторую позицию.
-          throw new ODataError({
-            kind: e instanceof ODataError ? e.kind : "unknown",
-            message:
-              `Номенклатура создана (${ref}), но штрихкод ${barcode} не записан: ${e instanceof Error ? e.message : String(e)}. ` +
-              "Повторите подтверждение с тем же operationId и аргументами — позиция не задвоится, а штрихкод запишется. " +
-              "Новый предпросмотр не делайте.",
-          });
+          unfinished(`номенклатура (${ref})`, `штрихкод ${barcode}`, e);
         }
         async function createNomenclatureCore() {
           const parentRef = await folderRefOf(conn, set, folder);
@@ -3699,7 +3686,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             throw new ODataError({
               kind: e instanceof ODataError ? e.kind : "unknown",
               message:
-                `${Object.keys(fields).length ? "Поля позиции изменены, но ш" : "Ш"}трихкод ${barcode} не записан: ` +
+                `${Object.keys(fields).length ? "Поля позиции изменены, но ш" : "Ш"}трихкод ${barcode} ${outcomeUnknown(e) ? "не подтверждён" : "не записан"}: ` +
                 `${e instanceof Error ? e.message : String(e)}. Повторите тот же вызов — изменённые поля останутся, штрихкод запишется.`,
             });
           }

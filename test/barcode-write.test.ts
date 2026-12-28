@@ -145,7 +145,7 @@ describe("штрихкод при создании позиции", () => {
     const args = { ...retailItem, barcode: BC, confirm: true, operationId: preview.sc["operationId"] };
     const first = await s.call(CREATE, args);
     expect(first.isError).toBe(true);
-    expect(first.text).toContain("Номенклатура создана");
+    expect(first.text).toContain("Записано: номенклатура");
     expect(first.text).toContain("тем же operationId");
     const second = await s.call(CREATE, args);
     expect(second.isError, second.text.slice(0, 400)).toBeFalsy();

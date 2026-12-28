@@ -211,3 +211,41 @@ export async function tradeNomenclatureSchema(conn: Connection, set: string): Pr
   const props = (await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name) ?? [];
   return props.includes("ВидНоменклатуры_Key") && props.includes("ЕдиницаИзмерения_Key");
 }
+
+/** Документ собирается по правилам Бухгалтерии 3.0, а база ею не узнана. */
+export const UNKNOWN_BASE_NOTE =
+  "Конфигурация базы не узнана: документ собран по правилам Бухгалтерии 3.0. Сверьте предпросмотр, в первый раз лучше " +
+  "на копии базы. Если это Бухгалтерия, добавьте в «Состав OData» банковские документы — по ним она узнаётся.";
+
+/** Семейство конфигурации: как устроены документы и справочники базы. */
+export type Family = "accounting" | "trade" | "tradeAccounting" | "unf" | "unknown";
+
+const families = new WeakMap<object, Family>();
+
+/**
+ * Семейство базы одним словом, для нового кода: один признак вместо сочетания предикатов выше. Считается один раз на
+ * схему ($metadata). accounting — по положительному признаку: регистр бухгалтерии и документы Бухгалтерии 3.0, а не «всё,
+ * что не узнано»; незнакомая база — unknown.
+ */
+export async function familyOf(conn: Connection): Promise<Family> {
+  const { entities } = await conn.getMetadata();
+  let family = families.get(entities);
+  if (!family) {
+    if (await unfRetail(conn)) family = "unf";
+    else if (await tradeWithAccounting(conn)) family = "tradeAccounting";
+    else if (await looksLikeTrade(conn)) family = "trade";
+    else
+      family =
+        !(await withoutAccounting(conn)) && ACCOUNTING_MARKERS.some((m) => entities.has(m))
+          ? "accounting"
+          : "unknown";
+    families.set(entities, family);
+  }
+  return family;
+}
+/** Документы Бухгалтерии 3.0, которых нет в УТ, КА и УНФ: банк и регламентные операции. */
+const ACCOUNTING_MARKERS = [
+  "Document_ПоступлениеНаРасчетныйСчет",
+  "Document_СписаниеСРасчетногоСчета",
+  "Document_РегламентнаяОперация",
+] as const;

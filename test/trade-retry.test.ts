@@ -651,7 +651,7 @@ describe("1.1: повтор создания с makeMain — владелец п
     const p = await w.call(BT, args);
     const op = p.sc.operationId as string;
     const c1 = await w.call(BT, { ...args, confirm: true, operationId: op });
-    expect(c1.text).toContain("Объект создан");
+    expect(c1.text).toContain("Записано: объект");
     expect(c1.text).toContain("Новый предпросмотр не делайте");
     const file = journalFile(w.dir, op);
     const entry = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;

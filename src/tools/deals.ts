@@ -1,3 +1,4 @@
+import { outcomeUnknown } from "./write-core.js";
 import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -538,8 +539,8 @@ async function createDeal(conn: Connection, a: CreateDeal): Promise<CallToolResu
       ...sc,
       notes: [
         ...((sc["notes"] as string[] | undefined) ?? []),
-        `Сделка создана, но первый этап не записан (${e instanceof Error ? e.message : String(e)}). ` +
-          `Поставьте его: write.crm.move_deal, stage «${first.name}».`,
+        `Сделка создана, но первый этап ${outcomeUnknown(e) ? "не подтверждён" : "не записан"} (${e instanceof Error ? e.message : String(e)}). ` +
+          `Повторите подтверждение с тем же operationId или поставьте его: write.crm.move_deal, stage «${first.name}».`,
       ],
     });
   }
