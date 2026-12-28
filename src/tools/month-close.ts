@@ -116,6 +116,8 @@ async function checkClosing(
   earlier: CheckResult;
   closedOrgs: Set<string>;
   closedAt: Map<string, string>;
+  /** Выполненные за месяц операции; undefined — в этой базе они не читаются. */
+  kinds?: ReadonlySet<string>;
 }> {
   const title = "Закрытие месяца";
   const earlierTitle = "Предыдущие месяцы года";
@@ -169,6 +171,8 @@ async function checkClosing(
   const failedItems: Record<string, unknown>[] = [];
   const earlierItems: Record<string, unknown>[] = [];
   const doneKinds: Record<string, unknown>[] = [];
+  /** Выполненные операции месяца — и тогда, когда рядом есть операция с ошибкой. */
+  const kinds = new Set<string>();
 
   for (const org of orgRefs) {
     const forOrg = ops.filter((o) => o.org === org || (!o.org && orgRefs.length === 1));
@@ -177,6 +181,7 @@ async function checkClosing(
     else notClosed.push({ organization: orgName(org) });
     for (const f of cur.failed)
       failedItems.push({ organization: orgName(org), operation: f.kind, state: f.state });
+    for (const k of cur.kinds) kinds.add(k);
     if (cur.kinds.length) {
       const key = forOrg.find((o) => o.month === month && o.kind === KEY_CLOSING_OPERATION);
       const at = createdAt(key?.ref);
@@ -251,7 +256,7 @@ async function checkClosing(
             ? "Январь — предыдущих месяцев в году нет."
             : "Все предыдущие месяцы года закрыты.",
       };
-  return { result, earlier, closedOrgs, closedAt };
+  return { result, earlier, closedOrgs, closedAt, kinds };
 }
 
 // ─── 2. Непроведённые документы ──────────────────────────────────────────────
@@ -806,7 +811,10 @@ async function checkLateDocuments(
 
 const ASSET_ACCOUNTS = ["01", "04"];
 
-function checkDepreciation(snap: BalanceSnapshot, closingKinds: ReadonlySet<string>): CheckResult {
+function checkDepreciation(
+  snap: BalanceSnapshot,
+  closingKinds: ReadonlySet<string> | undefined,
+): CheckResult {
   const title = "Амортизация";
   // Счета выбытия (01.09, 04.09) — не объекты на балансе.
   const net = netByTopCode(snap, ASSET_ACCOUNTS, (a) => /^0[14]\.09/.test(a.code));
@@ -819,9 +827,16 @@ function checkDepreciation(snap: BalanceSnapshot, closingKinds: ReadonlySet<stri
       message: "Основных средств и НМА на балансе нет.",
     };
   }
+  if (!closingKinds)
+    return {
+      id: "depreciation",
+      title,
+      status: "skipped",
+      message: "Регламентные операции в этой базе не читаются — начислена ли амортизация, не проверить.",
+    };
   const has = (re: RegExp) => [...closingKinds].some((k) => re.test(k));
   const missing = [
-    assets.includes("01") && !has(/Амортизац(?!.*НМА)/) ? "основных средств (01)" : "",
+    assets.includes("01") && !has(/Амортизац(?!.*НМА)/) ? "основные средства (01)" : "",
     assets.includes("04") && !has(/Амортизац.*НМА/) ? "НМА (04)" : "",
   ].filter(Boolean);
   return missing.length
@@ -830,7 +845,7 @@ function checkDepreciation(snap: BalanceSnapshot, closingKinds: ReadonlySet<stri
         title,
         status: "warning",
         message:
-          `На балансе есть ${missing.join(" и ")}, а операции начисления амортизации за месяц нет. ` +
+          `На балансе числятся ${missing.join(" и ")}, а операции начисления амортизации за месяц нет. ` +
           "Если объекты не амортизируются (земля, полностью самортизированы) — всё в порядке.",
       }
     : { id: "depreciation", title, status: "ok", message: "Амортизация за месяц начислена." };
@@ -1020,11 +1035,6 @@ export function registerMonthCloseTools(server: McpServer, ctx: ServerContext): 
         }
         const closed = closing.result.status === "ok";
         const afterClose = checkAfterClose(snap, closed);
-        const closingKinds = new Set(
-          (closing.result.items ?? []).flatMap((i) =>
-            Array.isArray(i["operations"]) ? (i["operations"] as string[]) : [],
-          ),
-        );
         const checks: CheckResult[] = [
           closing.result,
           closing.earlier,
@@ -1032,7 +1042,7 @@ export function registerMonthCloseTools(server: McpServer, ctx: ServerContext): 
           await checkRedBalances(conn, snap),
           afterClose,
           await checkLateDocuments(conn, bounds, org?.ref, closing.closedAt, afterClose, orgs),
-          checkDepreciation(snap, closingKinds),
+          checkDepreciation(snap, closing.kinds),
           await checkVatInvoices(conn, bounds, org?.ref),
         ];
         const count = (s: CheckStatus) => checks.filter((c) => c.status === s).length;
