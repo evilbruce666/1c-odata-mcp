@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -146,6 +147,7 @@ export function registerSupplierOrdersTools(server: McpServer, ctx: ServerContex
     "read.analytics.get_open_supplier_orders",
     {
       title: "Незакрытые заказы поставщикам (УТ 11, КА 2, ERP 2, Розница 3.0)",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Что заказано у поставщиков и ещё не поступило, по строкам заказов (Управление торговлей 11, КА 2, ERP 2; в Рознице 3.0 и УНФ — " +
         "остаток регистра «Заказы поставщикам», заказано и сумма — из строк заказа, partner — контрагент; проверено на " +
@@ -192,6 +194,7 @@ export function registerSupplierOrdersTools(server: McpServer, ctx: ServerContex
     "read.analytics.get_open_customer_orders",
     {
       title: "Незакрытые заказы клиентов (УТ 11, КА 2, ERP 2, Розница 3.0)",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Что клиенты заказали и ещё не отгружено, по строкам заказов. Управление торговлей, КА, ERP — регистр «Распоряжения " +
         "на отгрузку и возврат»: заказано минус отгружено любым документом, а не статус заказа (он остаётся «К обеспечению» и " +

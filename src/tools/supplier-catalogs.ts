@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -266,6 +267,7 @@ export function registerSupplierCatalogTools(server: McpServer, ctx: ServerConte
     "write.catalog.create_customs_declaration",
     {
       title: "Создать номер ГТД",
+      _meta: traits({ write: "create" }),
       description:
         "Заводит номер таможенной декларации в справочнике «Номера ГТД» — для строки поступления импортного товара " +
         "(write.purchase.create_purchase, параметр customsDeclaration). number — «10702070/171226/0000001» или с " +
@@ -297,6 +299,7 @@ export function registerSupplierCatalogTools(server: McpServer, ctx: ServerConte
     "write.catalog.create_characteristic",
     {
       title: "Создать характеристику номенклатуры",
+      _meta: traits({ write: "create" }),
       description:
         "Заводит характеристику позиции (размер, цвет) — для строки документа (параметр characteristicRef). У позиции " +
         "должен вестись учёт по характеристикам, иначе отказ с причиной; такая характеристика уже есть — отказ со " +

@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { fetchAllForAggregation } from "../odata/aggregate.js";
 import { namesOrGap } from "../odata/gaps.js";
 import type { Connection } from "../context.js";
@@ -70,6 +71,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
     "read.analytics.get_sales_register",
     {
       title: "Продажи по номенклатуре (УТ 11, КА 2, ERP 2, Розница 3.0)",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Продажи товаров в штуках за период по регистру «Выручка и себестоимость продаж» (УТ 11, КА 2, ERP 2; в Рознице " +
         "3.0 и УНФ — регистр «Продажи»: отчёты о розничных продажах, накладные, возвраты; склады — структурные единицы, " +

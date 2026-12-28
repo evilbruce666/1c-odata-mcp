@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { createHash } from "node:crypto";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -837,6 +838,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
     "write.organization.create_organization",
     {
       title: "Создать организацию (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create", secondStep: true }),
       description:
         "Заводит свою организацию или ИП вместе с регистрацией в налоговой, кодами и контактами. Контрагента создаёт " +
         "write.counterparty.create_counterparty. Для ИП сначала создайте физлицо (write.catalog.create_person). Реквизиты " +
@@ -862,6 +864,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
     "write.organization.update_organization",
     {
       title: "Изменить организацию (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Меняет реквизиты, коды и контакты своей организации; непереданное не трогает. Контакт заменяется только того же " +
         "вида. КПП, налоговая, ОКТМО и дата учёта меняются и в регистрации в налоговой, а если её нет, она создаётся. " +
@@ -884,6 +887,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
     "write.organization.create_bank_account",
     {
       title: "Создать банковский счёт организации (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create", destructive: true, secondStep: true }),
       description:
         "Заводит расчётный счёт своей организации; счёт контрагента — write.counterparty.create_bank_account. Ключ счёта " +
         "проверяется по БИК, тот же номер у организации — отказ. Нет банка в классификаторе — отказ с вариантами. По " +
@@ -910,6 +914,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
     "write.organization.update_bank_account",
     {
       title: "Изменить банковский счёт организации (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Привязывает счёт к банку из классификатора (передайте bik — например, после загрузки классификатора), делает его " +
         "основным, закрывает или переименовывает. Номер счёта не меняется: для другого номера создайте новый счёт. По " +
@@ -935,6 +940,7 @@ export function registerOrganizationWriteTools(server: McpServer, ctx: ServerCon
     "write.organization.set_responsible_person",
     {
       title: "Назначить ответственное лицо организации (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create", destructive: true, secondStep: true }),
       description:
         "Назначает руководителя, главного бухгалтера или кассира с даты: их подписи 1С ставит в печатные формы. Роль " +
         "занята — отказ с именем действующего; смена — с replace=true, прежнему ставится дата окончания. По умолчанию " +

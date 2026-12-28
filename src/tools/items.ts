@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -142,6 +143,7 @@ export function registerItemTools(server: McpServer, ctx: ServerContext): void {
     "read.catalog.list_items",
     {
       title: "Номенклатура",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Список номенклатуры справочника — все позиции, в том числе без остатка и продаж (get_warehouse_stock, " +
         "get_sales_register и get_inventory показывают только позиции с движением). Поля: ref (Ref_Key — как ref в " +

@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import {
   stripForCopy,
   patchLinesOrPreview,
@@ -2165,6 +2166,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.operation.status",
     {
       title: "Статус операции записи",
+      _meta: traits({ write: "none" }),
       description:
         "Состояние операции записи по operationId из предпросмотра. После потери ответа созданный объект " +
         "сверяется по назначенной ссылке (старые операции — по метке), строки документа — по числу строк, " +
@@ -2434,6 +2436,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.counterparty.create_counterparty",
     {
       title: "Создать контрагента",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт нового контрагента в справочнике. ПО УМОЛЧАНИЮ это предпросмотр (dry-run) — " +
         "сначала покажите пользователю, что будет создано, и только после явного согласия " +
@@ -2546,6 +2549,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.counterparty.create_partner",
     {
       title: "Создать партнёра (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create" }),
       description:
         "Партнёр — бизнес-сущность Управления торговлей, КА и ERP, которой принадлежат контрагенты (юрлица), договоры, " +
         "соглашения и контактные лица; в Бухгалтерии партнёров нет. Отношения (relations) НЕ выбирайте сами — уточните " +
@@ -2579,6 +2583,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.entity.mark_for_deletion",
     {
       title: "Пометить на удаление",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Ставит/снимает пометку на удаление у объекта (как в 1С) — мягкое удаление, " +
         "физически данные не стираются. По умолчанию предпросмотр (dry-run); для применения " +
@@ -2654,6 +2659,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.catalog.create_nomenclature",
     {
       title: "Создать номенклатуру",
+      _meta: traits({ write: "create", secondStep: (a) => typeof a.barcode === "string" }),
       description:
         "Создаёт новую позицию номенклатуры (товар/услуга). ПО УМОЛЧАНИЮ предпросмотр (dry-run): " +
         "покажите пользователю payload и только после согласия повторите с confirm=true и operationId из этого ответа. " +
@@ -2825,6 +2831,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.catalog.create_contract",
     {
       title: "Создать договор",
+      _meta: traits({ write: "create" }),
       description:
         "Заводит договор контрагента (подчинённый справочник): владелец — контрагент, " +
         "организация, ВИД договора, номер/дата, валюта/тип цен и (опц.) руководитель/подписант. " +
@@ -2969,6 +2976,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.catalog.create_agreement",
     {
       title: "Создать соглашение (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create" }),
       description:
         "Соглашение с клиентом или поставщиком — условия продаж и закупок в Управлении торговлей, КА и ERP (в " +
         "Бухгалтерии соглашений нет). Партнёр берётся из контрагента. Сторону (side) НЕ выбирайте сами — уточните у " +
@@ -3246,6 +3254,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.sales.create_invoice",
     {
       title: "Создать счёт покупателю",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт счёт на оплату покупателю (документ) с табличной частью «Товары». " +
         "Документ создаётся НЕПРОВЕДЁННЫМ (черновик) — провести можно вручную в 1С или инструментом post_document. " +
@@ -3343,6 +3352,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.document.post_document",
     {
       title: "Провести / отменить проведение документа",
+      _meta: traits({ write: "once", destructive: true }),
       description:
         "Проводит документ (влияет на учёт) или отменяет проведение. По умолчанию предпросмотр (dry-run); " +
         "применение — при confirm=true. Для повторного проведения Posted=true задайте repost=true, post=true и " +
@@ -3488,6 +3498,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.entity.update_entity",
     {
       title: "Изменить объект (общий)",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Изменяет произвольные поля объекта 1С через PATCH по Ref_Key. Имена полей — технические " +
         '(узнать через describe_entity), напр. {"ИНН":"7701234567"}. По умолчанию предпросмотр (dry-run); ' +
@@ -3548,6 +3559,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.counterparty.update_counterparty",
     {
       title: "Изменить контрагента",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Изменяет реквизиты контрагента по Ref_Key (наименование/ИНН/КПП/полное имя). " +
         "По умолчанию предпросмотр (dry-run); применение — при confirm=true. Указывайте только меняемые поля." +
@@ -3626,6 +3638,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.catalog.update_nomenclature",
     {
       title: "Изменить номенклатуру",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Изменяет реквизиты номенклатуры по Ref_Key (наименование/полное имя/артикул). " +
         "По умолчанию предпросмотр (dry-run); применение — при confirm=true. Указывайте только меняемые поля." +
@@ -3775,6 +3788,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.purchase.create_purchase",
     {
       title: "Создать поступление от поставщика",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Поступление товаров и услуг» (закупка у поставщика): товары — lines (табличная часть «Товары», Дт 41/19 Кт 60), " +
         "услуги в Бухгалтерии — services (аренда, связь, юристы: «Услуги», Дт счёт затрат Кт 60, счёт затрат expenseAccount и статья costItem обязательны). " +
@@ -3947,6 +3961,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_requisition",
     {
       title: "Создать требование-накладную (материалы на затраты)",
+      _meta: traits({ write: "create" }),
       description:
         "Бухгалтерия: «Требование-накладная», вид операции «Использование материалов» — списание материалов со склада " +
         "на затраты. Счёт затрат expenseAccount и статья costItem — на весь документ (в шапке и строках, как заполняет " +
@@ -4133,6 +4148,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_advance_report",
     {
       title: "Создать авансовый отчёт",
+      _meta: traits({ write: "create" }),
       description:
         "Бухгалтерия: «Авансовый отчёт» подотчётного лица — расходы по чекам и квитанциям (вкладка «Прочее», вид " +
         "операции «Покупка, оплата, прочее»). Строка — документ расхода (вид, номер, дата), содержание, сумма, счёт " +
@@ -4360,6 +4376,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.purchase.create_supplier_invoice",
     {
       title: "Зарегистрировать счёт от поставщика",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Счёт на оплату поставщика» — регистрирует входящий счёт-основание для оплаты " +
         "(подходит для предоплаты, когда товар ещё не пришёл). Проводок НЕ делает (счёт не проводится), " +
@@ -4459,6 +4476,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_payout_order",
     {
       title: "Создать платёжное поручение (исходящее) контрагенту",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Платёжное поручение» — исходящую выплату контрагенту (напр. оплата " +
         "по агентскому договору / услугам, зеркало платёжки, уже ушедшей в банк). Документ ВСЕГДА " +
@@ -4629,6 +4647,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.sales.create_shipment",
     {
       title: "Создать реализацию покупателю",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Реализация товаров и услуг» (отгрузка покупателю) с табличной частью «Товары». " +
         "Документ НЕПРОВЕДЁННЫЙ; провести — вручную в 1С или post_document (тогда 1С сформирует проводки Дт 62 Кт 90, Дт 90 Кт 41 и др.; счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
@@ -4719,6 +4738,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.document.update_document_lines",
     {
       title: "Изменить строки документа",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Заменяет табличную часть «Товары» существующего документа новым набором строк и пересчитывает сумму. " +
         "В Рознице и УНФ — отказ: строки меняют по одной (remove_document_line, add_document_line). " +
@@ -4858,6 +4878,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       name,
       {
         title,
+        _meta: traits({
+          write: "create",
+          // Статус заказа в режиме «заказ как счёт» меняется после создания.
+          ...(kind === "customerOrder" ? { secondStep: true } : {}),
+        }),
         description:
           `Управление торговлей (и КА, ERP): создаёт «Заказ ${what}» со строками товаров, складом и соглашением. По умолчанию ` +
           `статус «${kind === "customerOrder" ? "К обеспечению" : "Не согласован"}» (status — иначе). Хозяйственные операции: ` +
@@ -4938,6 +4963,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_return_from_customer",
     {
       title: "Создать возврат товаров от покупателя",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Возврат товаров от покупателя» с табличной частью «Товары». НЕПРОВЕДЁННЫЙ; " +
         "провести — post_document (проводки сторнируют реализацию: Дт 90.02 Кт 41, Дт 62 Кт 90.01 со знаком минус; счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
@@ -5029,6 +5055,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_return_to_supplier",
     {
       title: "Создать возврат товаров поставщику",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Возврат товаров поставщику» с табличной частью «Товары». НЕПРОВЕДЁННЫЙ; " +
         "провести — post_document (проводки сторнируют поступление: Дт 60 Кт 41/19; счёт расчётов — по настройке договора, источник виден в предпросмотре). dry-run/confirm. " +
@@ -5105,6 +5132,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_transfer",
     {
       title: "Создать перемещение товаров",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Перемещение товаров» между складами. НЕПРОВЕДЁННЫЙ; провести — post_document " +
         "(проводки Дт 41(склад-получатель) Кт 41(склад-отправитель)). dry-run/confirm. В Управлении торговлей — " +
@@ -5185,6 +5213,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_surplus",
     {
       title: "Создать оприходование товаров",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Оприходование товаров» (излишки). НЕПРОВЕДЁННЫЙ; провести — post_document " +
         "(проводки Дт 41 Кт 91.01). Можно указать документ-основание — инвентаризацию. dry-run/confirm. В " +
@@ -5302,6 +5331,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_writeoff",
     {
       title: "Создать списание товаров",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Списание товаров» (недостача/порча). НЕПРОВЕДЁННЫЙ; провести — post_document " +
         "(проводки Дт 94 Кт 41). Можно указать документ-основание — инвентаризацию. dry-run/confirm. В " +
@@ -5401,6 +5431,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.warehouse.create_inventory",
     {
       title: "Создать инвентаризацию товаров",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Инвентаризация товаров на складе» (сверка факт/учёт). Документ НЕ проводится " +
         "(движений не делает) — служит основанием для оприходования/списания. dry-run/confirm. " +
@@ -5511,6 +5542,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.document.add_document_line",
     {
       title: "Добавить строку в документ",
+      _meta: traits({ write: "once" }),
       description:
         "Добавляет одну позицию в табличную часть «Товары» существующего НЕПРОВЕДЁННОГО документа " +
         "(счёт/поступление/реализация), сохраняя прежние строки со всеми их реквизитами " +
@@ -5582,6 +5614,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.document.copy_document",
     {
       title: "Скопировать документ",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт новый документ по образцу существующего: читает его целиком и записывает копию " +
         "со ВСЕМИ реквизитами — содержание строк, счета учёта, банковский счёт, ответственный, " +
@@ -5735,6 +5768,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.document.remove_document_line",
     {
       title: "Удалить строку документа",
+      _meta: traits({ write: "once", destructive: true }),
       description:
         "Удаляет строку (по номеру LineNumber, начиная с 1) из табличной части «Товары» существующего " +
         "НЕПРОВЕДЁННОГО документа. Нельзя удалить последнюю строку. dry-run/confirm.",
@@ -5814,6 +5848,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.sales.create_act",
     {
       title: "Создать акт (реализация услуг)",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Реализация (акт, накладная)» с табличной частью УСЛУГИ (без склада/остатков). " +
         "Документ НЕПРОВЕДЁННЫЙ; проводки при проведении Дт 62 Кт 90.01 (без 41; счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
@@ -5981,6 +6016,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.sales.create_services_act",
     {
       title: "Создать акт об оказании услуг",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Акт об оказании производственных услуг» (услуги с учётом доходов/расходов по " +
         "номенклатурной группе). Отличается от create_act тем, что требует номенклатурную группу " +
@@ -6205,6 +6241,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_payment",
     {
       title: "Создать оплату от покупателя",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Поступление на расчётный счёт» (оплата от покупателя) на сумму, по контрагенту и договору. " +
         "Документ НЕПРОВЕДЁННЫЙ; при проведении проводка Дт 51 Кт 62 (счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
@@ -6645,6 +6682,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_payment_request",
     {
       title: "Создать заявку на расходование денежных средств",
+      _meta: traits({ write: "create" }),
       description:
         "Управление торговлей: создаёт «Заявку на расходование денежных средств» — согласование будущей оплаты " +
         "(поставщику, прочей выдачи, возврата клиенту, перечисления в бюджет). По умолчанию «Не согласована»: " +
@@ -6692,6 +6730,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_bank_writeoff",
     {
       title: "Создать списание с расчётного счёта",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Списание с расчётного счёта» (исходящий платёж с банка). НЕПРОВЕДЁННЫЙ; " +
         "провести — post_document. Вид операции ОБЯЗАТЕЛЕН и не угадывается (напр. «ОплатаПоставщику», " +
@@ -7011,6 +7050,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_cash_receipt",
     {
       title: "Создать приходный кассовый ордер (ПКО)",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Приходный кассовый ордер» (приём наличных в кассу). НЕПРОВЕДЁННЫЙ; провести — post_document. " +
         "Вид операции ОБЯЗАТЕЛЕН (напр. «ОплатаПокупателя», «ПрочийПриход», «ПолучениеНаличныхВБанке», " +
@@ -7044,6 +7084,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.money.create_cash_payment",
     {
       title: "Создать расходный кассовый ордер (РКО)",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Расходный кассовый ордер» (выдача наличных из кассы). НЕПРОВЕДЁННЫЙ; провести — post_document. " +
         "Вид операции ОБЯЗАТЕЛЕН (напр. «ОплатаПоставщику», «ВыдачаПодотчетномуЛицу», «ВзносНаличнымиВБанк», " +
@@ -7077,6 +7118,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.sales.create_issued_invoice",
     {
       title: "Создать счёт-фактуру выданный",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Счёт-фактура выданный» НА ОСНОВАНИИ реализации (или иного документа отгрузки). " +
         "Реквизиты (организация, контрагент, договор, суммы, НДС) наследуются от документа-основания. " +
@@ -7166,6 +7208,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.purchase.create_received_invoice",
     {
       title: "Создать счёт-фактуру полученный",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт «Счёт-фактура полученный» НА ОСНОВАНИИ поступления товаров и услуг. " +
         "Реквизиты наследуются от основания; дату входящего счёта-фактуры продавца указывают вручную " +
@@ -7265,6 +7308,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.counterparty.create_bank_account",
     {
       title: "Создать банковский счёт контрагента",
+      _meta: traits({ write: "create", destructive: true, secondStep: (a) => a.makeMain === true }),
       description:
         "Заводит расчётный счёт контрагента (подчинённый справочник): банк по БИК + номер счёта. " +
         "Можно сделать счёт основным. По умолчанию dry-run; создание — при confirm=true. " +
@@ -7327,6 +7371,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.counterparty.create_contact_person",
     {
       title: "Создать контактное лицо (директор и т.п.)",
+      _meta: traits({ write: "create", destructive: true, secondStep: (a) => a.makeMain === true }),
       description:
         "Заводит контактное лицо контрагента (директор, бухгалтер, менеджер): ФИО + должность. " +
         "Можно сделать основным контактным лицом. По умолчанию dry-run; создание — при confirm=true.",
@@ -7431,6 +7476,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.entity.create_folder",
     {
       title: "Создать папку (группу) справочника",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт папку/группу в иерархическом справочнике 1С (по умолчанию — Контрагенты). " +
         "Опционально вкладывает в родительскую папку (parent — имя папки или Ref_Key). " +
@@ -7463,6 +7509,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     "write.entity.move_to_folder",
     {
       title: "Переместить объект в папку",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Переносит элемент или группу иерархического справочника в другую группу: заменяет родителя (Parent_Key), содержимое переносимой группы остаётся в ней. folder — Ref_Key или имя группы (по имени — где у справочника есть группы); пустой GUID — в корень. Отказ без записи, если новый родитель не найден, помечен на удаление, не группа или это сам объект либо его потомок. Для одного контрагента в Бухгалтерии с проверкой версии объекта есть write.counterparty.set_group. В Управлении торговлей — только Catalog_Номенклатура, и УТ 11.5 через OData перенос существующей позиции отвергает. По умолчанию предпросмотр (dry-run); перенос — при confirm=true.",
       inputSchema: z.object({

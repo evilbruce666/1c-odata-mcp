@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
@@ -53,6 +54,7 @@ export function registerStockTools(server: McpServer, ctx: ServerContext): void 
     "read.analytics.get_warehouse_stock",
     {
       title: "Остатки на складах (УТ 11, КА 2, ERP 2, Розница 3.0)",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Остатки товаров по регистру «Товары на складах» (оперативный учёт по складам: УТ 11, КА 2, ERP 2; проверено на " +
         "УТ 11.5); в Рознице 3.0 и УНФ — «Запасы на складах» по структурным единицам (склады и магазины), к отгрузке — " +

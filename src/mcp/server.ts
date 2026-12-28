@@ -1,4 +1,5 @@
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
+import { traitsOf, type ToolTraits } from "../tools/traits.js";
 import { collectGaps } from "../odata/gaps.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
@@ -21,7 +22,6 @@ import { z } from "zod";
 import { keepRawArguments, reportIgnoredArguments } from "./ignored-args.js";
 import { checkInputFormat } from "./input-format.js";
 import type { Connection, ServerContext } from "../context.js";
-import { createResultSchema } from "../schemas/output.js";
 import { fingerprintWriteInput, withWriteOperation } from "../odata/write-operation-context.js";
 import { withResponsible } from "../odata/responsible-context.js";
 import { checkResponsible } from "../odata/users.js";
@@ -132,96 +132,22 @@ const LISTED_TOOLS_NOTE =
   "Список инструментов на этом сервере ограничен настройкой TOOLS_ALLOW: если ответ или описание советует " +
   "инструмент, которого нет в вашем списке, он недоступен, скажите об этом пользователю.";
 
-/**
- * Правки документа, которые нельзя слепо повторять: инструмент перечитывает документ, и повтор
- * добавил бы ещё строку или удалил соседнюю. Как и создание, защищены operationId и журналом.
- */
-/** Правки существующего банковского документа: итог несёт readback, повтор — квитанцию журнала. */
-const BANK_DOCUMENT_TOOLS = new Set([
-  "write.document.apply_bank_settlement_settings",
-  "write.document.align_bank_payment_amounts",
-]);
-const JOURNALED_UPDATE_TOOLS = new Set([
-  "write.document.apply_bank_settlement_settings",
-  "write.document.align_bank_payment_amounts",
-  "write.document.post_document",
-  "write.accounting.set_contract_settlement_settings",
-  "write.accounting.set_settlement_settings",
-  "write.counterparty.create_group",
-  "write.counterparty.set_group",
-  "write.document.add_document_line",
-  "write.document.remove_document_line",
-]);
-
-/** Перезаписывают или удаляют имеющееся в 1С: клиент должен спрашивать подтверждение. */
-const DESTRUCTIVE_TOOLS = new Set([
-  "write.accounting.set_contract_settlement_settings",
-  "write.accounting.set_settlement_settings",
-  "write.catalog.update_nomenclature",
-  // С makeMain заменяют у контрагента прежний основной счёт или контактное лицо.
-  "write.counterparty.create_bank_account",
-  "write.counterparty.create_contact_person",
-  "write.counterparty.set_group",
-  "write.catalog.update_person",
-  "write.crm.move_deal",
-  "write.crm.update_deal",
-  // Смена основного счёта и окончание у прежнего ответственного лица.
-  "write.organization.create_bank_account",
-  "write.organization.set_responsible_person",
-  "write.organization.update_bank_account",
-  "write.organization.update_organization",
-  "write.counterparty.update_counterparty",
-  "write.document.align_bank_payment_amounts",
-  "write.document.apply_bank_settlement_settings",
-  "write.document.post_document",
-  "write.document.remove_document_line",
-  "write.document.update_document_lines",
-  "write.entity.mark_for_deletion",
-  "write.entity.move_to_folder",
-  "write.entity.update_entity",
-]);
-/** Правки, где повтор тех же аргументов даёт то же состояние (значения пишутся целиком). */
-const IDEMPOTENT_TOOLS = new Set([
-  "write.catalog.update_person",
-  "write.organization.update_bank_account",
-  "write.organization.update_organization",
-  "write.catalog.update_nomenclature",
-  "write.counterparty.update_counterparty",
-  "write.document.update_document_lines",
-  "write.entity.mark_for_deletion",
-  "write.entity.move_to_folder",
-  "write.entity.update_entity",
-]);
-
-/** Подсказки клиенту о характере инструмента — по имени (одна точка вместо правок 55 конфигов). */
-function annotationsFor(name: string) {
+/** Подсказки клиенту о характере инструмента. */
+function annotationsFor(name: string, own: ToolTraits) {
   if (name.startsWith("read.")) return READ_HINTS;
   return {
-    ...(DESTRUCTIVE_TOOLS.has(name) ? DESTRUCTIVE_HINTS : WRITE_HINTS),
-    ...(IDEMPOTENT_TOOLS.has(name) ? { idempotentHint: true } : {}),
+    ...(own.destructive ? DESTRUCTIVE_HINTS : WRITE_HINTS),
+    ...(own.idempotent ? { idempotentHint: true } : {}),
   };
 }
 
-/** Отчёты по бухгалтерским проводкам: в КА 2 и ERP 2 к ним нужна приписка об отставании. */
-const POSTINGS_READ = new Set([
-  "read.analytics.get_debtors",
-  "read.analytics.get_creditors",
-  "read.counterparty.get_reconciliation",
-  "read.accounting.get_account_turnover",
-  "read.accounting.get_account_card",
-  "read.accounting.get_balance_origin",
-  "read.accounting.get_document_postings",
-  "read.accounting.check_month_close",
-]);
-
 async function withPostingsLag(
   ctx: ServerContext,
-  name: string,
   args: Record<string, unknown>,
   result: CallToolResult,
 ): Promise<CallToolResult> {
   const data = result.structuredContent as Record<string, unknown> | undefined;
-  if (!POSTINGS_READ.has(name) || result.isError || !data) return result;
+  if (result.isError || !data) return result;
   const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
   if (!(await tradeWithAccounting(conn))) return result;
   const lag = await kaPostingsLag(conn);
@@ -280,29 +206,11 @@ export function withDatabaseInfo(
   return { ...result, content, structuredContent };
 }
 
-/** Список страницы, если в ответе есть другие списки; countIsTotal — count означает «всего», а не «в этом ответе». */
-type PageList = { list: string; countIsTotal?: boolean };
-
-/** Угадывать по длине нельзя: список счетов в ответе остатков бывает длиннее самих остатков. */
-const PAGE_LISTS: Record<string, PageList> = {
-  "read.analytics.get_inventory": { list: "items", countIsTotal: true },
-  "read.analytics.get_warehouse_stock": { list: "items", countIsTotal: true },
-  "read.analytics.get_open_supplier_orders": { list: "items", countIsTotal: true },
-  "read.analytics.get_open_customer_orders": { list: "items", countIsTotal: true },
-  "read.analytics.get_commission_pending": { list: "items", countIsTotal: true },
-  "read.crm.get_deals": { list: "items", countIsTotal: true },
-  "read.analytics.get_sales_register": { list: "items", countIsTotal: true },
-  "read.analytics.get_partner_settlements": { list: "partners", countIsTotal: true },
-  "read.catalog.list_warehouses": { list: "items", countIsTotal: true },
-  "read.catalog.list_items": { list: "items", countIsTotal: true },
-  "read.catalog.list_users": { list: "items", countIsTotal: true },
-  "read.analytics.get_sales_report": { list: "items", countIsTotal: true },
-  "read.analytics.get_purchases_report": { list: "items", countIsTotal: true },
-  "read.analytics.get_prices": { list: "items", countIsTotal: true },
-  "read.analytics.get_debtors": { list: "debtors", countIsTotal: true },
-  "read.analytics.get_creditors": { list: "creditors", countIsTotal: true },
-  "read.analytics.get_unpaid_invoices": { list: "invoices", countIsTotal: true },
-};
+/**
+ * Список страницы, если в ответе есть другие списки. Угадывать по длине нельзя: список счетов в ответе остатков бывает
+ * длиннее самих остатков.
+ */
+type PageList = NonNullable<ToolTraits["page"]>;
 
 type NestedList = { path: string; holder: unknown[]; chars: number };
 
@@ -326,14 +234,6 @@ function largestList(value: unknown, path: string, skip?: string): NestedList | 
 }
 
 type ListCut = { path: string; total: number; returned: number; nextOffset?: number };
-
-/**
- * Инструменты, у которых срезанный список верхнего уровня читается дальше тем же вызовом: get_document — табличная
- * часть по table и offset (строки отдаются по LineNumber, срез оставляет первые returned).
- */
-const TABLE_CONTINUATION: Record<string, string> = {
-  "read.document.get_document": "тот же вызов с table=«имя списка» и offset",
-};
 
 /** Срезов за один ответ: защита от квадратичной работы на отчёте из тысяч мелких списков. */
 const MAX_LIST_CUTS = 200;
@@ -386,7 +286,7 @@ export function limitResponseSize(
     continuable?: boolean;
     limit?: number | undefined;
     page?: PageList | undefined;
-    /** Как читать срезанный список верхнего уровня дальше (TABLE_CONTINUATION). */
+    /** Как читать срезанный список верхнего уровня дальше (traits.continuation). */
     continuation?: string | undefined;
   } = {},
 ): CallToolResult {
@@ -583,9 +483,6 @@ export function requireDatabase(
     return cb(args, extra);
   };
 }
-
-/** Инструменты write.*, которые ничего не пишут: статус операции читает журнал. */
-const WRITE_CHECKED_ELSEWHERE = new Set(["write.operation.status"]);
 
 /**
  * Запись, проверенная для торговой базы (Управление торговлей): инструмент и вид объекта. Общие инструменты —
@@ -1305,27 +1202,6 @@ export function createServer(ctx: ServerContext): McpServer {
   );
 
   // Инструменты, создающие документ (а не справочник): им — responsibleRef.
-  /** Инструменты создания, у которых после POST есть шаг у другого объекта (makeMain у владельца). */
-  const POST_CREATE_STEP = new Set([
-    "write.counterparty.create_bank_account",
-    "write.counterparty.create_contact_person",
-  ]);
-  /**
-   * Создание, которое после POST всегда дописывает связанные записи или сверяет сохранённое: повтор идёт через
-   * инструмент, иначе ответ из журнала потерял бы и дозапись, и предупреждение сверки.
-   */
-  const LINKED_CREATE = new Set([
-    "write.crm.create_deal",
-    // Статус заказа в режиме «заказ как счёт» меняется после создания.
-    "write.sales.create_customer_order",
-    "write.organization.create_organization",
-    "write.organization.set_responsible_person",
-    "write.organization.create_bank_account",
-    "write.catalog.create_person",
-    "write.catalog.create_warehouse",
-    "write.catalog.create_cash_desk",
-    "write.catalog.create_nomenclature_kind",
-  ]);
   const DOCUMENT_CREATE =
     /^write\.(sales|purchase|warehouse|money)\.create_|^write\.document\.copy_document$/;
   const responsibleField = z
@@ -1359,31 +1235,45 @@ export function createServer(ctx: ServerContext): McpServer {
       // Формат дат и ссылок — до обработчика (src/mcp/input-format.ts); нераспознанные ключи — поверх ответа.
       name.startsWith("write.") ? reportIgnoredArguments(config.inputSchema, checkInputFormat(name, cb)) : cb,
     );
+  /**
+   * Порядок обёртки, снаружи внутрь:
+   *  1. нераспознанные аргументы и формат дат и ссылок (original);
+   *  2. явный выбор базы, если их несколько (requireDatabase, только запись);
+   *  3. предпросмотр, журнал, срок и ответ на повтор (wrapped или previewedEdit);
+   *  4. защита по конфигурации базы (refuseWriteWithoutAccounting);
+   *  5. пометки о неполноте ответа (collectGaps);
+   *  6. сам инструмент: guard и обработчик.
+   * У чтения вместо 2–4 — отмена и срок вызова, страницы и предел размера ответа.
+   */
   const registerTool = (
     name: string,
     config: Record<string, unknown>,
-    own: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
+    run: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => {
     const handler = async (args: Record<string, unknown>, extra: unknown) => {
-      const { result, gaps } = await collectGaps(() => own(args, extra));
+      const { result, gaps } = await collectGaps(() => run(args, extra));
       return withGapNote(result, gaps);
     };
     known.add(name);
     if (!listed(name)) return undefined;
-    const cb =
-      WRITE_CHECKED_ELSEWHERE.has(name) || !name.startsWith("write.")
-        ? handler
-        : refuseWriteWithoutAccounting(ctx, name, handler);
+    const own = traitsOf(config) ?? {};
+    if (name.startsWith("write.") && !own.write)
+      throw new Error(
+        `${name}: не заданы свойства записи — _meta: traits({ write: … }) (src/tools/traits.ts)`,
+      );
+    const writes = own.write !== undefined && own.write !== "none";
+    const cb = writes ? refuseWriteWithoutAccounting(ctx, name, handler) : handler;
     const appMeta = appMetaFor(name);
     const annotatedConfig = {
       ...config,
       annotations: {
-        ...annotationsFor(name),
+        ...annotationsFor(name, own),
         ...(config.annotations as Record<string, unknown> | undefined),
       },
-      ...(appMeta ? { _meta: { ...(config._meta as Record<string, unknown> | undefined), ...appMeta } } : {}),
+      // Свойства инструмента наружу не уходят: пустой _meta не нужен и клиенту.
+      _meta: appMeta,
     };
-    const isCreateTool = name.startsWith("write.") && config.outputSchema === createResultSchema;
+    const isCreateTool = own.write === "create";
     if (name.startsWith("read.") && name !== "read.system.list_databases") {
       const input = config.inputSchema;
       const shape = input instanceof z.ZodObject ? (input.shape as Record<string, unknown>) : {};
@@ -1404,7 +1294,8 @@ export function createServer(ctx: ServerContext): McpServer {
         const signal = (extra as { mcpReq?: { signal?: AbortSignal } } | undefined)?.mcpReq?.signal;
         const { toolDeadlineMs: deadlineMs = 0, maxResponseChars } = ctx.behavior;
         return withToolCall({ signal, deadlineMs, maxResponseChars, pageStart: offset }, async () => {
-          const result = await withPostingsLag(ctx, name, args, await cb(toolArgs, extra));
+          const answer = await cb(toolArgs, extra);
+          const result = own.postings ? await withPostingsLag(ctx, args, answer) : answer;
           // Прерванный вызов не отдаёт результат: часть инструментов переживает сбой отдельного запроса
           // и показала бы неполные данные как обычный ответ.
           const aborted = callAbortError();
@@ -1414,8 +1305,8 @@ export function createServer(ctx: ServerContext): McpServer {
               offset,
               continuable,
               limit: continuable && typeof args.limit === "number" ? args.limit : undefined,
-              page: PAGE_LISTS[name],
-              continuation: TABLE_CONTINUATION[name],
+              page: own.page,
+              continuation: own.continuation,
             }),
           );
         });
@@ -1426,18 +1317,17 @@ export function createServer(ctx: ServerContext): McpServer {
       .uuid()
       .optional()
       .describe("UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.");
-    if (!isCreateTool && !JOURNALED_UPDATE_TOOLS.has(name)) {
-      if (!name.startsWith("write.")) return original(name, annotatedConfig, cb);
-      const input = config.inputSchema;
-      // Без confirm — только статус операции: он ничего не пишет.
-      if (!(input instanceof z.ZodObject) || !("confirm" in input.shape))
-        return original(name, annotatedConfig, requireDatabase(ctx, cb));
+    if (!writes)
+      return original(name, annotatedConfig, name.startsWith("write.") ? requireDatabase(ctx, cb) : cb);
+    if (own.write === "edit")
       return original(
         name,
-        { ...annotatedConfig, inputSchema: input.extend({ operationId: editOperationId }) },
+        {
+          ...annotatedConfig,
+          inputSchema: (config.inputSchema as z.ZodObject).extend({ operationId: editOperationId }),
+        },
         requireDatabase(ctx, previewedEdit(ctx, name, cb)),
       );
-    }
 
     // v2: inputSchema — z.object(...); добавляем operationId через extend (разворот zod-объекта
     // как простого объекта даёт не схему, а его внутренние поля).
@@ -1470,9 +1360,7 @@ export function createServer(ctx: ServerContext): McpServer {
       // Второй шаг после создания (основной счёт, штрихкод): ответ из журнала его бы пропустил — повтор идёт в
       // инструмент, а тот берёт созданный объект из журнала и доделывает шаг.
       const sideEffect =
-        (POST_CREATE_STEP.has(name) && args.makeMain === true) ||
-        LINKED_CREATE.has(name) ||
-        (name === "write.catalog.create_nomenclature" && typeof args.barcode === "string");
+        typeof own.secondStep === "function" ? own.secondStep(args) : own.secondStep === true;
       if (args.confirm === true && operationId) {
         let replay: CallToolResult | undefined;
         const checked = await guard(name, async () => {
@@ -1497,7 +1385,7 @@ export function createServer(ctx: ServerContext): McpServer {
                   }
                 : {}),
               // Правка банковского документа отдаёт документ из контрольного чтения (#50); повтор — нет.
-              ...(BANK_DOCUMENT_TOOLS.has(name)
+              ...(own.receipt
                 ? {
                     verified: false,
                     verificationScope: "journal_receipt",

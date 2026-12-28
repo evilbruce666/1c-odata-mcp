@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { createHash } from "node:crypto";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -1216,6 +1217,7 @@ export function registerDebtAdjustmentTools(server: McpServer, ctx: ServerContex
     "write.money.create_debt_adjustment",
     {
       title: "Создать корректировку долга",
+      _meta: traits({ write: "create" }),
       description:
         "Взаимозачёт, перенос (переуступка) долга или аванса, зачёт аванса, списание задолженности — один документ " +
         "корректировки долга: в Бухгалтерии «Корректировка долга», в Управлении торговлей «Взаимозачёт задолженности», " +

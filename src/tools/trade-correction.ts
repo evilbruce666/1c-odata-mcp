@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -365,6 +366,7 @@ export function registerCorrectionTools(server: McpServer, ctx: ServerContext): 
     "write.document.create_correction",
     {
       title: "Создать корректировку реализации или приобретения",
+      _meta: traits({ write: "create" }),
       description:
         "Корректировка проведённой реализации или поступления (в УТ, КА, ERP — приобретения) — когда документ " +
         "уже отдан партнёру и исправлять сам документ нельзя. Вид документа определяется по основанию basisRef. В lines — " +

@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { requireEntity } from "../odata/publication.js";
 import { accountPrefixes } from "../config/accounting.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -662,6 +663,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     "read.accounting.get_account_turnover",
     {
       title: "ОСВ по счёту",
+      _meta: traits({ postings: true }),
       description:
         "Оборотно-сальдовая ведомость по бухгалтерскому счёту (регистр бухгалтерии Хозрасчетный, " +
         "виртуальная таблица «Остатки и обороты») за период: сальдо на начало Дт/Кт, обороты Дт/Кт, " +
@@ -743,6 +745,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     "read.accounting.get_document_postings",
     {
       title: "Проводки документа",
+      _meta: traits({ postings: true }),
       description:
         "Бухгалтерские проводки, сформированные одним документом (регистратором), из регистра " +
         "бухгалтерии Хозрасчетный: Дт/Кт (код, наименование, Ref_Key счёта, субконто), сумма, " +
@@ -779,6 +782,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
     "read.analytics.get_inventory",
     {
       title: "Остатки товаров",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Остатки товаров/материалов: сальдо счетов 41/10/43 регистра Хозрасчетный, сгруппированное по номенклатуре; в " +
         "Управлении торговлей, КА 2 и ERP 2 — количество и стоимость по регистру «Себестоимость товаров» (сумма в " +

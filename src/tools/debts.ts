@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { tradeWriting, unfRetail } from "../odata/configuration.js";
 import { readSettlements } from "../odata/partner-settlements.js";
@@ -390,6 +391,7 @@ function settlementsTool(
     def.name,
     {
       title: def.title,
+      _meta: traits({ postings: true, page: { list: def.listKey, countIsTotal: true } }),
       description: def.description,
       inputSchema: z.object({
         database: databaseField,
@@ -811,6 +813,7 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
     "read.analytics.get_unpaid_invoices",
     {
       title: "Неоплаченные счета покупателям",
+      _meta: traits({ page: { list: "invoices", countIsTotal: true } }),
       description:
         "Счета на оплату покупателям за период и их оплата (в Рознице 3.0 и УНФ — «Счёт на оплату» и регистр «Оплата счетов " +
         "и заказов»): сумма счёта, оплачено (по регистру «Оплата " +

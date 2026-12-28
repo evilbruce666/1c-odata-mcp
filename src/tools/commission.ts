@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -828,6 +829,7 @@ export function registerCommissionTools(server: McpServer, ctx: ServerContext): 
     "read.analytics.get_commission_pending",
     {
       title: "Продано без отчёта комитенту",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Чужие товары и агентские услуги, которые уже проданы, а отчёта комитенту (принципалу) ещё нет: по комитентам " +
         "(principals — сумма, число строк) и по строкам (items). Бухгалтерия — реализации с таблицей «Агентские услуги» " +
@@ -854,6 +856,7 @@ export function registerCommissionTools(server: McpServer, ctx: ServerContext): 
     "write.sales.create_commission_report",
     {
       title: "Создать отчёт комитенту",
+      _meta: traits({ write: "create" }),
       description:
         "Отчёт комитенту (принципалу) о продажах: строки собирает сам — всё, что у этого комитента продано без отчёта на " +
         "дату to (что войдёт, видно в предпросмотре; список — read.analytics.get_commission_pending). Вознаграждение — " +

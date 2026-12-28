@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { namesOrGap } from "../odata/gaps.js";
 import { z } from "zod";
@@ -38,6 +39,7 @@ export function registerWarehouseTools(server: McpServer, ctx: ServerContext): v
     "read.catalog.list_warehouses",
     {
       title: "Склады",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Список складов справочника (в Рознице 3.0 и УНФ — «Структурные единицы» без подразделений): ref (Ref_Key — для warehouses в get_warehouse_stock и get_sales_register), name, " +
         "type (ТипСклада: РозничныйМагазин, ОптовыйСклад… — если поле есть в базе), path — путь папки, isFolder, " +

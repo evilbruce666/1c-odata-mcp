@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -850,6 +851,7 @@ export function registerCardTools(server: McpServer, ctx: ServerContext): void {
     "read.accounting.get_account_card",
     {
       title: "Карточка счёта",
+      _meta: traits({ postings: true }),
       description:
         "Карточка счёта за период — каждое движение с корреспонденцией: дата, документ, содержание, " +
         "Дт или Кт, корреспондирующий счёт и его аналитика, остаток после движения; сальдо на начало, " +
@@ -952,6 +954,7 @@ export function registerCardTools(server: McpServer, ctx: ServerContext): void {
     "read.accounting.get_balance_origin",
     {
       title: "Откуда сложилось сальдо",
+      _meta: traits({ postings: true }),
       description:
         "Из каких документов состоит остаток по счёту на дату и с какого времени он висит — для старых " +
         "хвостов, которых не видно в карточке за месяц. Где учёт ведётся по документам расчётов (62, 60, 76 " +
@@ -1000,6 +1003,7 @@ export function registerCardTools(server: McpServer, ctx: ServerContext): void {
     "read.counterparty.get_reconciliation",
     {
       title: "Данные для акта сверки",
+      _meta: traits({ postings: true }),
       description:
         "Взаиморасчёты с контрагентом за период для акта сверки — по данным организации: сальдо на начало " +
         "и конец «в пользу организации / контрагента», строки по документам (дата, документ, номер, договор, " +

@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { unfUserEmployees } from "../odata/item-sales.js";
 import { namesOrGap } from "../odata/gaps.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -570,6 +571,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
     "read.document.get_document",
     {
       title: "Документ целиком",
+      _meta: traits({ continuation: "тот же вызов с table=«имя списка» и offset" }),
       description:
         "Возвращает документ по типу и Ref_Key со всеми полями, включая табличные части. " +
         "Ref_Key берётся из search_documents или истории взаиморасчётов. compact=true — без пустых значений и " +

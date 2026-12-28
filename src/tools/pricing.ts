@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { checkResponsible } from "../odata/users.js";
@@ -270,6 +271,7 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
     "write.pricing.create_price_setting",
     {
       title: "Установить цены номенклатуры",
+      _meta: traits({ write: "create" }),
       description:
         "Создаёт документ «Установка цен номенклатуры» по одному виду цен — непроведённым; цены вступают в силу после " +
         "проведения (write.document.post_document, отдельный предпросмотр). Предпросмотр показывает по каждой позиции " +
@@ -542,6 +544,7 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
     "read.analytics.get_prices",
     {
       title: "Цены номенклатуры",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Действующие цены по видам цен на момент (срез последних по регистру цен; в Бухгалтерии — по типам цен; в Рознице 3.0 " +
         "и УНФ — регистр «Цены номенклатуры», mechanism=unf, только чтение). priceKinds — " +

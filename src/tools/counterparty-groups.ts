@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -94,6 +95,7 @@ export function registerCounterpartyGroupTools(server: McpServer, ctx: ServerCon
     "write.counterparty.create_group",
     {
       title: "Создать группу контрагентов",
+      _meta: traits({ write: "once" }),
       description:
         "Создаёт только явно названную группу контрагентов в указанной группе parentRef; пустой GUID parentRef означает корень. Проверяет родителя и иерархию, сначала предпросмотр, затем confirm с тем же operationId и контрольное чтение. Не создаёт произвольные бизнес-группы без поручения владельца.",
       inputSchema: z.object({
@@ -135,6 +137,7 @@ export function registerCounterpartyGroupTools(server: McpServer, ctx: ServerCon
     "write.counterparty.set_group",
     {
       title: "Указать группу отдельного контрагента",
+      _meta: traits({ write: "once", destructive: true }),
       description:
         "Меняет только Parent_Key отдельного контрагента (subjectKind=counterparty, IsFolder=false). Перемещение самих групп запрещено: безопасность глубины их потомков не проверяется. parentRef — точная группа или пустой GUID для корня. Проверяет отсутствие удаления и цикла; expectedDataVersion обязателен, PATCH с If-Match, предпросмотр/confirm/operationId и контроль сохранения остальных полей. Удаление недоступно.",
       inputSchema: z.object({

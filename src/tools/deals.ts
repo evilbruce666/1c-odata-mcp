@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -792,6 +793,7 @@ export function registerDealTools(server: McpServer, ctx: ServerContext): void {
     "read.crm.get_deals",
     {
       title: "Сделки с клиентами (CRM)",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Воронка и карточки сделок. " +
         SCOPE +
@@ -828,6 +830,7 @@ export function registerDealTools(server: McpServer, ctx: ServerContext): void {
     "write.crm.create_deal",
     {
       title: "Создать сделку с клиентом",
+      _meta: traits({ write: "create", secondStep: true }),
       description:
         "Заводит сделку (CRM) и ставит её на первый этап. " +
         SCOPE +
@@ -858,6 +861,7 @@ export function registerDealTools(server: McpServer, ctx: ServerContext): void {
     "write.crm.update_deal",
     {
       title: "Изменить карточку сделки",
+      _meta: traits({ write: "edit", destructive: true }),
       description:
         "Меняет поля открытой сделки (CRM): название, потенциальная сумма, вероятность, ответственный, комментарий. " +
         SCOPE +
@@ -882,6 +886,7 @@ export function registerDealTools(server: McpServer, ctx: ServerContext): void {
     "write.crm.move_deal",
     {
       title: "Сменить этап или закрыть сделку",
+      _meta: traits({ write: "edit", destructive: true }),
       description:
         "Переводит сделку (CRM) на другой этап (stage) или закрывает её (close: won — выиграна, lost — проиграна, с " +
         "причиной lossReason). " +

@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { unfRetail } from "../odata/configuration.js";
 import { namesOrGap } from "../odata/gaps.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -82,6 +83,7 @@ export function registerPartnerSettlementTools(server: McpServer, ctx: ServerCon
     "read.analytics.get_partner_settlements",
     {
       title: "Расчёты с партнёрами (УТ 11, КА 2, ERP 2, Розница 3.0)",
+      _meta: traits({ page: { list: "partners", countIsTotal: true } }),
       description:
         "Кто кому должен по управленческим расчётам с партнёрами (в Рознице 3.0 и УНФ — «Расчёты с покупателями / " +
         "поставщиками» по контрагентам, плановая дата — документ + срок оплаты договора, без менеджеров): регистры «Расчёты с клиентами / поставщиками по " +

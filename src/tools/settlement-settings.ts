@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
@@ -65,6 +66,7 @@ export function registerSettlementSettingsTools(server: McpServer, ctx: ServerCo
       writeName,
       {
         title: `Сохранить точную настройку счетов расчётов${legacy ? " (устаревшее имя)" : ""}`,
+        _meta: traits({ write: "once", destructive: true }),
         description:
           (legacy
             ? "УСТАРЕВШЕЕ ИМЯ — будет удалено в 2.0: используйте write.accounting.set_settlement_settings со scope=contract. "

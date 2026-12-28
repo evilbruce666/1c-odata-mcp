@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -391,6 +392,7 @@ export function registerAssemblyTools(server: McpServer, ctx: ServerContext): vo
     "write.warehouse.create_assembly",
     {
       title: "Комплектация (сборка) и разукомплектация",
+      _meta: traits({ write: "create" }),
       description:
         "Собирает комплект из комплектующих на одном складе (или разбирает его — disassembly=true): Бухгалтерия — " +
         "«Комплектация номенклатуры», Розница и УНФ — «Комплектация запасов», Управление торговлей — «Сборка товаров» " +

@@ -57,6 +57,17 @@ const IDEMPOTENT = [
 ];
 
 describe("аннотации инструментов", () => {
+  it("запись, которая не создаёт новое, — destructive; исключения названы", () => {
+    const adds = [
+      "write.document.add_document_line",
+      "write.document.copy_document",
+      "write.operation.status",
+    ];
+    const others = manifest.tools
+      .map((t) => t.name)
+      .filter((n) => n.startsWith("write.") && !n.includes(".create_") && !adds.includes(n));
+    expect(others.filter((n) => !hinted("destructiveHint").includes(n))).toEqual([]);
+  });
   it("destructiveHint — ровно у перезаписывающих", () => {
     expect(hinted("destructiveHint")).toEqual(DESTRUCTIVE);
   });

@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import { unfRetail } from "../odata/configuration.js";
 import { namesOrGap } from "../odata/gaps.js";
 import { unfEmployeeUsers } from "../odata/item-sales.js";
@@ -224,6 +225,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
     name,
     {
       title: kind === "sales" ? "Продажи в разрезах" : "Закупки в разрезах",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         kind === "purchases"
           ? PURCHASES_DESCRIPTION

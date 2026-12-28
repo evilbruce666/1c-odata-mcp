@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -387,6 +388,7 @@ export function registerSetupCatalogTools(server: McpServer, ctx: ServerContext)
     "write.catalog.create_person",
     {
       title: "Создать физическое лицо",
+      _meta: traits({ write: "create", secondStep: true }),
       description:
         "Заводит физлицо: для ИП, руководителя, подотчётного лица. Обязательно только ФИО, остальное берите у " +
         "пользователя и не придумывайте. Тот же ИНН или СНИЛС — отказ, то же ФИО — предупреждение. Приём на работу так " +
@@ -406,6 +408,7 @@ export function registerSetupCatalogTools(server: McpServer, ctx: ServerContext)
     "write.catalog.update_person",
     {
       title: "Изменить физическое лицо",
+      _meta: traits({ write: "edit", destructive: true, idempotent: true }),
       description:
         "Меняет ФИО, дату рождения, пол, ИНН, СНИЛС и контакты физлица; непереданное не трогает, контакт заменяется " +
         "только того же вида. По умолчанию предпросмотр; применение — при confirm=true.",
@@ -425,6 +428,7 @@ export function registerSetupCatalogTools(server: McpServer, ctx: ServerContext)
     "write.catalog.create_warehouse",
     {
       title: "Создать склад (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create", secondStep: true }),
       description:
         "Заводит оптовый склад или розничный магазин. Есть ли он уже — read.catalog.list_warehouses. По умолчанию " +
         "предпросмотр; создание — при confirm=true.",
@@ -453,6 +457,7 @@ export function registerSetupCatalogTools(server: McpServer, ctx: ServerContext)
     "write.catalog.create_cash_desk",
     {
       title: "Создать кассу организации (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create", secondStep: true }),
       description:
         "Заводит кассу предприятия для приходных и расходных ордеров; кассу ККМ так не создать. По умолчанию " +
         "предпросмотр; создание — при confirm=true.",
@@ -478,6 +483,7 @@ export function registerSetupCatalogTools(server: McpServer, ctx: ServerContext)
     "write.catalog.create_nomenclature_kind",
     {
       title: "Создать вид номенклатуры (УТ 11, КА 2, ERP 2)",
+      _meta: traits({ write: "create", secondStep: true }),
       description:
         "Заводит вид номенклатуры — без него не создать ни товара, ни услуги (write.catalog.create_nomenclature, kind). " +
         "Вид простой: без характеристик, серий и маркировки, их настраивают в 1С. По умолчанию предпросмотр; создание — " +

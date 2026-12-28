@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
@@ -19,6 +20,7 @@ export function registerUserTools(server: McpServer, ctx: ServerContext): void {
     "read.catalog.list_users",
     {
       title: "Пользователи 1С",
+      _meta: traits({ page: { list: "items", countIsTotal: true } }),
       description:
         "Пользователи 1С (справочник «Пользователи», Бухгалтерия и Управление торговлей) — чтобы выбрать " +
         "ответственного документа (responsibleRef в инструментах создания документов и copy_document). Поля: ref (Ref_Key), " +

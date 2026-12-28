@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
@@ -989,6 +990,7 @@ export function registerMonthCloseTools(server: McpServer, ctx: ServerContext): 
     "read.accounting.check_month_close",
     {
       title: "Проверка закрытия месяца",
+      _meta: traits({ postings: true }),
       description:
         "Проверка учёта за месяц — то, что бухгалтер смотрит перед сдачей отчётности и после закрытия " +
         "месяца: (1) закрытие месяца выполнено и без ошибок, закрыты ли предыдущие месяцы года; " +

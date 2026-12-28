@@ -1,3 +1,4 @@
+import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { round2 as round } from "../odata/money.js";
 import { z } from "zod";
@@ -199,6 +200,7 @@ export function registerReconciliationActTools(server: McpServer, ctx: ServerCon
     "write.counterparty.create_reconciliation_act",
     {
       title: "Создать акт сверки",
+      _meta: traits({ write: "create" }),
       description:
         "Бухгалтерия: документ «Акт сверки расчётов с контрагентом» за период, заполненный по данным организации — теми же " +
         "строками и сальдо, что read.counterparty.get_reconciliation. Данные контрагента не заполняются (mirror=true — " +
