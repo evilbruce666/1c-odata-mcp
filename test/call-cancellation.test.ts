@@ -115,8 +115,11 @@ describe("отмена вызова чтения", () => {
     );
     const controller = new AbortController();
     await withToolCall({ signal: controller.signal, deadlineMs: 0 }, async () => {
-      await f.conn.client.getEntity("Catalog_Контрагенты(guid'1')");
-      const write = f.conn.client.patch("Catalog_Контрагенты(guid'1')", {});
+      await f.conn.client.getEntity("Catalog_Контрагенты(guid'11111111-1111-1111-1111-111111111111')");
+      const write = f.conn.client.patch(
+        "Catalog_Контрагенты(guid'11111111-1111-1111-1111-111111111111')",
+        {},
+      );
       controller.abort();
       await write;
     });
@@ -146,7 +149,7 @@ describe("отмена не задевает запись", () => {
     controller.abort();
     await withToolCall({ signal: controller.signal, deadlineMs: 0 }, async () => {
       const created = f.conn.client.create("Catalog_Контрагенты", { Description: "x" });
-      const posted = f.conn.client.action("Document_Акт(guid'1')/Post");
+      const posted = f.conn.client.action("Document_Акт(guid'11111111-1111-1111-1111-111111111111')/Post");
       await vi.waitFor(() => expect(signals).toHaveLength(2));
       release();
       await expect(created).resolves.toMatchObject({ Ref_Key: "1" });

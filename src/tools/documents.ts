@@ -32,7 +32,7 @@ import {
   type PolyMode,
 } from "../odata/poly-counterparty.js";
 import { searchDocumentsResultSchema, odataEntitySchema } from "../schemas/output.js";
-import { withoutBinary } from "./binary-fields.js";
+import { readableFields } from "./binary-fields.js";
 import { addPageNames, compactDocument, documentRefs, type DocumentRefs } from "./document-names.js";
 
 /** Входящий номер — номер документа контрагента (накладной поставщика, платёжки покупателя). */
@@ -574,7 +574,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         "Ref_Key берётся из search_documents или истории взаиморасчётов. compact=true — без пустых значений и " +
         "служебных ключей, с названиями рядом со ссылками (Контрагент_Название, Номенклатура_Название…): так короче " +
         "и понятнее; без него — сущность 1С как есть. У Document_РегламентнаяОперация выполнение показывает " +
-        "Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary. " +
+        "Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary; поля с паролями и токенами — никогда, имена в omittedSecret. " +
         "Длинная табличная часть не помещается в ответ целиком: самая длинная срезана — её имя в listField, " +
         "продолжение в nextOffset; у остальных срезанных — nextOffset в truncatedLists. Дочитывайте тем же вызовом " +
         "с table=<имя табличной части> и offset=nextOffset (без table offset — отказ).",
@@ -627,14 +627,18 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         await requirePublished(conn, entitySet);
         const path = `${entitySet}(guid'${ref.replace(/[{}']/g, "")}')${buildQuery({})}`;
         const entity = await conn.client.getEntity(path);
-        const read = includeBinary ? { entity, omitted: [] } : withoutBinary(entity);
+        const read = readableFields(entity, includeBinary);
         if (table !== undefined)
           return ok(await tablePage(conn, entitySet, ref, read.entity, { table, offset, limit, compact }));
         // Строки табличных частей — по LineNumber: срез длинного ответа оставляет первые, и продолжение по table и
         // offset (страница тоже по LineNumber) начинается ровно с первой срезанной.
         const ordered = byLineNumber(read.entity);
         const shown = compact ? await compactDocument(conn, ordered) : ordered;
-        return ok(read.omitted.length ? { ...shown, omittedBinary: read.omitted } : shown);
+        return ok({
+          ...shown,
+          ...(read.omitted.length ? { omittedBinary: read.omitted } : {}),
+          ...(read.secret.length ? { omittedSecret: read.secret } : {}),
+        });
       }),
   );
 }

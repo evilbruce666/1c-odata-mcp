@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { round2 } from "../odata/money.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
@@ -127,7 +128,6 @@ export interface StockLine {
 
 /** Сколько позиций назвать в заметке о сериях. */
 const NOTE_NAMES = 10;
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Ведёт ли вид номенклатуры серии — видно ли это в схеме этой базы. */
 async function seriesKnown(conn: Connection): Promise<boolean> {

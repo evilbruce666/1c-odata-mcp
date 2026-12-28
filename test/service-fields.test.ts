@@ -43,7 +43,7 @@ describe("служебные поля в свободных fields — отка�
     for (const [field, value] of SERVICE)
       it(`${tool}: ${field} — отказ без записи, и в предпросмотре`, async () => {
         for (const entitySet of ENTITY_SETS) {
-          const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+          const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
           const post = vi.spyOn(f.conn.client, "create");
           const patch = vi.spyOn(f.conn.client, "patch");
           const tools = (
@@ -70,7 +70,7 @@ describe("служебные поля в свободных fields — отка�
       });
 
   it("copy_document: Ref_Key в полях строки — отказ", async () => {
-    const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
     const post = vi.spyOn(f.conn.client, "create");
     const tools = (
       createServer(f.ctx) as unknown as {

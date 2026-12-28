@@ -1,4 +1,5 @@
 import { requirePublished } from "../odata/publication.js";
+import { round2, vatAmount } from "../odata/money.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -113,8 +114,6 @@ export const RATE: Record<string, { percent: number; name: string }> = {
   НДС20: { percent: 20, name: "20%" },
   НДС22: { percent: 22, name: "22%" },
 };
-/** Копейки по правилу «половина вверх»: 3.03 × 20 / 120 = 0.505 даёт 0.51, а не 0.50 из-за двоичной дроби. */
-export const round2 = (n: number) => Math.round(Number((n * 100).toFixed(6))) / 100;
 const refuse = (text: string): never => {
   throw new InputError(`${text} Ничего не записано.`);
 };
@@ -142,9 +141,7 @@ function rows(
   const Товары = lines.map((l, i) => {
     const r = RATE[l.vatRate]!;
     const sum = round2(l.quantity * l.price);
-    const vat = round2(
-      opts.priceIncludesVat ? (sum * r.percent) / (100 + r.percent) : (sum * r.percent) / 100,
-    );
+    const vat = vatAmount(sum, r.percent, opts.priceIncludesVat);
     const withVat = opts.priceIncludesVat ? sum : round2(sum + vat);
     total += withVat;
     return {
@@ -752,11 +749,33 @@ export async function createTradeSales(
   const sent = built.Серии?.length ?? 0;
   let asInvoice = false;
   const result = await createCore(conn, set, head, confirm, notes, (created) => {
+    // Повтор выполненного создания: в журнале только ссылка, код и номер — сверять с ними нечего.
+    if (created["_operation_replayed"] === true) return undefined;
     asInvoice =
       kind === "customerOrder" && created["ЭтоЗаказКакСчет"] === true && head["Статус"] !== "НеСогласован";
     return rowsSavedNote(sent, built.Товары, created);
   });
+  const sc = result.structuredContent as { ref?: string; replayed?: boolean } | undefined;
+  // Повтор подтверждения: ответ на создание мог потеряться до смены статуса, поэтому заказ читается заново.
+  if (kind === "customerOrder" && confirm && sc?.replayed && sc.ref)
+    asInvoice = await stillAsInvoice(conn, set, sc.ref, head["Статус"]);
   return asInvoice ? orderAsInvoice(conn, set, result, input.status) : result;
+}
+
+/** Заказ остался с тем статусом, с которым создан, а база проводит его только «Не согласован». */
+async function stillAsInvoice(conn: Connection, set: string, ref: string, sent: unknown): Promise<boolean> {
+  if (sent === "НеСогласован") return false;
+  const fields = (await conn.getMetadata()).entities.get(set)?.properties ?? [];
+  if (!fields.some((p) => p.name === "ЭтоЗаказКакСчет")) return false;
+  try {
+    const order = await conn.client.getEntity(
+      `${set}(${odataGuid(ref)})?$format=json&$select=ЭтоЗаказКакСчет,Статус,Posted`,
+    );
+    return order["ЭтоЗаказКакСчет"] === true && order["Posted"] !== true && order["Статус"] === sent;
+  } catch {
+    // Заказ создан; не прочитали статус — причину отказа назовёт проведение (orderPostingReason).
+    return false;
+  }
 }
 
 const AS_INVOICE =
@@ -840,8 +859,12 @@ async function orderAsInvoice(
         Статус: "НеСогласован",
       });
       note = `${why} — такой и установлен.`;
-    } catch {
-      note = `${why}, но установить его не удалось: поменяйте статус перед проведением (update_entity).`;
+    } catch (e) {
+      const unknown =
+        !(e instanceof ODataError) || ["timeout", "network", "parse", "unknown"].includes(e.kind);
+      note = unknown
+        ? `${why}. Ответ 1С на смену статуса не получен: статус мог измениться. Перечитайте заказ перед проведением.`
+        : `${why}, но установить его не удалось: поменяйте статус перед проведением (update_entity).`;
     }
   return ok({ ...sc, notes: [...(sc.notes ?? []), note] });
 }

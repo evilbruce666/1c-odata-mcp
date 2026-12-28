@@ -5,7 +5,8 @@ import { InputError } from "../errors.js";
 import { tradeWriting } from "../odata/configuration.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { recordsOf } from "./trade-money.js";
-import { RATE, rateRefs, round2 } from "./trade-sales.js";
+import { round2 } from "../odata/money.js";
+import { RATE, rateRefs } from "./trade-sales.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 
 /**

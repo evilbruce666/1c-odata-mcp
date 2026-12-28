@@ -375,7 +375,9 @@ describe("правка организации", () => {
   it("обрыв: ответ не говорит «не записано» о записанном и называет, что уже изменено", async () => {
     const m = base();
     const org = await organization(m);
-    const args = { organization: org, taxAuthority: "9801", taxAuthorityName: "ДРУГАЯ", confirm: true };
+    const change = { organization: org, taxAuthority: "9801", taxAuthorityName: "ДРУГАЯ" };
+    const { sc } = await m.call(`${O}update_organization`, change);
+    const args = { ...change, confirm: true, operationId: sc["operationId"] };
     m.fail({ match: (_, set) => set === REGS, lost: true });
     const first = await m.call(`${O}update_organization`, args);
     expect(m.db[REGS]![0]).toMatchObject({ Code: "9801" });
@@ -798,8 +800,8 @@ describe("общая правка и пометка этих справочни�
   it("Бухгалтерия: пометка предопределённого — как раньше, без лишнего чтения", async () => {
     const kind = { Ref_Key: g("e", 1), Description: "Товары", Predefined: true, DeletionMark: false };
     const m = mini1C("bp30", { Catalog_ВидыНоменклатуры: [kind] });
-    const args = { entitySet: "Catalog_ВидыНоменклатуры", ref: g("e", 1), mark: true, confirm: true };
-    const r = await m.call(mark, args);
+    const args = { entitySet: "Catalog_ВидыНоменклатуры", ref: g("e", 1), mark: true };
+    const r = await m.run(mark, args);
     expect(r.isError, r.text).toBe(false);
     expect(kind.DeletionMark).toBe(true);
   });

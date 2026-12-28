@@ -189,6 +189,7 @@ function setup(schema: "bp30" | "ut11" = "bp30") {
     {
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-reconcile-")),
     },
     schema,
@@ -270,7 +271,11 @@ function setup(schema: "bp30" | "ut11" = "bp30") {
 
 const journaled = Object.entries(setup().tools)
   .filter(
-    ([name, t]) => name !== "write.operation.status" && t.inputSchema?.shape?.["operationId"] !== undefined,
+    ([name, t]) =>
+      name !== "write.operation.status" &&
+      // Правки, повтор которых безопасен, журнал не удерживает: test/edit-preview.test.ts.
+      !/\.(update_|mark_|move_)/.test(name) &&
+      t.inputSchema?.shape?.["operationId"] !== undefined,
   )
   .map(([name]) => name)
   .sort();

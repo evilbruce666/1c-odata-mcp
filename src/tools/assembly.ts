@@ -6,6 +6,7 @@ import { readByRefs as readRefs } from "../odata/accounting.js";
 import { unfRetail } from "../odata/configuration.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { requireEntity } from "../odata/publication.js";
+import { odataGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, fail, guard, organizationField } from "./_shared.js";
 import {
@@ -267,7 +268,7 @@ async function createTradeAssembly(
     const last = (
       await conn.client.getCollection<ODataEntity>(
         `${set}?$format=json&$top=1&$orderby=Date desc&$select=Number,Date,${TRADE_ACTIVITY}` +
-          `&$filter=Организация_Key eq guid'${guid(org)}' and Posted eq true and DeletionMark eq false`,
+          `&$filter=Организация_Key eq ${odataGuid(guid(org))} and Posted eq true and DeletionMark eq false`,
       )
     ).value[0];
     activity = last?.[TRADE_ACTIVITY] ? String(last[TRADE_ACTIVITY]) : undefined;

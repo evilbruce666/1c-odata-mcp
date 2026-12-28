@@ -1,4 +1,5 @@
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import { round2 as round } from "../odata/money.js";
 import { z } from "zod";
 import type { Connection, ServerContext } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -23,7 +24,6 @@ const MAX_LINES = 1000;
 /** Деньги в акте называются «Оплата» независимо от стороны. */
 const MONEY = /Списание|РасчетныйСчет|КассовыйОрдер|ПлатежнойКарт|Эквайринг/;
 
-const round = (n: number) => Math.round(n * 100) / 100;
 const ru = (day: string) => day.slice(0, 10).split("-").reverse().join(".");
 
 export interface ReconciliationLine {

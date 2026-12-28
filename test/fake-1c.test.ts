@@ -538,7 +538,10 @@ describe("LineNumber в строках от пользователя — не о
 
 describe("запрет записи закрывается при сбое проверки базы (ревью: 503 на $metadata — и PATCH уходил)", () => {
   it("update_entity с confirm: проверка не удалась — отказ, запросов на запись нет", async () => {
-    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" }, { schema: "ut11" });
+    const fake = fake1C(
+      { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" },
+      { schema: "ut11" },
+    );
     vi.spyOn(fake.conn, "available").mockRejectedValueOnce(new Error("HTTP 503"));
     const tool = manifest.tools.find((t) => t.name === "write.entity.update_entity")!;
     const registered = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools[
@@ -629,7 +632,10 @@ describe("запись на снимке схемы УТ 11 отказывает
   ]);
   it.each(cases)("%s — %s", async (name, variant, tool) => {
     // Без READ_ONLY: запись включена, и остановить её должна именно проверка конфигурации.
-    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" }, { schema: "ut11" });
+    const fake = fake1C(
+      { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" },
+      { schema: "ut11" },
+    );
     if (variant !== "полный состав") {
       const available = await fake.conn.available();
       vi.spyOn(fake.conn, "available").mockResolvedValue(
@@ -657,7 +663,10 @@ describe("запись на снимке схемы УТ 11 отказывает
 describe("запись цен в УТ: допуск только для документа цен, остальное по-прежнему отказывает", () => {
   const PRICE_DOC = "Document_УстановкаЦенНоменклатуры";
   const call = async (name: string, args: Record<string, unknown>, schema: FakeSchema = "ut11") => {
-    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" }, { schema });
+    const fake = fake1C(
+      { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" },
+      { schema },
+    );
     const registered = (createServer(fake.ctx) as unknown as { _registeredTools: Tools })._registeredTools[
       name
     ]!;
@@ -698,7 +707,10 @@ describe("запись цен в УТ: допуск только для доку
   });
 
   it("сбой чтения схемы при проверке цен — отказ, а не допуск", async () => {
-    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" }, { schema: "ut11" });
+    const fake = fake1C(
+      { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" },
+      { schema: "ut11" },
+    );
     // Состав базы известен (регистр бухгалтерии не опубликован — УТ), а схема полей не читается: проверка цен падает.
     const meta = await fake.conn.getMetadata();
     vi.spyOn(fake.conn, "available").mockResolvedValue(new Set(meta.entities.keys()));
@@ -725,6 +737,7 @@ describe("запрет записи по регистру из настройк�
     const fake = fake1C({
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
       ODATA_ACCOUNTING_CONFIG: JSON.stringify({ register: CUSTOM }),
     });
     const available = await fake.conn.available();
@@ -827,14 +840,14 @@ describe("самопроверка: поддельная 1С отвечает н
 
   it("запись поля, которого нет в документе или в строке табличной части", async () => {
     // Ошибка из первой версии PR #43: у банковских документов контрагент составной, Контрагент_Key нет.
-    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
     const v = await expectRejected(fake, () =>
       fake.conn.client.request(`Document_ПоступлениеНаРасчетныйСчет(guid'${id}')?$format=json`, "PATCH", {
         Контрагент_Key: id,
       }),
     );
     expect(v).toContain("Контрагент_Key");
-    const f2 = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    const f2 = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
     await expectRejected(f2, () =>
       f2.conn.client.request(`Document_ПоступлениеНаРасчетныйСчет(guid'${id}')?$format=json`, "PATCH", {
         РасшифровкаПлатежа: [{ Выдуманное: 1 }],
@@ -843,7 +856,7 @@ describe("самопроверка: поддельная 1С отвечает н
   });
 
   it("вид операции, которого нет в перечислениях", async () => {
-    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
     const v = await expectRejected(fake, () =>
       fake.conn.client.request(`Document_ПоступлениеНаРасчетныйСчет(guid'${id}')?$format=json`, "PATCH", {
         ВидОперации: "ОплатаОтПокупателя",

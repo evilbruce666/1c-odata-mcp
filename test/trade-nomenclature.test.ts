@@ -92,6 +92,7 @@ function setup(schema: FakeSchema = "ut11", usage: Record<string, number> = { [P
     {
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-tn-")),
     },
     {

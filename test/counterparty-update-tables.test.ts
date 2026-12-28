@@ -38,7 +38,7 @@ const row = (LineNumber: string, Свойство_Key: string, Значение:
 afterEach(() => vi.restoreAllMocks());
 
 function setup(existing: Row[], readError?: Error, contacts: Row[] = []) {
-  const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+  const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
   const published = f.conn.available.bind(f.conn);
   vi.spyOn(f.conn, "available").mockImplementation(
     async () =>
@@ -221,7 +221,7 @@ describe("«непереданное не меняется»: в PATCH толь�
     ["write.counterparty.update_counterparty", { name: "ZZ-TEST" }, { Description: "ZZ-TEST" }],
     ["write.catalog.update_nomenclature", { article: "AB-1" }, { Артикул: "AB-1" }],
   ])("%s", async (name, args, body) => {
-    const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
     const patch = vi
       .spyOn(f.conn.client, "patch")
       .mockImplementation(async () => ({ Ref_Key: REF }) as never);
@@ -238,7 +238,7 @@ describe("«непереданное не меняется»: в PATCH толь�
 describe("copy_document — только документы", () => {
   // Копия справочника обошла бы проверки дубля ИНН и родителя; тесты копии брали только документы.
   it("справочник — отказ уже в предпросмотре: без него подтверждать нечего", async () => {
-    const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+    const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
     const read = vi.spyOn(f.conn.client, "getEntity");
     const tools = (
       createServer(f.ctx) as unknown as {

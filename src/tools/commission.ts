@@ -14,7 +14,7 @@ import { dayOf, normRef } from "../odata/supplier-orders.js";
 import { commissionPendingResultSchema, createResultSchema } from "../schemas/output.js";
 import { databaseField, guard, ok, organizationField } from "./_shared.js";
 import { recordsOf } from "./trade-money.js";
-import { round2 } from "./trade-sales.js";
+import { round2 } from "../odata/money.js";
 import { confirmField, createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write.js";
 
 /**

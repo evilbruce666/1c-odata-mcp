@@ -2,7 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { ODataError } from "../odata/errors.js";
-import { buildQuery } from "../odata/query.js";
+import { buildQuery, odataGuid } from "../odata/query.js";
 import { InputError } from "../errors.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { fail } from "./_shared.js";
@@ -253,7 +253,7 @@ async function unfItemAccounts(
   if (!parentRef) return `Папка не указана. ${ask}`;
   const { value } = await conn.client.getCollection<ODataEntity>(
     `${set}${buildQuery({
-      filter: `Parent_Key eq guid'${parentRef}' and IsFolder eq false and DeletionMark eq false and ТипНоменклатуры eq '${service ? "Услуга" : "Запас"}'`,
+      filter: `Parent_Key eq ${odataGuid(parentRef)} and IsFolder eq false and DeletionMark eq false and ТипНоменклатуры eq '${service ? "Услуга" : "Запас"}'`,
       select: ["Ref_Key", ...fields],
       top: 500,
     })}`,

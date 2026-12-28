@@ -66,7 +66,13 @@ async function main(): Promise<number> {
     getCollection: (path: string) => Promise<{ value: Json[] }>;
   };
 
+  /** Подтверждение без operationId сначала делает предпросмотр: без него запись отказывает. */
   const run = async (name: string, a: Json): Promise<Result> => {
+    if (a["confirm"] !== true || a["operationId"] !== undefined) return once(name, a);
+    const p = await once(name, { ...a, confirm: false });
+    return p.err ? p : once(name, { ...a, operationId: p.sc["operationId"] });
+  };
+  const once = async (name: string, a: Json): Promise<Result> => {
     const tool = tools[name];
     if (!tool) return { err: true, sc: {}, text: `нет инструмента ${name}` };
     const parsed = tool.inputSchema.safeParse({ database: db, ...a });

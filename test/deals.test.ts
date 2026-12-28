@@ -147,7 +147,13 @@ function setup(schema: FakeSchema = "ka26", hidden: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "1c-deals-"));
   dirs.push(dir);
   const fake = fake1C(
-    { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_WRITE_JOURNAL_DIR: dir, ODATA_RETRIES: "0" },
+    {
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
+      ODATA_WRITE_JOURNAL_DIR: dir,
+      ODATA_RETRIES: "0",
+    },
     {
       schema,
       hidden,

@@ -544,7 +544,7 @@ async function utObject(
     if (obj || !available.has(set)) continue;
     obj = (
       await conn.client.getCollection<ODataEntity>(
-        `Catalog_ОбъектыРасчетов${buildQuery({ filter: `Объект eq cast(guid'${id}', '${set}')`, select })}`,
+        `Catalog_ОбъектыРасчетов${buildQuery({ filter: `Объект eq cast(${odataGuid(id)}, '${set}')`, select })}`,
       )
     ).value[0];
   }
@@ -805,8 +805,8 @@ async function unfOpenBalance(
   advance: boolean,
 ): Promise<OpenSlice[]> {
   const condition =
-    `Документ eq cast(guid'${guid(d.ref)}', '${d.set}') and Контрагент_Key eq guid'${guid(counterparty)}' ` +
-    `and Договор_Key eq guid'${contract}' and ТипРасчетов eq '${advance ? "Аванс" : "Долг"}'`;
+    `Документ eq cast(${odataGuid(guid(d.ref))}, '${d.set}') and Контрагент_Key eq ${odataGuid(guid(counterparty))} ` +
+    `and Договор_Key eq ${odataGuid(contract)} and ТипРасчетов eq '${advance ? "Аванс" : "Долг"}'`;
   // Заказ в расчётах с покупателями — составное поле, с поставщиками — ссылка на заказ поставщику (живая rtl).
   const orderFields = party === "customer" ? ["Заказ", "Заказ_Type"] : ["Заказ_Key"];
   const { value } = await conn.client.getCollection<ODataEntity>(
@@ -1166,7 +1166,7 @@ export async function verifyDebtAdjustmentMovements(
     for (const register of registers) {
       const { value } = await conn.client.getCollection<ODataEntity>(
         `${register}_RecordType${buildQuery({
-          filter: `Recorder eq cast(guid'${id}', '${entitySet}')`,
+          filter: `Recorder eq cast(${odataGuid(id)}, '${entitySet}')`,
           select: ["Сумма", "Active"],
         })}`,
       );

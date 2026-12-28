@@ -147,7 +147,12 @@ function setup(
   dirs.push(dir);
   const queries: FakeQuery[] = [];
   const fake = fake1C(
-    { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_WRITE_JOURNAL_DIR: dir },
+    {
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
+      ODATA_WRITE_JOURNAL_DIR: dir,
+    },
     {
       schema,
       ...(o.hidden ? { hidden: o.hidden } : {}),

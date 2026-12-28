@@ -51,6 +51,7 @@ async function fixture(entitySet = SET) {
     ODATA_PASSWORD: "synthetic",
     READ_ONLY: "false",
     ODATA_WRITABLE: "true",
+    ODATA_REQUIRE_PREVIEW: "false",
     WRITE_JOURNAL_DIR: dir,
   });
   const conn = new Connection(
@@ -212,7 +213,11 @@ async function fixture(entitySet = SET) {
     throw new Error(`Unexpected synthetic path ${path}`);
   });
   const tools = (
-    createServer({ db: () => conn, databases: () => [], behavior: {} } as never) as unknown as {
+    createServer({
+      db: () => conn,
+      databases: () => [],
+      behavior: { requirePreview: false },
+    } as never) as unknown as {
       _registeredTools: Record<string, { handler: (args: object, extra: object) => Promise<CallToolResult> }>;
     }
   )._registeredTools;

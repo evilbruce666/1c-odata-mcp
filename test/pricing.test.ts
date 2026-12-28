@@ -157,6 +157,7 @@ function setup(o: Options = {}) {
     {
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-pricing-")),
       ...(o.maxResponseChars ? { ODATA_MAX_RESPONSE_CHARS: String(o.maxResponseChars) } : {}),
       ...(o.analyticsMaxRows ? { ODATA_ANALYTICS_MAX_ROWS: String(o.analyticsMaxRows) } : {}),
@@ -649,7 +650,7 @@ describe("пометка удаления документа цен в Бухг�
   const ref = "11111111-1111-4111-8111-111111111111";
   const mark = async (withPriceSchema: boolean) => {
     const fake = fake1C(
-      { READ_ONLY: "false", ODATA_WRITABLE: "true" },
+      { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" },
       {
         data: (q) =>
           q.base === "Document_УстановкаЦенНоменклатуры"

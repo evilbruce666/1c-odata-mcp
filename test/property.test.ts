@@ -1,7 +1,7 @@
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { Connection } from "../src/context.js";
-import { buildQuery, contains, odataGuid, odataString } from "../src/odata/query.js";
+import { buildQuery, contains, odataGuid, odataString, resourceUrl } from "../src/odata/query.js";
 import { readRegisterRows } from "../src/odata/register-rows.js";
 import { netAccruals } from "../src/odata/tax-calendar.js";
 import { oneLine } from "../src/tools/preview-view.js";
@@ -59,7 +59,7 @@ function parseLiteral(literal: string): string {
 
 describe("литералы запроса к 1С", () => {
   it("строка не выходит из кавычек и читается обратно без потерь", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(anyText, (s) => {
         expect(parseLiteral(odataString(s))).toBe(s);
       }),
@@ -67,7 +67,7 @@ describe("литералы запроса к 1С", () => {
   });
 
   it("подстрока: символы ПОДОБНО экранированы, обратная косая в паре, литерал цел", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(anyText, (s) => {
         const m = /^substringof\((.*), Поле\)$/s.exec(contains("Поле", s));
         expect(m).not.toBeNull();
@@ -81,13 +81,13 @@ describe("литералы запроса к 1С", () => {
   });
 
   it("GUID: принимается только формат GUID, на выходе — без скобок и кавычек", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.uuid(), fc.boolean(), fc.boolean(), (u, braces, upper) => {
         const raw = upper ? u.toUpperCase() : u;
         expect(odataGuid(braces ? `{${raw}}` : raw)).toBe(`guid'${raw}'`);
       }),
     );
-    fc.assert(
+    return fc.assert(
       fc.property(anyText, (s) => {
         let out: string | undefined;
         try {
@@ -101,7 +101,7 @@ describe("литералы запроса к 1С", () => {
   });
 
   it("параметры запроса: любое значение отбора — ровно один $filter, читается обратно без потерь", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(anyText.filter(Boolean), fc.array(anyText, { maxLength: 3 }), (filter, select) => {
         const q = buildQuery({ filter, select: select.length ? select : undefined, top: 5 });
         expect(q.startsWith("?")).toBe(true);
@@ -182,7 +182,7 @@ describe("текст из 1С на экране подтверждения", () 
   /* eslint-enable no-control-regex */
 
   it("одна строка без управляющих, невидимых и символов направления; повтор ничего не меняет", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.string({ unit, maxLength: 80 }), (s) => {
         const out = oneLine(s);
         expect(out).not.toMatch(hidden);
@@ -195,7 +195,7 @@ describe("текст из 1С на экране подтверждения", () 
 
   it("обычный текст не искажается", () => {
     const plain = fc.stringMatching(/^[А-Яа-яЁёA-Za-z0-9.,«»"№-]+( [А-Яа-яЁёA-Za-z0-9.,«»"№-]+)*$/);
-    fc.assert(
+    return fc.assert(
       fc.property(plain, (s) => {
         expect(oneLine(s)).toBe(s);
       }),
@@ -218,7 +218,7 @@ describe("свод начислений налогов", () => {
   const cents = (n: number) => Math.round(n * 100);
 
   it("по каждому счёту итог свода равен сумме активных строк: сторно переносит, но не теряет", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.array(row, { maxLength: 12 }), (rows) => {
         const raw = rows.map((r) => ({
           ...r,
@@ -241,5 +241,48 @@ describe("свод начислений налогов", () => {
       }),
       { numRuns: 2000 },
     );
+  });
+});
+
+describe("адрес запроса к базе", () => {
+  const BASE = "https://1c.example/buh/odata/standard.odata/";
+  const REF = "11111111-1111-4111-8111-111111111111";
+  const evil = fc.oneof(
+    anyText,
+    fc.constantFrom(
+      "1)/../../../../other/odata/standard.odata/Catalog_Y?x=",
+      "%27)/../../../../other/odata/standard.odata/Catalog_Y(guid%27",
+      `${REF})/Post?`,
+      `${REF}#`,
+      `${REF}?$select=`,
+      "",
+    ),
+  );
+  it("ссылка — только GUID: любая другая строка не становится адресом", () => {
+    return fc.assert(
+      fc.property(evil, (raw) => {
+        // Так ссылку чистят инструменты: скобки и кавычки долой.
+        const ref = raw.replace(/[{}']/g, "");
+        fc.pre(ref !== REF);
+        expect(() => resourceUrl(BASE, `Catalog_X(guid'${ref}')?$format=json`)).toThrow(/Ref_Key/);
+      }),
+      { numRuns: 1000 },
+    );
+  });
+  it("адрес не выходит за публикацию и в имени объекта", () => {
+    for (const path of ["../../../other/odata/standard.odata/X", "/other/X", "https://evil.example/X", "X#y"])
+      expect(() => resourceUrl(BASE, path), path).toThrow(/за пределы публикации/);
+  });
+  it("обычные запросы проходят: ключ, действие, условие виртуальной таблицы, отбор с кавычками и вопросом", () => {
+    const filter = buildQuery({ filter: `Description eq ${odataString("ООО 'guid'x' #1?")}` });
+    for (const path of [
+      `Catalog_X(guid'${REF}')?$format=json`,
+      `Document_X(guid'${REF}')/Post?PostingModeOperational=false`,
+      `AccumulationRegister_X/Balance(Condition='Организация_Key eq guid''${REF}''')`,
+      `Catalog_X${filter}`,
+      "$metadata",
+      "",
+    ])
+      expect(resourceUrl(BASE, path).startsWith(BASE), path).toBe(true);
   });
 });

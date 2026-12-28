@@ -20,7 +20,7 @@ const REF_HINT = "нужен Ref_Key (GUID); найдите его инстру�
 export function odataGuid(value: string): string {
   const v = value.trim().replace(/[{}]/g, "");
   if (!GUID_RE.test(v)) {
-    throw new Error(`Некорректный GUID: ${value}`);
+    throw new InputError(`Ссылка «${value}» — ${REF_HINT}.`);
   }
   return `guid'${v}'`;
 }
@@ -33,6 +33,23 @@ export function refGuid(value: string): string {
   const v = value.replace(/[{}']/g, "").trim();
   if (!GUID_RE.test(v)) throw new InputError(`Ссылка «${value}» — ${REF_HINT}. Ничего не записано.`);
   return v;
+}
+
+/**
+ * Адрес запроса к базе. Последняя проверка перед отправкой, одна на все инструменты: ссылка в ключе объекта — GUID, а
+ * адрес остаётся внутри публикации. Частные проверки у инструментов дают более понятный текст, но забыть их можно.
+ */
+export function resourceUrl(baseUrl: string, path: string): string {
+  const resource = path.split(/[?#]/, 1)[0]!;
+  // Ключ, который обрывается до закрывающей кавычки, значит, что «?» или «#» пришли в самой ссылке.
+  // В Condition виртуальной таблицы кавычки удвоены.
+  for (const [, value, end] of resource.matchAll(/guid'{1,2}([^']*)('?)/g))
+    if (!GUID_RE.test(value!) || !end) throw new InputError(`Ссылка «${value}» — ${REF_HINT}.`);
+  const base = new URL(baseUrl);
+  const url = new URL(path, base);
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname) || url.hash)
+    throw new InputError("Адрес запроса выходит за пределы публикации базы: проверьте имя объекта и ссылку.");
+  return url.toString();
 }
 
 /**

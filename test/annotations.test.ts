@@ -29,6 +29,8 @@ const DESTRUCTIVE = [
   "write.counterparty.create_contact_person",
   "write.counterparty.set_group",
   "write.counterparty.update_counterparty",
+  "write.crm.move_deal",
+  "write.crm.update_deal",
   "write.document.align_bank_payment_amounts",
   "write.document.apply_bank_settlement_settings",
   "write.document.post_document",

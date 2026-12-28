@@ -1,4 +1,6 @@
 import { createUnfAdvanceReport, createUnfInvoice, verifyUnfDocMovements } from "./unf-docs.js";
+import { versionCheck } from "../odata/version-context.js";
+import { documentTotal, round2, vatAmount, withVat } from "../odata/money.js";
 import { BARCODE_RE, barcodeOwners, barcodeRefusal, writeBarcode } from "./barcode-write.js";
 import { addUnfLine, copyUnfDocument, removeUnfLine, unfEditTarget, updateUnfFields } from "./unf-edit.js";
 import {
@@ -508,15 +510,7 @@ type LineAccountsFor = (line: GoodsLine) => Record<string, string>;
 /** Счета в строке не заполняются (счёт поставщика, счёт покупателю — проводок нет). */
 const noAccounts: LineAccountsFor = () => ({});
 
-/** НДС, входящий в сумму, по ставке «НДС20» и т. п.; «БезНДС» и «НДС0» — 0. */
-const includedVat = (amount: number, rate: string): number => {
-  const pct = Number(/^НДС(\d+)$/.exec(rate)?.[1] ?? 0);
-  return pct ? Math.round(((amount * pct) / (100 + pct)) * 100) / 100 : 0;
-};
-
-/** Округление денег до копеек — суммы складываем только через него. */
-const roundMoney = (n: number): number => Math.round(n * 100) / 100;
-const lineSum = (l: GoodsLine): number => roundMoney(l.quantity * l.price);
+const lineSum = (l: GoodsLine): number => round2(l.quantity * l.price);
 const rowsTotal = (rows: Array<Record<string, unknown>>): number =>
   Math.round(rows.reduce((s, r) => s + (r["Сумма"] as number), 0) * 100) / 100;
 
@@ -528,9 +522,8 @@ const NOT_CARRIED_ROW_FIELDS = ["LineNumber", "Сумма", "СуммаНДС", 
 
 /**
  * Слагаемые суммы НДС строки не изменились — значит прежняя сумма налога верна.
- * Пересчитать её мы не можем: формула зависит от СуммаВключаетНДС документа и
- * процента ставки, и угадывать тут нельзя. Но и терять нельзя — иначе у документа
- * с НДС строка уезжает в 1С с нулевым налогом.
+ * Её мог поправить бухгалтер, поэтому она переносится; у изменённой строки налог считает
+ * withVat (src/odata/money.ts).
  */
 function vatInputsUnchanged(l: GoodsLine): boolean {
   const s = l.source;
@@ -630,7 +623,7 @@ async function createGoodsDoc(
   },
   confirm: boolean,
 ) {
-  const rows = buildGoodsRows(p.lines, p.lineAccountsFor);
+  const rows = withVat(buildGoodsRows(p.lines, p.lineAccountsFor), p.sumIncludesVat);
   const payload = clean({
     Date: await docDate(conn, p.date),
     Posted: false,
@@ -641,7 +634,7 @@ async function createGoodsDoc(
     СчетУчетаРасчетовСКонтрагентом_Key: p.settlement,
     БанковскийСчетОрганизации_Key: p.bankAccountKey,
     СуммаВключаетНДС: p.sumIncludesVat,
-    СуммаДокумента: rowsTotal(rows),
+    СуммаДокумента: documentTotal(rows, p.sumIncludesVat),
     Товары: rows,
   });
   return createOrPreview(conn, entitySet, withInvoiceLink(payload, p.invoiceKey), confirm);
@@ -690,17 +683,20 @@ async function createServicesPurchase(
   const settlement = conn.cfg?.accounting?.strictDefaults
     ? undefined
     : (await resolveDefaultAccounts(conn, ["payable"])).get("payable");
-  const rows = p.services.map((l, i) =>
-    clean({
-      LineNumber: i + 1,
-      Номенклатура_Key: l.nomenclatureRef,
-      ...(l.content === undefined ? {} : { Содержание: l.content }),
-      Количество: l.quantity,
-      Цена: l.price,
-      Сумма: roundMoney(l.quantity * l.price),
-      СтавкаНДС: l.vatRate,
-      ...analytics[i],
-    }),
+  const rows = withVat(
+    p.services.map((l, i) =>
+      clean({
+        LineNumber: i + 1,
+        Номенклатура_Key: l.nomenclatureRef,
+        ...(l.content === undefined ? {} : { Содержание: l.content }),
+        Количество: l.quantity,
+        Цена: l.price,
+        Сумма: round2(l.quantity * l.price),
+        СтавкаНДС: l.vatRate,
+        ...analytics[i],
+      }),
+    ),
+    p.sumIncludesVat,
   );
   const payload = clean({
     Date: await docDate(conn, p.date),
@@ -712,7 +708,7 @@ async function createServicesPurchase(
     Склад_Key: warehouseKey,
     СчетУчетаРасчетовСКонтрагентом_Key: settlement,
     СуммаВключаетНДС: p.sumIncludesVat,
-    СуммаДокумента: rowsTotal(rows),
+    СуммаДокумента: documentTotal(rows, p.sumIncludesVat),
     Услуги: rows,
   });
   return createOrPreview(conn, set, payload, p.confirm);
@@ -1131,16 +1127,10 @@ async function agentServiceRows(
 
 /** Сумма строк, которые правка таблицы section не трогает: вторая табличная часть и агентские услуги. */
 const untouchedTotal = (doc: Record<string, unknown>, section: Section): number =>
-  rowsSum([...sectionRows(doc, otherSection(section)), ...agentRows(doc)]);
+  documentTotal([...sectionRows(doc, otherSection(section)), ...agentRows(doc)], includesVat(doc));
 
-/**
- * Сумма «Сумма» по строкам. Документ может нести позиции в ОБЕИХ ТЧ (реализация
- * с товарами и услугами), поэтому итог документа = правимая ТЧ + вторая как есть:
- * считать только по одной значило бы занизить СуммаДокумента.
- */
-export function rowsSum(rows: Array<Record<string, unknown>>): number {
-  return roundMoney(rows.reduce((s, r) => s + Number(r["Сумма"] ?? 0), 0));
-}
+/** Признак «сумма включает НДС» документа; у документов без него налог в сумму не добавляется. */
+const includesVat = (doc: Record<string, unknown>): boolean => doc["СуммаВключаетНДС"] !== false;
 
 /**
  * Читает документ: организация, проведён ли, заполненная ТЧ и её строки.
@@ -1167,6 +1157,7 @@ async function getDocInfo(
   agentCount: number;
   /** Счёт покупателю в шапке реализации (Бухгалтерия): новые строки получают ту же ссылку. */
   invoiceKey: string | undefined;
+  sumIncludesVat: boolean;
 }> {
   const doc = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
   const section = pickSection(
@@ -1190,6 +1181,7 @@ async function getDocInfo(
     otherCount: sectionRows(doc, otherSection(section)).length,
     agentCount: agentRows(doc).length,
     invoiceKey: refOrUndefined(doc["СчетНаОплатуПокупателю_Key"]),
+    sumIncludesVat: includesVat(doc),
   };
 }
 
@@ -1350,8 +1342,9 @@ async function buildSectionRows(
   invoiceKey?: string,
   /** Строки документа до правки: у них новая строка услуг берёт счёт затрат и статью. */
   previous?: GoodsLine[],
+  sumIncludesVat = true,
 ): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
-  const built = await buildSectionRowsOf(
+  const plain = await buildSectionRowsOf(
     conn,
     entitySet,
     orgKey,
@@ -1361,7 +1354,10 @@ async function buildSectionRows(
     receiverKey,
     previous,
   );
-  if (!built || !invoiceKey) return built;
+  if (!plain) return undefined;
+  const rows = withVat(plain, sumIncludesVat);
+  const built = { rows, total: documentTotal(rows, sumIncludesVat) };
+  if (!invoiceKey) return built;
   return {
     ...built,
     rows: built.rows.map((r) => (refOrUndefined(r[INVOICE_LINK]) ? r : { ...r, [INVOICE_LINK]: invoiceKey })),
@@ -1378,16 +1374,16 @@ async function buildSectionRowsOf(
   /** Склад-получатель перемещения: по нему — НовыйСчетУчета_Key строк. */
   receiverKey?: string,
   previous?: GoodsLine[],
-): Promise<{ rows: Array<Record<string, unknown>>; total: number } | undefined> {
+): Promise<Array<Record<string, unknown>> | undefined> {
   const inList = (arr: readonly string[]): boolean => arr.includes(entitySet);
   if (inList(WRITE_DOCUMENTS.customerInvoice)) {
     const rows = buildInvoiceRows(lines);
-    return { rows, total: rowsTotal(rows) };
+    return rows;
   }
   if (inList(WRITE_DOCUMENTS.servicesAct)) {
     const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, "service");
     const rows = buildGoodsRows(lines, lineAccountsFor);
-    return { rows, total: rowsTotal(rows) };
+    return rows;
   }
   // Реализация/поступление и возвраты: возврат покупателя считается как реализация
   // (Дт 90/62), возврат поставщику — как поступление (Дт 41/19).
@@ -1402,7 +1398,7 @@ async function buildSectionRowsOf(
     const kind = sale ? (section === "Услуги" ? "service" : "shipment") : "purchase";
     const { lineAccountsFor } = await goodsAccounts(conn, orgKey, lines, kind, undefined, warehouseKey);
     const rows = buildGoodsRows(lines, lineAccountsFor);
-    return { rows, total: rowsTotal(rows) };
+    return rows;
   }
   if (
     inList(WRITE_DOCUMENTS.surplus) ||
@@ -1425,7 +1421,7 @@ async function buildSectionRowsOf(
         ...lineAcc(l.nomenclatureRef),
       }),
     );
-    return { rows, total: rowsTotal(rows) };
+    return rows;
   }
   return undefined;
 }
@@ -1442,7 +1438,7 @@ async function purchaseServiceRows(
   orgKey: string,
   lines: GoodsLine[],
   previous: GoodsLine[],
-): Promise<{ rows: Array<Record<string, unknown>>; total: number }> {
+): Promise<Array<Record<string, unknown>>> {
   refuseBpSeries(lines);
   const sources = previous.flatMap((l) => (l.source ? [l.source] : []));
   const pick = (r: Record<string, unknown>) =>
@@ -1478,7 +1474,7 @@ async function purchaseServiceRows(
       СтавкаНДС: l.vatRate,
     }),
   );
-  return { rows, total: rowsTotal(rows) };
+  return rows;
 }
 
 /**
@@ -1615,6 +1611,12 @@ export async function resolveDefaultCurrency(
   }
 }
 
+/** Сверка версии у правок: читает её patchOrPreview (src/odata/version-context.ts). */
+const editVersionField = expectedDocumentVersion
+  .optional()
+  .describe(
+    "dataVersion из предпросмотра: перед записью версия читается заново, и если объект изменили — отказ",
+  );
 export const confirmField = z
   .boolean()
   .default(false)
@@ -2666,8 +2668,10 @@ async function currentValues(
   entitySet: string,
   guid: string,
   fields: Record<string, unknown>,
+  /** Поля, которые нужны сверх меняемых. */
+  also: string[] = [],
 ): Promise<Record<string, unknown> | undefined> {
-  const keys = [...(await scalarFields(conn, entitySet, fields)).keys()];
+  const keys = [...(await scalarFields(conn, entitySet, fields)).keys(), ...also];
   if (keys.length === 0) return undefined;
   return readFields(conn, entitySet, guid, keys).catch(() => undefined);
 }
@@ -2818,6 +2822,10 @@ async function nomenclatureChangeRefused(
   );
 }
 
+const changedSince = (now: unknown): string =>
+  `Объект изменили после предпросмотра: версия сейчас ${now === undefined ? "не прочиталась" : `«${String(now)}»`}. ` +
+  "Сделайте новый предпросмотр и сверьте значения. Ничего не записано.";
+
 export async function patchOrPreview(
   conn: Connection,
   entitySet: string,
@@ -2831,18 +2839,30 @@ export async function patchOrPreview(
   // Проверка не зависит от состояния документа — одинаково в предпросмотре и при подтверждении.
   const refusal = bankSettlementPatchRefusal(entitySet, fields);
   if (refusal) return fail(refusal);
+  const version = versionCheck();
+  const versioned = version ? await hasField(conn, entitySet, "DataVersion") : false;
+  if (version?.expected && !versioned)
+    throw new InputError(`У ${entitySet} нет DataVersion: уберите expectedDataVersion. Ничего не записано.`);
   if (!confirm) {
+    const before = await currentValues(conn, entitySet, guid, fields, versioned ? ["DataVersion"] : []);
+    const { DataVersion: dataVersion, ...current } = before ?? {};
+    if (version?.expected && dataVersion !== version.expected) return fail(changedSince(dataVersion));
     return ok({
       dryRun: true,
       database: conn.cfg.name,
       willPatch: `${entitySet}(${guid})`,
-      ...(await tryPreviewView(conn, entitySet, fields, await currentValues(conn, entitySet, guid, fields))),
+      ...(typeof dataVersion === "string" ? { dataVersion } : {}),
+      ...(await tryPreviewView(conn, entitySet, fields, before ? current : undefined)),
       fields,
       ...extra,
       note: conn.cfg.writable
-        ? "Предпросмотр изменения. Чтобы применить, повторите с confirm=true."
+        ? "Предпросмотр изменения. Чтобы применить, повторите с confirm=true и operationId из этого ответа."
         : `Предпросмотр. ВНИМАНИЕ: запись в базу "${conn.cfg.name}" запрещена — включите ${writableHint(conn.cfg)} (и READ_ONLY=false).`,
     });
+  }
+  if (version?.expected) {
+    const { DataVersion: now } = await readFields(conn, entitySet, guid, ["DataVersion"]);
+    if (now !== version.expected) return fail(changedSince(now));
   }
   let updated: ODataEntity;
   try {
@@ -2980,6 +3000,30 @@ async function createSubordinate(
 /** Раньше этого срока после попытки операцию нельзя закрыть как неприменённую даже вручную. */
 const NOT_APPLIED_MIN_AGE_SEC = 120;
 
+/**
+ * Сверка движений после проведения: первая проверка, которой документ знаком. Одна на оба пути post_document — раньше у
+ * пути с expectedDataVersion проверок было вдвое меньше. undefined — документ проводит проводки.
+ */
+async function verifyMovements(conn: Connection, entitySet: string, guid: string, post: boolean) {
+  return (
+    (await verifyPriceMovements(conn, entitySet, guid, post)) ??
+    (await verifyStockMovements(conn, entitySet, guid, post)) ??
+    (await verifyMoneyMovements(conn, entitySet, guid, post)) ??
+    (await verifySalesMovements(conn, entitySet, guid, post)) ??
+    (await verifyTradeAdvance(conn, entitySet, guid, post)) ??
+    (await verifyTradeReport(conn, entitySet, guid, post)) ??
+    (await verifyTradeCorrection(conn, entitySet, guid, post)) ??
+    (await verifyAccountingCorrection(conn, entitySet, guid, post)) ??
+    (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
+    (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
+    (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
+    (await verifyUnfAssemblyMovements(conn, entitySet, guid, post)) ??
+    (await verifyTradeAssemblyMovements(conn, entitySet, guid, post)) ??
+    (await verifyDebtAdjustmentMovements(conn, entitySet, guid, post)) ??
+    (await verifyUnfDocMovements(conn, entitySet, guid, post))
+  );
+}
+
 export function registerWriteTools(server: McpServer, ctx: ServerContext): void {
   server.registerTool(
     "write.operation.status",
@@ -3036,6 +3080,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             ...(entry.result?.["RecordPath"] ? { recordPath: entry.result["RecordPath"] } : {}),
           });
         }
+        if (entry.state === "prepared" && entry.edit?.attempted)
+          return ok({
+            ...common,
+            status: "unverifiable",
+            retrySafe: true,
+            note:
+              "Подтверждение правки отправляли, но успеха журнал не записал. Прочитайте объект: если изменения нет, " +
+              "повторите подтверждение с тем же operationId и аргументами — значения пишутся целиком, повтор безопасен.",
+          });
         if (entry.state === "prepared") {
           return ok({
             ...common,
@@ -3393,7 +3446,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       description:
         "Ставит/снимает пометку на удаление у объекта (как в 1С) — мягкое удаление, " +
         "физически данные не стираются. По умолчанию предпросмотр (dry-run); для применения " +
-        "повторите с confirm=true. Полезно, чтобы убрать ошибочно созданную запись." +
+        "повторите с confirm=true и operationId из этого ответа. Полезно, чтобы убрать ошибочно созданную запись." +
         " " +
         "Снять пометку — тот же вызов с mark=false. Проведённый документ установки цен сначала отмените (post_document с post=false). Для проведения и его отмены этот инструмент не нужен — post_document.",
       inputSchema: z.object({
@@ -3441,7 +3494,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             database: conn.cfg.name,
             willPatch: `${entitySet}(${guid})`,
             payload: { DeletionMark: mark },
-            note: "Предпросмотр. Чтобы применить пометку, повторите с confirm=true.",
+            note: "Предпросмотр. Чтобы применить пометку, повторите с confirm=true и operationId из этого ответа.",
           });
         }
         let updated: ODataEntity;
@@ -3467,7 +3520,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       title: "Создать номенклатуру",
       description:
         "Создаёт новую позицию номенклатуры (товар/услуга). ПО УМОЛЧАНИЮ предпросмотр (dry-run): " +
-        "покажите пользователю payload и только после согласия повторите с confirm=true. " +
+        "покажите пользователю payload и только после согласия повторите с confirm=true и operationId из этого ответа. " +
         "Можно указать артикул, папку (folder — имя группы или Ref_Key) и пометить услугой (isService). " +
         "Запись идёт в боевую базу.",
       inputSchema: z.object({
@@ -4133,7 +4186,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         );
         const org = await resolveOrg(conn, organization);
         const bank = await resolveOrgBankAccount(conn, org.key, orgBankAccount);
-        const rows = buildInvoiceRows(lines);
+        const rows = withVat(buildInvoiceRows(lines), sumIncludesVat);
         const payload = clean({
           Date: await docDate(conn, date),
           Posted: false,
@@ -4143,7 +4196,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           // У счёта на оплату банковский счёт организации зовётся «Структурная единица».
           СтруктурнаяЕдиница_Key: bank,
           СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
+          СуммаДокумента: documentTotal(rows, sumIncludesVat),
           Товары: rows,
         });
         return createOrPreview(conn, set, payload, confirm);
@@ -4201,14 +4254,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           // Документ цен: проверка — по движениям регистра цен, а не только по состоянию документа.
           const movements =
             confirm && result["done"] === true
-              ? ((await verifyPriceMovements(conn, entitySet, ref, post)) ??
-                (await verifyStockMovements(conn, entitySet, ref, post)) ??
-                (await verifyMoneyMovements(conn, entitySet, ref, post)) ??
-                (await verifySalesMovements(conn, entitySet, ref, post)) ??
-                (await verifyTradeAdvance(conn, entitySet, ref, post)) ??
-                (await verifyTradeReport(conn, entitySet, ref, post)) ??
-                (await verifyTradeCorrection(conn, entitySet, ref, post)) ??
-                (await verifyAccountingCorrection(conn, entitySet, ref, post)))
+              ? await verifyMovements(conn, entitySet, ref, post)
               : undefined;
           return ok({ ...result, ...movements });
         }
@@ -4220,7 +4266,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             dryRun: true,
             database: conn.cfg.name,
             willCall: `${entitySet}(${guid})/${action}`,
-            note: "Предпросмотр. Чтобы применить, повторите с confirm=true.",
+            note: "Предпросмотр. Чтобы применить, повторите с confirm=true и operationId из этого ответа.",
           });
         }
         if (post) {
@@ -4258,22 +4304,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         }
         // Документ цен проводит не проводки, а записи регистра цен: их и сверяем.
-        const movements =
-          (await verifyPriceMovements(conn, entitySet, guid, post)) ??
-          (await verifyStockMovements(conn, entitySet, guid, post)) ??
-          (await verifyMoneyMovements(conn, entitySet, guid, post)) ??
-          (await verifySalesMovements(conn, entitySet, guid, post)) ??
-          (await verifyTradeAdvance(conn, entitySet, guid, post)) ??
-          (await verifyTradeReport(conn, entitySet, guid, post)) ??
-          (await verifyTradeCorrection(conn, entitySet, guid, post)) ??
-          (await verifyAccountingCorrection(conn, entitySet, guid, post)) ??
-          (await verifyUnfGoodsMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfMoneyMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfStockMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfAssemblyMovements(conn, entitySet, guid, post)) ??
-          (await verifyTradeAssemblyMovements(conn, entitySet, guid, post)) ??
-          (await verifyDebtAdjustmentMovements(conn, entitySet, guid, post)) ??
-          (await verifyUnfDocMovements(conn, entitySet, guid, post));
+        const movements = await verifyMovements(conn, entitySet, guid, post);
         // Что провёл документ — сразу в ответе: проводки по регистру Хозрасчетный.
         // Сбой чтения проводок не отменяет проведения, только поясняется.
         let postings: Record<string, unknown> = {};
@@ -4335,6 +4366,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         fields: z
           .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
           .describe("Поля для изменения: { техническоеИмя: значение }"),
+        expectedDataVersion: editVersionField,
         confirm: confirmField,
       }),
       outputSchema: patchResultSchema,
@@ -5156,10 +5188,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             ДатаВходящегоДокумента: e.documentDate ? `${e.documentDate.slice(0, 10)}T00:00:00` : undefined,
             Номенклатура_Key: e.nomenclatureRef,
             Содержание: e.content,
-            Сумма: roundMoney(e.amount),
+            Сумма: round2(e.amount),
             СтавкаНДС: e.vatRate,
             // Сумма включает НДС (шапка): налог — выделенная часть суммы по ставке.
-            СуммаНДС: includedVat(e.amount, e.vatRate),
+            СуммаНДС: vatAmount(e.amount, Number(/^НДС(\d+)$/.exec(e.vatRate)?.[1] ?? 0), true),
             ...analytics[i],
           }),
         );
@@ -5268,7 +5300,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           "Документ «Счёт на оплату поставщика»",
         );
         const org = await resolveOrg(conn, organization);
-        const rows = buildGoodsRows(lines, noAccounts);
+        const rows = withVat(buildGoodsRows(lines, noAccounts), sumIncludesVat);
         const payload = clean({
           Date: await docDate(conn, date),
           Posted: false,
@@ -5280,7 +5312,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ДатаВходящегоДокумента: incomingDate ? odataDate(new Date(`${incomingDate}T00:00:00`)) : undefined,
           Комментарий: comment,
           СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
+          СуммаДокумента: documentTotal(rows, sumIncludesVat),
           Товары: rows,
         });
         return createOrPreview(conn, set, payload, confirm);
@@ -5571,6 +5603,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               "в строке не заданы; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно. " +
               "В Управлении торговлей у товара с характеристикой укажите characteristicRef: без него — отказ",
           ),
+        expectedDataVersion: editVersionField,
         confirm: confirmField,
       }),
       outputSchema: patchResultSchema,
@@ -5619,6 +5652,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.receiverKey,
           info.invoiceKey,
           info.lines,
+          info.sumIncludesVat,
         );
         if (!built) {
           return fail(
@@ -5631,7 +5665,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           entitySet,
           ref,
           // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
-          { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
+          { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
           confirm,
         );
       }),
@@ -5837,7 +5871,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           },
           warehouseKey,
         );
-        const rows = buildGoodsRows(lines, lineAccountsFor);
+        const included = sumIncludesVat !== false;
+        const rows = withVat(buildGoodsRows(lines, lineAccountsFor), included);
         const payload = clean({
           Date: await docDate(conn, date),
           Posted: false,
@@ -5846,7 +5881,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Контрагент_Key: counterpartyRef,
           ДоговорКонтрагента_Key: contractRef,
           СчетУчетаРасчетовСКонтрагентом_Key: settlement,
-          СуммаДокумента: rowsTotal(rows),
+          СуммаВключаетНДС: included,
+          СуммаДокумента: documentTotal(rows, included),
           Товары: rows,
         });
         return createOrPreview(conn, set, payload, confirm);
@@ -5911,7 +5947,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           undefined,
           warehouseKey,
         );
-        const rows = buildGoodsRows(lines, lineAccountsFor);
+        const included = sumIncludesVat !== false;
+        const rows = withVat(buildGoodsRows(lines, lineAccountsFor), included);
         const payload = clean({
           Date: await docDate(conn, date),
           Posted: false,
@@ -5920,7 +5957,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Контрагент_Key: counterpartyRef,
           ДоговорКонтрагента_Key: contractRef,
           СчетУчетаРасчетовСКонтрагентом_Key: settlement,
-          СуммаДокумента: rowsTotal(rows),
+          СуммаВключаетНДС: included,
+          СуммаДокумента: documentTotal(rows, included),
           Товары: rows,
         });
         return createOrPreview(conn, set, payload, confirm);
@@ -6386,6 +6424,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.receiverKey,
           info.invoiceKey,
           info.lines,
+          info.sumIncludesVat,
         );
         if (!built)
           return fail(
@@ -6396,7 +6435,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           entitySet,
           ref,
           // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
-          { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
+          { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
           confirm,
           { section: info.section, before: info.lines.length, expected: info.lines.length + 1 },
         );
@@ -6504,12 +6543,22 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
           const rows = sectionRows(payload, section);
           if (rows.length === 0) return fail(`В документе нет строк табличной части «${section}».`);
-          const patched = applyLineOverrides(rows, lines);
+          // Сменили сумму или ставку, а налог не задали — прежний относился к другой сумме.
+          const stale = new Set(
+            lines
+              .filter((l) => ("Сумма" in l.fields || "СтавкаНДС" in l.fields) && !("СуммаНДС" in l.fields))
+              .map((l) => l.lineNumber),
+          );
+          const included = includesVat(payload);
+          const patched = withVat(
+            applyLineOverrides(rows, lines).map((r, i) => (stale.has(i + 1) ? { ...r, СуммаНДС: 0 } : r)),
+            included,
+          );
           payload[section] = patched;
-          const total = totalFromRows(patched);
+          const total = totalFromRows(patched) === undefined ? undefined : documentTotal(patched, included);
           // Остальные ТЧ (в том числе агентские услуги) копируются как есть, но в сумму документа входят.
           if (total !== undefined)
-            payload["СуммаДокумента"] = roundMoney(total + untouchedTotal(payload, section));
+            payload["СуммаДокумента"] = round2(total + untouchedTotal(payload, section));
         }
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
         Object.assign(payload, fields ?? {});
@@ -6607,6 +6656,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           info.receiverKey,
           info.invoiceKey,
           info.lines,
+          info.sumIncludesVat,
         );
         if (!built)
           return fail(
@@ -6617,7 +6667,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           entitySet,
           ref,
           // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
-          { [info.section]: built.rows, СуммаДокумента: roundMoney(built.total + info.otherTotal) },
+          { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
           confirm,
           { section: info.section, before: info.lines.length, expected: kept.length },
         );
@@ -6749,12 +6799,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return fail(
             "Акт с услугами комитентов — всегда с видом операции «ПродажаКомиссия»: уберите operationKind. Ничего не записано.",
           );
-        const agent = await agentServiceRows(
-          conn,
-          set,
-          org.key,
-          lines.filter((l) => l.principalRef),
-          lines.some((l) => !l.principalRef && l.principalContractRef),
+        const agent = withVat(
+          await agentServiceRows(
+            conn,
+            set,
+            org.key,
+            lines.filter((l) => l.principalRef),
+            lines.some((l) => !l.principalRef && l.principalContractRef),
+          ),
+          sumIncludesVat,
         );
         const { settlement, lineAccountsFor } = await goodsAccounts(
           conn,
@@ -6766,7 +6819,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             expense: expenseAccount,
           },
         );
-        const rows = own.length ? buildGoodsRows(own, lineAccountsFor) : [];
+        const rows = own.length ? withVat(buildGoodsRows(own, lineAccountsFor), sumIncludesVat) : [];
         const payload = clean({
           Date: await docDate(conn, date),
           Posted: false,
@@ -6779,7 +6832,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СчетУчетаРасчетовСКонтрагентом_Key: settlement,
           БанковскийСчетОрганизации_Key: bank,
           СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal([...rows, ...agent]),
+          СуммаДокумента: documentTotal([...rows, ...agent], sumIncludesVat),
           ...(rows.length ? { Услуги: rows } : {}),
           ...(agent.length ? { [AGENT_SECTION]: agent } : {}),
         });
@@ -6850,19 +6903,22 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const grpSubconto = grpSet
           ? { Субконто: nomenclatureGroupRef, Субконто_Type: `StandardODATA.${grpSet}` }
           : {};
-        const rows = lines.map((l, i) =>
-          clean({
-            LineNumber: i + 1,
-            Номенклатура_Key: l.nomenclatureRef,
-            Содержание: l.content,
-            Количество: l.quantity,
-            Цена: l.price,
-            Сумма: lineSum(l),
-            СтавкаНДС: l.vatRate,
-            НоменклатурнаяГруппа_Key: nomenclatureGroupRef,
-            ...grpSubconto,
-            ...lineAccountsFor(l),
-          }),
+        const rows = withVat(
+          lines.map((l, i) =>
+            clean({
+              LineNumber: i + 1,
+              Номенклатура_Key: l.nomenclatureRef,
+              Содержание: l.content,
+              Количество: l.quantity,
+              Цена: l.price,
+              Сумма: lineSum(l),
+              СтавкаНДС: l.vatRate,
+              НоменклатурнаяГруппа_Key: nomenclatureGroupRef,
+              ...grpSubconto,
+              ...lineAccountsFor(l),
+            }),
+          ),
+          sumIncludesVat,
         );
         const payload = clean({
           Date: await docDate(conn, date),
@@ -6873,7 +6929,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           НоменклатурнаяГруппа_Key: nomenclatureGroupRef,
           СчетУчетаРасчетовСКонтрагентом_Key: settlement,
           СуммаВключаетНДС: sumIncludesVat,
-          СуммаДокумента: rowsTotal(rows),
+          СуммаДокумента: documentTotal(rows, sumIncludesVat),
           Услуги: rows,
         });
         return createOrPreview(conn, set, payload, confirm);
@@ -7401,7 +7457,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       throw new InputError(
         "settlementLines: укажите counterpartyRef — контрагента всех договоров. Ничего не записано.",
       );
-    const sum = roundMoney(a.settlementLines.reduce((t, l) => t + l.amount, 0));
+    const sum = round2(a.settlementLines.reduce((t, l) => t + l.amount, 0));
     if (Math.abs(sum - a.amount) >= 0.005)
       throw new InputError(
         `Сумма строк settlementLines ${sum} не равна сумме документа ${a.amount}: суммы строк должны давать amount. Ничего не записано.`,

@@ -59,6 +59,11 @@ export interface Behavior {
    * человека в цикле; машинная часть предпросмотра не меняется.
    */
   previewView?: boolean;
+  /**
+   * Правка и проведение — только после предпросмотра с тем же operationId (по умолчанию). false — прежнее поведение:
+   * confirm=true первым вызовом. Создание требует предпросмотра всегда.
+   */
+  requirePreview?: boolean;
   /** Предел одновременных HTTP-запросов одного подключения; 0 — без предела (по умолчанию). */
   maxConcurrentRequests: number;
   /** Сколько ждать свободного места под запрос, мс. */
@@ -133,6 +138,7 @@ const BehaviorSchema = z.object({
   ODATA_WRITE_JOURNAL_DIR: z.string().min(1).optional(),
   ODATA_WRITE_OPERATION_MARKER: z.enum(["true", "false"]).default("false"),
   ODATA_PREVIEW_VIEW: z.enum(["true", "false"]).default("true"),
+  ODATA_REQUIRE_PREVIEW: z.enum(["true", "false"]).default("true"),
   // Предел одновременных HTTP-запросов к одной базе (0 — без предела) и сколько ждать места.
   ODATA_MAX_CONCURRENT_REQUESTS: z.coerce.number().int().min(0).max(64).default(0),
   ODATA_QUEUE_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
@@ -442,6 +448,7 @@ export function parseConfig(env: Env): RuntimeConfig {
       readOnly: b.READ_ONLY === "true",
       writeOperationMarker: b.ODATA_WRITE_OPERATION_MARKER === "true",
       previewView: b.ODATA_PREVIEW_VIEW === "true",
+      requirePreview: b.ODATA_REQUIRE_PREVIEW === "true",
       maxConcurrentRequests: b.ODATA_MAX_CONCURRENT_REQUESTS,
       queueTimeoutMs: b.ODATA_QUEUE_TIMEOUT_MS,
       toolDeadlineMs: b.ODATA_TOOL_DEADLINE_MS,

@@ -81,6 +81,7 @@ import { registerSalesTools } from "../tools/sales.js";
 import { registerOrganizationTools } from "../tools/organization.js";
 import { registerTaxCalendarTools } from "../tools/tax-calendar.js";
 import { fitWritePreview, OPERATION_ID_CHARS } from "../tools/preview-fit.js";
+import { previewedEdit, staleRefusal } from "./edit-preview.js";
 import { registerWriteTools } from "../tools/write.js";
 import { registerAuditTools } from "../tools/audit.js";
 import { registerFreshnessTools } from "../tools/freshness.js";
@@ -110,7 +111,7 @@ const INSTRUCTIONS =
   "сначала показывайте пользователю, что будет создано/изменено, и выполняйте запись " +
   "только после явного согласия (confirm=true). У инструментов есть параметр database " +
   "(см. read.system.list_databases) и organization (см. read.system.list_organizations). " +
-  "Для создания объекта при подтверждении передавайте operationId из предпросмотра; " +
+  "При подтверждении (создание, правка, проведение) передавайте operationId из предпросмотра и те же аргументы; " +
   "при таймауте повторяйте подтверждение с тем же id и теми же аргументами, а не с новым предпросмотром. " +
   "Это защищает от дубликата, если ответ 1С потерялся. " +
   "Если настроено несколько баз и из вопроса неясно какая, спросите пользователя или проверьте " +
@@ -160,6 +161,8 @@ const DESTRUCTIVE_TOOLS = new Set([
   "write.counterparty.create_contact_person",
   "write.counterparty.set_group",
   "write.catalog.update_person",
+  "write.crm.move_deal",
+  "write.crm.update_deal",
   // Смена основного счёта и окончание у прежнего ответственного лица.
   "write.organization.create_bank_account",
   "write.organization.set_responsible_person",
@@ -1297,6 +1300,8 @@ export function createServer(ctx: ServerContext): McpServer {
    */
   const LINKED_CREATE = new Set([
     "write.crm.create_deal",
+    // Статус заказа в режиме «заказ как счёт» меняется после создания.
+    "write.sales.create_customer_order",
     "write.organization.create_organization",
     "write.organization.set_responsible_person",
     "write.organization.create_bank_account",
@@ -1313,6 +1318,11 @@ export function createServer(ctx: ServerContext): McpServer {
     .describe(
       "Ответственный документа — Ref_Key пользователя 1С (read.catalog.list_users): ставится в «Ответственный» или, где его нет (продажи и закупки УТ), в «Менеджер». Помеченный, недействительный и служебный — отказ; у документов без обоих полей (ПКО, РКО и заявка на расходование УТ) — отказ. Заменяет ответственного из fields",
     );
+  const editOperationId = z
+    .string()
+    .uuid()
+    .optional()
+    .describe("UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами");
   // Оборачиваем registerTool, чтобы каждому инструменту проставить аннотации по имени.
   const register = server.registerTool.bind(server) as unknown as (
     name: string,
@@ -1391,21 +1401,26 @@ export function createServer(ctx: ServerContext): McpServer {
         });
       });
     }
-    if (!isCreateTool && !JOURNALED_UPDATE_TOOLS.has(name)) {
-      if (!name.startsWith("write.")) return original(name, annotatedConfig, cb);
-      // Правка строк без журнала: предпросмотр тоже в пределе ответа.
-      const fitted = async (args: Record<string, unknown>, extra: unknown) =>
-        fitWritePreview(await cb(args, extra), ctx.behavior.maxResponseChars, 0);
-      return original(name, annotatedConfig, requireDatabase(ctx, fitted));
-    }
-
-    // v2: inputSchema — z.object(...); добавляем operationId через extend (разворот zod-объекта
-    // как простого объекта даёт не схему, а его внутренние поля).
     const operationIdField = z
       .string()
       .uuid()
       .optional()
       .describe("UUID из предпросмотра. Передайте его при confirm=true, чтобы повтор не создал дубликат.");
+    if (!isCreateTool && !JOURNALED_UPDATE_TOOLS.has(name)) {
+      if (!name.startsWith("write.")) return original(name, annotatedConfig, cb);
+      const input = config.inputSchema;
+      // Без confirm — только статус операции: он ничего не пишет.
+      if (!(input instanceof z.ZodObject) || !("confirm" in input.shape))
+        return original(name, annotatedConfig, requireDatabase(ctx, cb));
+      return original(
+        name,
+        { ...annotatedConfig, inputSchema: input.extend({ operationId: editOperationId }) },
+        requireDatabase(ctx, previewedEdit(ctx, name, cb)),
+      );
+    }
+
+    // v2: inputSchema — z.object(...); добавляем operationId через extend (разворот zod-объекта
+    // как простого объекта даёт не схему, а его внутренние поля).
     const base = config.inputSchema;
     // Ответственный — у всех инструментов создания документов (свой параметр у установки цен и платёжки оставлен).
     const ownResponsible =
@@ -1420,7 +1435,7 @@ export function createServer(ctx: ServerContext): McpServer {
         : { ...(base as Record<string, unknown>), operationId: operationIdField };
     const wrapped = async (args: Record<string, unknown>, extra: unknown): Promise<CallToolResult> => {
       if (name === "write.document.post_document" && args.expectedDataVersion === undefined)
-        return cb(args, extra);
+        return previewedEdit(ctx, name, cb)(args, extra);
       const operationId = typeof args.operationId === "string" ? args.operationId : undefined;
       if (args.confirm === true && !operationId) {
         return fail("Сначала выполните dry-run. При confirm=true передайте operationId из его результата.");
@@ -1496,27 +1511,15 @@ export function createServer(ctx: ServerContext): McpServer {
         if (replay) return replay;
         // Срок предпросмотра (#67): интеграция может подтвердить давний предпросмотр, а документ получил бы дату и
         // данные того дня. Выполненные операции выше уже отданы из журнала; сюда доходит только неподтверждённая.
-        const maxAge = ctx.behavior.previewMaxAgeMs ?? 0;
-        if (maxAge > 0) {
-          let stale: CallToolResult | undefined;
-          const aged = await guard(name, async () => {
-            const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
-            const entry = await conn.client.operationEntry(operationId);
-            // Нечитаемая или будущая дата предпросмотра (журнал правили, часы ушли назад) — как устаревшая.
-            const created = entry?.state === "prepared" ? Date.parse(entry.createdAt) : Date.now();
-            const age =
-              Number.isFinite(created) && created <= Date.now() + 60_000 ? Date.now() - created : Infinity;
-            if (age > maxAge)
-              stale = fail(
-                `${Number.isFinite(age) ? `Предпросмотр сделан ${Math.floor(age / 60_000)} мин назад` : "Дата предпросмотра в журнале нечитаема или в будущем"} — дольше срока ODATA_WRITE_PREVIEW_MAX_AGE ` +
-                  `(${Math.round(maxAge / 60_000)} мин): данные в 1С могли измениться. Сделайте новый предпросмотр и ` +
-                  "подтвердите его operationId. Ничего не записано.",
-              );
-            return ok({});
-          });
-          if (aged.isError) return aged;
-          if (stale) return stale;
-        }
+        let stale: CallToolResult | undefined;
+        const aged = await guard(name, async () => {
+          const conn = ctx.db(typeof args.database === "string" ? args.database : undefined);
+          const maxAge = ctx.behavior.previewMaxAgeMs ?? 0;
+          if (maxAge > 0) stale = staleRefusal(await conn.client.operationEntry(operationId), maxAge);
+          return ok({});
+        });
+        if (aged.isError) return aged;
+        if (stale) return stale;
       }
       // Ответственный проверяется до сборки документа: нет пользователя, помечен, недействителен, служебный — отказ.
       let responsible: string | undefined;

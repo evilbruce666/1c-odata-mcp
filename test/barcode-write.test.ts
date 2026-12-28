@@ -38,7 +38,12 @@ function setup(
   const barcodes = [...(o.barcodes ?? [])];
   let failures = o.failRegister ?? 0;
   const fake = fake1C(
-    { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_WRITE_JOURNAL_DIR: dir },
+    {
+      READ_ONLY: "false",
+      ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
+      ODATA_WRITE_JOURNAL_DIR: dir,
+    },
     {
       schema,
       data: (q) => {

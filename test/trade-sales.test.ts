@@ -130,6 +130,7 @@ function setup(
     {
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-ts-")),
     },
     {
@@ -1038,6 +1039,44 @@ describe("КА и ERP: заказ клиента и счёт клиенту — 
       expect(r.isError, r.text).toBeFalsy();
       expect(s.patches).toEqual(asked ? [] : [{ Статус: "НеСогласован" }]);
       expect(JSON.stringify(r.sc["notes"])).toContain("заказ как счёт");
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("«заказ как счёт»: ответ потерян до смены статуса — повтор подтверждения её доделает, второго заказа нет", async () => {
+    const s = ka();
+    const args = { ...base, lines: [line()] };
+    const p = await s.call("write.sales.create_customer_order", args);
+    const confirm = { ...args, confirm: true, operationId: p.sc["operationId"] };
+    // Первый ответ признака не показал, статус не менялся — как если бы процесс оборвался перед PATCH.
+    await s.call("write.sales.create_customer_order", confirm);
+    expect(s.patches).toEqual([]);
+    const ref = String(s.posts[0]!.body["Ref_Key"]).toLowerCase();
+    s.docs.get(ref)!.body["ЭтоЗаказКакСчет"] = true;
+    const again = await s.call("write.sales.create_customer_order", confirm);
+    expect(again.isError, again.text).toBeFalsy();
+    expect(again.sc["replayed"]).toBe(true);
+    expect(s.patches).toEqual([{ Статус: "НеСогласован" }]);
+    // Третий раз менять нечего.
+    await s.call("write.sales.create_customer_order", confirm);
+    expect(s.patches).toHaveLength(1);
+    expect(s.posts).toHaveLength(1);
+  });
+
+  it("«заказ как счёт»: таймаут смены статуса — исход неизвестен, а не «не удалось»", async () => {
+    for (const [kind, text] of [
+      ["timeout", "статус мог измениться"],
+      ["bad_request", "установить его не удалось"],
+    ] as const) {
+      const s = ka();
+      const create = s.fake.conn.client.create.bind(s.fake.conn.client);
+      vi.spyOn(s.fake.conn.client, "create").mockImplementation(async (set: string, body: object) => ({
+        ...(await create(set, body)),
+        ЭтоЗаказКакСчет: true,
+      }));
+      vi.spyOn(s.fake.conn.client, "patch").mockRejectedValue(new ODataError({ kind, message: "x" }));
+      const r = await twice(s, "write.sales.create_customer_order", { ...base, lines: [line()] });
+      expect(JSON.stringify(r.sc["notes"])).toContain(text);
       vi.restoreAllMocks();
     }
   });

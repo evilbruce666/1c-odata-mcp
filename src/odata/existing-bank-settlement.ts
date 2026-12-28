@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { round2 } from "./money.js";
 import type { Connection } from "../context.js";
 import type { EntityMeta, ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
@@ -478,7 +479,6 @@ export async function alignBankPaymentAmounts(
   const total = doc.СуммаДокумента;
   if (typeof total !== "number" || !(total > 0)) throw new InputError("Сумма документа не заполнена.");
   // Копейки «половина вверх»: 0.57 × 20 / 120 = 0.095 → 0.10 (двоичная дробь давала 0.09).
-  const round2 = (n: number) => Math.round(Number((n * 100).toFixed(6))) / 100;
   const multi = rows.length > 1;
   if (p.lineAmounts && p.lineAmounts.length !== rows.length)
     throw new InputError(

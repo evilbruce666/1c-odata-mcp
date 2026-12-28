@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { round2 as money } from "../odata/money.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { unfRetail } from "../odata/configuration.js";
@@ -17,7 +18,6 @@ import { createCore, docDate, findCatalogObject, resolveOrgRef } from "./write.j
  */
 
 const guid = (s: string): string => s.trim().replace(/[{}']/g, "").toLowerCase();
-const money = (n: number): number => Math.round(n * 100) / 100;
 
 async function readByRefs(conn: Connection, set: string, refs: readonly string[], select: string[]) {
   const found = await readRefs(conn, set, refs, select);

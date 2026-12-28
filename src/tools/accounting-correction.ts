@@ -6,7 +6,8 @@ import { accountsByRef, num } from "../odata/accounting.js";
 import { requireEntity } from "../odata/publication.js";
 import { and, buildQuery, odataGuid, refGuid } from "../odata/query.js";
 import { getDocumentPostings } from "./registers.js";
-import { RATE, round2 } from "./trade-sales.js";
+import { round2 } from "../odata/money.js";
+import { RATE } from "./trade-sales.js";
 import { createCore, docDate } from "./write.js";
 
 /**

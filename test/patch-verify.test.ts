@@ -19,7 +19,7 @@ function tool(ctx: ReturnType<typeof fake1C>["ctx"]) {
   return (fields: Record<string, unknown>, entitySet = BANK_IN) =>
     tools["write.entity.update_entity"]!.handler({ entitySet, ref: REF, fields, confirm: true }, {});
 }
-const writable = () => fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" });
+const writable = () => fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" });
 const text = (r: CallToolResult) => JSON.stringify(r.content);
 
 afterEach(() => {

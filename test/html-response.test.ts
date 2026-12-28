@@ -52,7 +52,7 @@ describe("ответ 200 не в формате OData", () => {
   it("при записи — предупреждение, что исход неизвестен", async () => {
     stub(PAGE, "text/html");
     const e = (await client(true)
-      .action("Document_X(guid'1')/Post")
+      .action("Document_X(guid'11111111-1111-1111-1111-111111111111')/Post")
       .catch((x: unknown) => x)) as ODataError;
     expect(e.kind).toBe("parse");
     expect(e.message).toContain("исход неизвестен");
@@ -81,6 +81,8 @@ describe("ответ 200 не в формате OData", () => {
     stub('{"value":[]}', "application/json");
     expect(await client().getCollection("Catalog_X")).toEqual({ value: [] });
     stub("", "application/json");
-    expect(await client(true).action("Document_X(guid'1')/Post")).toBeUndefined();
+    expect(
+      await client(true).action("Document_X(guid'11111111-1111-1111-1111-111111111111')/Post"),
+    ).toBeUndefined();
   });
 });

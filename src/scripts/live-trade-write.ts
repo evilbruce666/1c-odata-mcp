@@ -61,7 +61,13 @@ async function main(): Promise<number> {
   }
   const tools = (createServer(ctx) as unknown as { _registeredTools: Record<string, Tool> })._registeredTools;
   const get = async (path: string) => (await conn.client.getCollection(path)).value as Json[];
+  /** Подтверждение без operationId сначала делает предпросмотр: без него запись отказывает. */
   const run = async (name: string, a: Json): Promise<Result> => {
+    if (a["confirm"] !== true || a["operationId"] !== undefined) return once(name, a);
+    const p = await once(name, { ...a, confirm: false });
+    return p.err ? p : once(name, { ...a, operationId: p.sc["operationId"] });
+  };
+  const once = async (name: string, a: Json): Promise<Result> => {
     const t = tools[name];
     if (!t) return { err: true, sc: {}, text: `нет инструмента ${name}` };
     const parsed = t.inputSchema.safeParse({ database: db, ...a });

@@ -8,9 +8,11 @@ import {
   WriteOperationJournal,
   inProgressError,
   isRetryableCreate,
+  type JournalEntry,
   type OperationCheck,
 } from "./write-journal.js";
 import { loadMetadata } from "./metadata.js";
+import { resourceUrl } from "./query.js";
 import type { MetadataMap } from "../types/odata.js";
 import { uuidV1 } from "./uuid-v1.js";
 import { RequestLimiter } from "./limiter.js";
@@ -184,7 +186,7 @@ export class ODataClient {
 
   /** Абсолютный URL: базовый URL + относительный путь (path уже с query). */
   private url(path: string): string {
-    return new URL(path, this.conn.baseUrl).toString();
+    return resourceUrl(this.conn.baseUrl, path);
   }
 
   /**
@@ -350,6 +352,23 @@ export class ODataClient {
       requestHash,
       withRefKey ? uuidV1() : undefined,
     );
+  }
+
+  /** Можно ли писать в эту базу: иначе предпросмотр следов на диске не оставляет, а подтверждение откажет само. */
+  get writesAllowed(): boolean {
+    return !this.behavior.readOnly && this.conn.writable;
+  }
+
+  prepareEdit(operationId: string, target: string, requestHash: string): Promise<void> {
+    return this.writeJournal.prepareEdit(operationId, target, requestHash);
+  }
+
+  editPreview(operationId: string, requestHash: string) {
+    return this.writeJournal.editPreview(operationId, requestHash);
+  }
+
+  markEdit(entry: JournalEntry, done: boolean): Promise<void> {
+    return this.writeJournal.markEdit(entry, done);
   }
 
   /** Запись журнала операции записи (для write.operation.status). */

@@ -195,7 +195,7 @@ async function settlementObjectRows(
       obj = (
         await conn.client.getCollection<ODataEntity>(
           `Catalog_ОбъектыРасчетов${buildQuery({
-            filter: `Объект eq cast(guid'${ref}', '${set}')`,
+            filter: `Объект eq cast(${odataGuid(ref)}, '${set}')`,
             select: ["Ref_Key", "Партнер_Key", "Организация_Key", "DeletionMark"],
           })}`,
         )

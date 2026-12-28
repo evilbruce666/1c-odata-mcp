@@ -36,7 +36,10 @@ const element = (Parent_Key: string, extra: Row = {}): Row => ({
 afterEach(() => vi.restoreAllMocks());
 
 function setup(schema: "bp30" | "ut11" = "bp30", rows?: Record<string, Row>) {
-  const f = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true" }, { schema });
+  const f = fake1C(
+    { READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_REQUIRE_PREVIEW: "false" },
+    { schema },
+  );
   const db: Record<string, Row> = rows ?? {
     [A]: folder(EMPTY),
     [AA]: folder(A),

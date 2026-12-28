@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { round2 as money } from "../odata/money.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { unfRetail } from "../odata/configuration.js";
@@ -289,8 +290,6 @@ async function vatPercents(conn: Connection, rows: readonly Row[]): Promise<Map<
   }
   return out;
 }
-
-const money = (n: number): number => Math.round(n * 100) / 100;
 
 /** Копия документа Розницы: непроведённая, без основания и заказа, с новым номером и датой. */
 export async function copyUnfDocument(

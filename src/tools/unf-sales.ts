@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { round2 as money, vatAmount } from "../odata/money.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
@@ -163,8 +164,6 @@ export interface UnfGoodsInput {
   /** Поля шапки, которые инструмент задал явно (входящий номер и дата счёта поставщика…). */
   header?: Record<string, string> | undefined;
 }
-
-const money = (n: number): number => Math.round(n * 100) / 100;
 
 /** Объекты по Ref_Key, ключи — в нижнем регистре. */
 async function readByRefs(
@@ -388,7 +387,7 @@ export async function unfGoodsRows(
     const item = items.get(guid(l.nomenclatureRef))!;
     const pct = RATE[l.vatRate]!.pct;
     const sum = money(l.quantity * l.price);
-    const tax = pct ? money(sumIncludesVat ? (sum * pct) / (100 + pct) : (sum * pct) / 100) : 0;
+    const tax = vatAmount(sum, pct, sumIncludesVat);
     const unit = String(item["ЕдиницаИзмерения_Key"] ?? "");
     return Object.fromEntries(
       Object.entries({

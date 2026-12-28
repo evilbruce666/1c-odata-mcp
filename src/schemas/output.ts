@@ -127,6 +127,8 @@ export const patchResultSchema = z
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
     willPatch: z.string().optional(),
+    /** Версия объекта в предпросмотре: вернуть её в expectedDataVersion при подтверждении. */
+    dataVersion: z.string().optional(),
     fields: z.record(z.string(), z.unknown()).optional(),
     updated: z.boolean().optional(),
     verified: z.boolean().optional(),
@@ -146,6 +148,7 @@ export const markForDeletionResultSchema = z
   .object({
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
+    operationId: z.string().uuid().optional(),
     willPatch: z.string().optional(),
     payload: z.record(z.string(), z.unknown()).optional(),
     note: z.string().optional(),
@@ -160,6 +163,7 @@ export const postDocumentResultSchema = z
   .object({
     dryRun: z.boolean().optional(),
     database: z.string().optional(),
+    operationId: z.string().uuid().optional(),
     willCall: z.string().optional(),
     note: z.string().optional(),
     done: z.boolean().optional(),

@@ -1346,7 +1346,7 @@
     {
       "name": "read.document.get_document",
       "title": "Документ целиком",
-      "description": "Возвращает документ по типу и Ref_Key со всеми полями, включая табличные части. Ref_Key берётся из search_documents или истории взаиморасчётов. compact=true — без пустых значений и служебных ключей, с названиями рядом со ссылками (Контрагент_Название, Номенклатура_Название…): так короче и понятнее; без него — сущность 1С как есть. У Document_РегламентнаяОперация выполнение показывает Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary. Длинная табличная часть не помещается в ответ целиком: самая длинная срезана — её имя в listField, продолжение в nextOffset; у остальных срезанных — nextOffset в truncatedLists. Дочитывайте тем же вызовом с table=<имя табличной части> и offset=nextOffset (без table offset — отказ).",
+      "description": "Возвращает документ по типу и Ref_Key со всеми полями, включая табличные части. Ref_Key берётся из search_documents или истории взаиморасчётов. compact=true — без пустых значений и служебных ключей, с названиями рядом со ссылками (Контрагент_Название, Номенклатура_Название…): так короче и понятнее; без него — сущность 1С как есть. У Document_РегламентнаяОперация выполнение показывает Состояние, а не Posted. Двоичные поля («…_Base64Data») не возвращаются, их имена — в omittedBinary; поля с паролями и токенами — никогда, имена в omittedSecret. Длинная табличная часть не помещается в ответ целиком: самая длинная срезана — её имя в listField, продолжение в nextOffset; у остальных срезанных — nextOffset в truncatedLists. Дочитывайте тем же вызовом с table=<имя табличной части> и offset=nextOffset (без table offset — отказ).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -10217,7 +10217,7 @@
     {
       "name": "write.entity.mark_for_deletion",
       "title": "Пометить на удаление",
-      "description": "Ставит/снимает пометку на удаление у объекта (как в 1С) — мягкое удаление, физически данные не стираются. По умолчанию предпросмотр (dry-run); для применения повторите с confirm=true. Полезно, чтобы убрать ошибочно созданную запись. Снять пометку — тот же вызов с mark=false. Проведённый документ установки цен сначала отмените (post_document с post=false). Для проведения и его отмены этот инструмент не нужен — post_document.",
+      "description": "Ставит/снимает пометку на удаление у объекта (как в 1С) — мягкое удаление, физически данные не стираются. По умолчанию предпросмотр (dry-run); для применения повторите с confirm=true и operationId из этого ответа. Полезно, чтобы убрать ошибочно созданную запись. Снять пометку — тот же вызов с mark=false. Проведённый документ установки цен сначала отмените (post_document с post=false). Для проведения и его отмены этот инструмент не нужен — post_document.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -10243,6 +10243,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -10259,6 +10265,11 @@
           },
           "database": {
             "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           },
           "willPatch": {
             "type": "string"
@@ -10296,7 +10307,7 @@
     {
       "name": "write.catalog.create_nomenclature",
       "title": "Создать номенклатуру",
-      "description": "Создаёт новую позицию номенклатуры (товар/услуга). ПО УМОЛЧАНИЮ предпросмотр (dry-run): покажите пользователю payload и только после согласия повторите с confirm=true. Можно указать артикул, папку (folder — имя группы или Ref_Key) и пометить услугой (isService). Запись идёт в боевую базу.",
+      "description": "Создаёт новую позицию номенклатуры (товар/услуга). ПО УМОЛЧАНИЮ предпросмотр (dry-run): покажите пользователю payload и только после согласия повторите с confirm=true и operationId из этого ответа. Можно указать артикул, папку (folder — имя группы или Ref_Key) и пометить услугой (isService). Запись идёт в боевую базу.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -11054,6 +11065,11 @@
           "database": {
             "type": "string"
           },
+          "operationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
           "willCall": {
             "type": "string"
           },
@@ -11206,10 +11222,22 @@
             },
             "description": "Поля для изменения: { техническоеИмя: значение }"
           },
+          "expectedDataVersion": {
+            "description": "dataVersion из предпросмотра: перед записью версия читается заново, и если объект изменили — отказ",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
           "confirm": {
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -11229,6 +11257,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -11336,6 +11367,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -11353,6 +11390,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -11449,6 +11489,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -11466,6 +11512,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -12947,10 +12996,22 @@
             },
             "description": "Новый полный набор строк (заменяет прежние). В Бухгалтерии строка сохраняет прежние содержание, субконто и счета доходов и расходов, если номенклатура встречается в документе один раз и content и счета в строке не заданы; счёт учёта и НДС — по регистру, как при создании. При повторе номенклатуры задайте content явно. В Управлении торговлей у товара с характеристикой укажите characteristicRef: без него — отказ"
           },
+          "expectedDataVersion": {
+            "description": "dataVersion из предпросмотра: перед записью версия читается заново, и если объект изменили — отказ",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
           "confirm": {
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -12970,6 +13031,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -14729,6 +14793,9 @@
           "willPatch": {
             "type": "string"
           },
+          "dataVersion": {
+            "type": "string"
+          },
           "fields": {
             "type": "object",
             "propertyNames": {
@@ -15005,6 +15072,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -17478,6 +17548,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -17496,6 +17572,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -17896,6 +17975,9 @@
           "willPatch": {
             "type": "string"
           },
+          "dataVersion": {
+            "type": "string"
+          },
           "fields": {
             "type": "object",
             "propertyNames": {
@@ -18171,6 +18253,9 @@
           "willPatch": {
             "type": "string"
           },
+          "dataVersion": {
+            "type": "string"
+          },
           "fields": {
             "type": "object",
             "propertyNames": {
@@ -18271,6 +18356,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -18384,6 +18472,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -19196,6 +19287,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -19213,6 +19310,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -19491,6 +19591,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -19508,6 +19614,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -19906,6 +20015,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -19923,6 +20038,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -21395,6 +21513,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -21412,6 +21536,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -21462,7 +21589,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": true
       }
     },
@@ -21509,6 +21636,12 @@
             "default": false,
             "description": "false (по умолчанию) — только предпросмотр (dry-run), запись НЕ выполняется. true — выполнить создание. Сначала всегда показывайте dry-run и получайте согласие пользователя; при подтверждении передавайте operationId из результата предпросмотра и те же аргументы. После таймаута повторяйте подтверждение с тем же id, не создавая новый предпросмотр.",
             "type": "boolean"
+          },
+          "operationId": {
+            "description": "UUID из предпросмотра: при confirm=true обязателен, вместе с теми же аргументами",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -21526,6 +21659,9 @@
             "type": "string"
           },
           "willPatch": {
+            "type": "string"
+          },
+          "dataVersion": {
             "type": "string"
           },
           "fields": {
@@ -21576,7 +21712,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "destructiveHint": false,
+        "destructiveHint": true,
         "openWorldHint": true
       }
     },

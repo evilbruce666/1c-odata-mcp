@@ -11,7 +11,7 @@ import { createResultSchema } from "../schemas/output.js";
 import { createAccountingCorrection, type Section } from "./accounting-correction.js";
 import { databaseField, fail, guard } from "./_shared.js";
 import { recordsOf, vatPercent } from "./trade-money.js";
-import { round2 } from "./trade-sales.js";
+import { round2 } from "../odata/money.js";
 import { confirmField, createCore, docDate } from "./write.js";
 
 /**

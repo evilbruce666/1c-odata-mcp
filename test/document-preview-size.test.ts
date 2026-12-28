@@ -52,6 +52,7 @@ function setup(o: Opts) {
     {
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: "false",
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-dps-")),
       ...(o.limit ? { ODATA_MAX_RESPONSE_CHARS: String(o.limit) } : {}),
       ...o.env,

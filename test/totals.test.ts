@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { carriedRowFields, rowsSum, sectionRows, type GoodsLine } from "../src/tools/write.js";
+import { carriedRowFields, sectionRows, type GoodsLine } from "../src/tools/write.js";
+import { documentTotal, round2, vatAmount, withVat } from "../src/odata/money.js";
 
 const line = (over: Partial<GoodsLine> = {}): GoodsLine => ({
   nomenclatureRef: "nom-1",
@@ -33,22 +34,40 @@ describe("sectionRows", () => {
   });
 });
 
-describe("rowsSum", () => {
-  it("складывает «Сумму» строк с округлением до копеек", () => {
-    const rows = [{ Сумма: 10.005 }, { Сумма: 20.005 }];
-    expect(rowsSum(rows)).toBe(30.01);
+describe("деньги документа Бухгалтерии", () => {
+  it("копейка округляется вверх с половины, двоичная дробь не мешает", () => {
+    expect([1.005, 0.505, 8.575, 0.015].map(round2)).toEqual([1.01, 0.51, 8.58, 0.02]);
+    expect(vatAmount(0.09, 20, true)).toBe(0.02);
+    expect(vatAmount(3.03, 20, true)).toBe(0.51);
+    expect(vatAmount(100, 20, false)).toBe(20);
+    expect(vatAmount(100, 0, false)).toBe(0);
   });
 
-  it("строки без «Суммы» считаются нулевыми", () => {
-    expect(rowsSum([{ Сумма: 100 }, {}])).toBe(100);
+  it("сумма налога: пустая и нулевая считаются, заполненная и расчётная ставка — не трогаются", () => {
+    const rows = [
+      { Сумма: 120, СтавкаНДС: "НДС20" },
+      { Сумма: 120, СтавкаНДС: "НДС20", СуммаНДС: 0 },
+      { Сумма: 120, СтавкаНДС: "НДС20", СуммаНДС: 19.99 },
+      { Сумма: 120, СтавкаНДС: "БезНДС" },
+      { Сумма: 120, СтавкаНДС: "НДС20_120" },
+      { Количество: 1 },
+    ];
+    expect(withVat(rows, true).map((r) => r["СуммаНДС"])).toEqual([
+      20,
+      20,
+      19.99,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(withVat(rows, false)[0]!["СуммаНДС"]).toBe(24);
   });
 
-  it("суммы строками (OData отдаёт и так) тоже складываются", () => {
-    expect(rowsSum([{ Сумма: "150.50" }, { Сумма: 49.5 }])).toBe(200);
-  });
-
-  it("пустая ТЧ даёт ноль — вторая часть смешанного документа ничего не добавит", () => {
-    expect(rowsSum([])).toBe(0);
+  it("сумма документа: налог сверху прибавляется, в том числе — нет; суммы строками и пустые строки складываются", () => {
+    const rows = [{ Сумма: "150.50", СуммаНДС: 30.1 }, { Сумма: 49.5 }, {}];
+    expect(documentTotal(rows, true)).toBe(200);
+    expect(documentTotal(rows, false)).toBe(230.1);
+    expect(documentTotal([], false)).toBe(0);
   });
 });
 

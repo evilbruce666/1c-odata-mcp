@@ -85,6 +85,11 @@ export interface JournalEntry {
   check?: OperationCheck;
   /** Ref_Key, который MCP задаёт создаваемому объекту: по нему сверка — простым GET. */
   refKey?: string;
+  /**
+   * Правка, повтор которой безопасен: журнал хранит только предпросмотр, к которому привязано подтверждение, и исход
+   * повтор не блокирует. attempted — подтверждение уже отправляли.
+   */
+  edit?: { attempted: boolean };
 }
 
 /**
@@ -138,6 +143,46 @@ export class WriteOperationJournal {
       this.assertMatches(existing, entitySet, payload, requestHash);
       return existing.refKey;
     }
+  }
+
+  /** Предпросмотр правки или проведения: подтверждение должно прийти с этим id и теми же аргументами. */
+  async prepareEdit(operationId: string, target: string, requestHash: string): Promise<void> {
+    this.validateOperationId(operationId);
+    await mkdir(this.directory, { recursive: true, mode: 0o700 });
+    await this.pruneExpired();
+    const now = new Date().toISOString();
+    await this.writeNew(this.recordPath(operationId), {
+      version: 1,
+      operationId,
+      database: this.database,
+      entitySet: target,
+      payloadHash: requestHash,
+      requestHash,
+      state: "prepared",
+      createdAt: now,
+      updatedAt: now,
+      edit: { attempted: false },
+    });
+  }
+
+  /** Предпросмотр, к которому относится подтверждение; другие аргументы или id другой операции — отказ. */
+  async editPreview(operationId: string, requestHash: string): Promise<JournalEntry> {
+    const entry = await this.read(operationId);
+    if (!entry.edit || entry.database !== this.database || entry.requestHash !== requestHash)
+      throw new InputError(
+        `Аргументы не совпадают с предпросмотром operationId ${operationId}. Сделайте новый предпросмотр. Ничего не записано.`,
+      );
+    return entry;
+  }
+
+  /** Отметить ход правки: перед отправкой и после успеха. */
+  async markEdit(entry: JournalEntry, done: boolean): Promise<void> {
+    await this.replace({
+      ...entry,
+      state: done ? "succeeded" : "prepared",
+      updatedAt: new Date().toISOString(),
+      edit: { attempted: true },
+    });
   }
 
   /** Запрос по операции идёт в этом процессе прямо сейчас. */
@@ -739,6 +784,8 @@ function boundedMessage(message: string): string {
 
 function isDefinitiveRejection(error: unknown): boolean {
   // busy — запрос не дождался места под HTTP и в 1С не отправлялся: исход известен, дубля не будет.
+  // InputError — адрес не прошёл проверку до отправки.
+  if (error instanceof InputError) return true;
   return error instanceof ODataError && ["auth", "not_found", "bad_request", "busy"].includes(error.kind);
 }
 

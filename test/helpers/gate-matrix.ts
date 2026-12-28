@@ -69,11 +69,14 @@ export async function gateRow(
   sets: readonly string[],
   strip?: { set: string; fields: readonly string[] },
   confirm = false,
+  /** По умолчанию без предпросмотра: проверяется сама защита конфигурации, а не то, что до неё не дошло. */
+  requirePreview = false,
 ): Promise<Record<string, Cell>> {
   const fake = fake1C(
     {
       READ_ONLY: "false",
       ODATA_WRITABLE: "true",
+      ODATA_REQUIRE_PREVIEW: String(requirePreview),
       ODATA_WRITE_JOURNAL_DIR: mkdtempSync(join(tmpdir(), "1c-odata-matrix-")),
     },
     { schema, hidden },

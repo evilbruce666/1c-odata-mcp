@@ -29,10 +29,15 @@ const release = JSON.parse(readFileSync("test/fixtures/api-contract/release.json
 const current = JSON.parse(readFileSync("manifest.json", "utf8")) as Api;
 
 /**
- * Изменения, признанные совместимыми вопреки правилу, — с причиной. Пусто: каждое исключение обсуждается и
+ * Изменения, признанные совместимыми вопреки правилу, — с причиной. Каждое исключение обсуждается и
  * записывается в «Что изменится при обновлении» CHANGELOG.
  */
-const ALLOWED: Record<string, string> = {};
+const ALLOWED: Record<string, string> = {
+  "write.crm.update_deal: стал разрушающим":
+    "инструмент и раньше менял сделку, подсказка клиенту об этом молчала",
+  "write.crm.move_deal: стал разрушающим":
+    "инструмент и раньше менял этап сделки, подсказка клиенту об этом молчала",
+};
 
 const typeOf = (s: Schema | undefined) =>
   s?.type !== undefined
