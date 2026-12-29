@@ -4,7 +4,7 @@
   "display_name": "1С через OData: Бухгалтерия и Торговля",
   "version": "1.7.0",
   "description": "MCP-сервер для 1С:Предприятие через OData: Бухгалтерия 3.0, Управление торговлей 11, Розница 3.0 и Комплексная автоматизация 2.6 — чтение и запись документов с предпросмотром (склад, деньги, продажи и закупки, цены, справочники) на естественном языке; запись и в режиме сервера (HTTP).",
-  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — полностью: чтение и запись цен, справочников с характеристиками, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — полностью: чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), Комплексная автоматизация 2.6 — полностью: документы как в Управлении торговлей, бухгалтерские отчёты по проводкам (проверено на 2.6.3), ERP 2 — те же инструменты без производства, на живой базе не проверено. По умолчанию только чтение — 122 инструмента и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей и Комплексной автоматизации — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
+  "long_description": "Подключает любой MCP-клиент (Claude, Cursor, VS Code и др.) к базе 1С:Предприятие через стандартный интерфейс OData. Ничего не устанавливается внутри 1С. Конфигурации: Бухгалтерия 3.0 — полностью, Управление торговлей 11 — полностью: чтение и запись цен, справочников с характеристиками, складских и денежных документов, продаж и закупок (проверено на 11.5), 1С:Розница 3.0 — полностью: чтение и запись справочников, накладных, заказов, денег, складских документов, цен, счетов-фактур, авансовых отчётов и корректировок долга (проверено на демо-базе), Комплексная автоматизация 2.6 — полностью: документы как в Управлении торговлей, бухгалтерские отчёты по проводкам (проверено на 2.6.3), ERP 2 — те же инструменты без производства, на живой базе не проверено. По умолчанию только чтение — 124 инструмента и 4 готовых сценария: аналитика Бухгалтерии (дебиторка и кредиторка по срокам, деньги на счетах, неоплаченные счета, проверка закрытия месяца, карточка счёта, акт сверки, остатки, продажи, движение денег, налоги, налоговый календарь с порогом НДС на УСН, режим налогообложения, ОСВ по счёту, проводки документа, хронология для аудита), Управления торговлей (остатки на складах, продажи в штуках с розницей и выручкой, расчёты с клиентами и поставщиками, деньги в кассах и на счетах, списки складов и номенклатуры, цены), справочники, документы и чтение любого опубликованного регистра. Запись включается отдельно (readOnly=false), в Управлении торговлей и Комплексной автоматизации — установка цен, справочники, перемещения, излишки, недостачи и пересчёты, касса, банк и заявки на расходование, заказы, счета, реализации, приобретения, возвраты и счета-фактуры, и всегда работает в режиме предпросмотра — сначала показывает, что будет создано/изменено, и пишет только после подтверждения.",
   "author": {
     "name": "evilbruce666",
     "url": "https://github.com/evilbruce666"
@@ -9113,6 +9113,447 @@
         "required": [
           "database",
           "ref"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read.accounting.get_accounting_policy",
+      "title": "Учётная политика и налоги",
+      "description": "Учётная политика и налоговые настройки организаций на дату (КА 2, ERP 2): режим налогообложения (taxRegime — как в карточке организации), объект и ставка УСН, НДС и НДС при УСН, налог на прибыль, ПБУ 18/02, метод оценки запасов, учёт выпуска по плановой стоимости. У каждого раздела status: set — задано, from — с какой даты; not_set — записей нет; not_read — регистр закрыт в OData или нет прав, это НЕ «не задано». Без organization — все организации. Только чтение, меняют настройки в 1С. В Бухгалтерии и Управлении торговлей этих регистров нет: там режим налогообложения — в get_organization_card.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "organization": {
+            "description": "Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы.",
+            "type": "string"
+          },
+          "asOf": {
+            "description": "На какую дату; без параметра — сегодня (YYYY-MM-DD)",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "asOf": {
+            "type": "string"
+          },
+          "organizations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "taxRegime": {
+                  "type": "object",
+                  "properties": {
+                    "regimes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "usn_income",
+                          "usn_income_expense",
+                          "psn",
+                          "osno"
+                        ]
+                      }
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "settings",
+                        "inferred"
+                      ]
+                    },
+                    "asOf": {
+                      "type": "string"
+                    },
+                    "system": {
+                      "type": "string"
+                    },
+                    "ausn": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "settingsFrom": {
+                      "type": "string"
+                    },
+                    "calculatedFor": {
+                      "type": "string"
+                    },
+                    "vatPayerOnUsn": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "regimes",
+                    "source",
+                    "asOf"
+                  ],
+                  "additionalProperties": {}
+                },
+                "taxRegimeNotes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "sections": {
+                  "type": "object",
+                  "properties": {
+                    "usn": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "set",
+                            "not_set",
+                            "not_read"
+                          ]
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "vat": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "set",
+                            "not_set",
+                            "not_read"
+                          ]
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "vatOnUsn": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "set",
+                            "not_set",
+                            "not_read"
+                          ]
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "profitTax": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "set",
+                            "not_set",
+                            "not_read"
+                          ]
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "accounting": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "set",
+                            "not_set",
+                            "not_read"
+                          ]
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "inventory": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "set",
+                            "not_set",
+                            "not_read"
+                          ]
+                        },
+                        "from": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "usn",
+                    "vat",
+                    "vatOnUsn",
+                    "profitTax",
+                    "accounting",
+                    "inventory"
+                  ],
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "ref",
+                "name",
+                "sections"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "database",
+          "asOf",
+          "organizations",
+          "notes"
+        ],
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "read.accounting.get_item_group_accounts",
+      "title": "Счета групп финансового учёта",
+      "description": "Какие счета учёта заданы группам финансового учёта номенклатуры (КА 2, ERP 2) и у каких групп их нет (withoutAccounts). Счёт бывает общим и уточнённым — для организации (organization) или места: склада, подразделения (place). accountKind — вид счёта, как в 1С (НаСкладе и др.). Без счёта документ не отразится в регламентированном учёте. group — часть названия или Ref_Key группы. Только чтение. Счета номенклатуры Бухгалтерии устроены иначе — здесь их нет.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "description": "Имя базы 1С из list_databases. Без указания — база по умолчанию; если баз несколько и неясно какая, спросите пользователя.",
+            "type": "string"
+          },
+          "group": {
+            "description": "Группа: часть названия или Ref_Key",
+            "type": "string",
+            "minLength": 1
+          },
+          "organization": {
+            "description": "Организация (юрлицо) для фильтра: часть названия, ИНН или Ref_Key из list_organizations. Без указания — все организации базы.",
+            "type": "string"
+          },
+          "asOf": {
+            "description": "На какую дату; без параметра — сегодня (YYYY-MM-DD)",
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "type": "string"
+          },
+          "asOf": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "accounts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "accountKind": {
+                        "type": "string"
+                      },
+                      "account": {
+                        "type": "string"
+                      },
+                      "accountRef": {
+                        "type": "string"
+                      },
+                      "organization": {
+                        "type": "object",
+                        "properties": {
+                          "ref": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "ref"
+                        ],
+                        "additionalProperties": {}
+                      },
+                      "place": {
+                        "type": "object",
+                        "properties": {
+                          "ref": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "ref",
+                          "type"
+                        ],
+                        "additionalProperties": {}
+                      },
+                      "from": {
+                        "type": "string"
+                      },
+                      "longTerm": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "accountKind",
+                      "from"
+                    ],
+                    "additionalProperties": {}
+                  }
+                }
+              },
+              "required": [
+                "ref",
+                "name",
+                "accounts"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "withoutAccounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "name"
+              ],
+              "additionalProperties": {}
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "database",
+          "asOf",
+          "groups",
+          "withoutAccounts",
+          "notes"
         ],
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": {}

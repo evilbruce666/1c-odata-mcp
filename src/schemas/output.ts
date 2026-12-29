@@ -1719,6 +1719,79 @@ export const organizationCardResultSchema = z
   })
   .passthrough();
 
+const policySection = z
+  .object({
+    status: z.enum(["set", "not_set", "not_read"]),
+    from: z.string().optional(),
+    reason: z.string().optional(),
+  })
+  .passthrough();
+
+/** get_accounting_policy: «не прочитано» и «не задано» различаются в status каждого раздела. */
+export const accountingPolicyResultSchema = z
+  .object({
+    database: z.string(),
+    asOf: z.string(),
+    organizations: z.array(
+      z
+        .object({
+          ref: z.string(),
+          name: z.string(),
+          taxRegime: organizationCardResultSchema.shape.taxRegime,
+          taxRegimeNotes: z.array(z.string()).optional(),
+          sections: z
+            .object({
+              usn: policySection,
+              vat: policySection,
+              vatOnUsn: policySection,
+              profitTax: policySection,
+              accounting: policySection,
+              inventory: policySection,
+            })
+            .passthrough(),
+        })
+        .passthrough(),
+    ),
+    notes: z.array(z.string()),
+  })
+  .passthrough();
+
+export const itemGroupAccountsResultSchema = z
+  .object({
+    database: z.string(),
+    asOf: z.string(),
+    groups: z.array(
+      z
+        .object({
+          ref: z.string(),
+          name: z.string(),
+          accounts: z.array(
+            z
+              .object({
+                accountKind: z.string(),
+                account: z.string().optional(),
+                accountRef: z.string().optional(),
+                organization: z
+                  .object({ ref: z.string(), name: z.string().optional() })
+                  .passthrough()
+                  .optional(),
+                place: z
+                  .object({ ref: z.string(), type: z.string(), name: z.string().optional() })
+                  .passthrough()
+                  .optional(),
+                from: z.string(),
+                longTerm: z.literal(true).optional(),
+              })
+              .passthrough(),
+          ),
+        })
+        .passthrough(),
+    ),
+    withoutAccounts: z.array(z.object({ ref: z.string(), name: z.string() }).passthrough()),
+    notes: z.array(z.string()),
+  })
+  .passthrough();
+
 /** get_tax_calendar: суммы и сроки начисленного — из 1С, остальные сроки — из справочника, без сумм. */
 export const taxCalendarResultSchema = z
   .object({

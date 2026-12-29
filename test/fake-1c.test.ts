@@ -399,6 +399,8 @@ const TOOL_SCHEMA: Record<string, FakeSchema> = {
   "read.analytics.get_open_supplier_orders": "ut11",
   "read.analytics.get_open_customer_orders": "ut11",
   "read.crm.get_deals": "ka26",
+  "read.accounting.get_accounting_policy": "ka26",
+  "read.accounting.get_item_group_accounts": "ka26",
   "read.analytics.get_last_purchase_prices": "ut11",
   "read.analytics.get_sales_register": "ut11",
   "read.analytics.get_prices": "ut11",
@@ -937,6 +939,8 @@ const OPTIONAL_OMIT: Record<string, string[]> = {
 
 /** Аргументы, с которыми инструмент законно отказывает: отбор без данных или взаимоисключающие параметры. */
 const FLAGS_OMIT: Record<string, string[]> = {
+  // Группы «Тест» в подделке нет: отказ с перечнем групп верен, его проверяет accounting-policy.test.ts.
+  "read.accounting.get_item_group_accounts": ["group"],
   "read.analytics.get_inventory": ["group"],
   "read.analytics.get_warehouse_stock": ["group"],
   "read.analytics.get_sales_register": ["group"],

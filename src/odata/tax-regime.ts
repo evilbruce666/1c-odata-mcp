@@ -97,6 +97,7 @@ async function settingsHistory(
     "Period",
     "СистемаНалогообложения",
     "ПрименяетсяУСНПатент",
+    "ПрименяетсяПСН",
     "ПрименяетсяАУСН",
     "ПрименяетсяНалогНаПрофессиональныйДоход",
     "ОбъектНалогообложенияУСН",
@@ -114,7 +115,42 @@ async function settingsHistory(
     SETTINGS_ROWS,
     SETTINGS_ROWS,
   );
-  return rows;
+  return select.includes("ОбъектНалогообложенияУСН") ? rows : withUsnObject(conn, orgRef, until, rows);
+}
+
+/**
+ * КА и ERP хранят объект УСН в отдельном регистре со своей датой: он добавляется к каждой записи системы
+ * налогообложения. Регистр закрыт — поле остаётся undefined, и ответ называет, чего не хватило.
+ */
+async function withUsnObject(
+  conn: Connection,
+  orgRef: string,
+  until: string,
+  rows: ODataEntity[],
+): Promise<ODataEntity[]> {
+  if (!rows.some((r) => r["СистемаНалогообложения"] === "Упрощенная")) return rows;
+  const set = resolveEntity(REGISTERS.usnSettings, await conn.available());
+  if (!set) return rows;
+  const { rows: usn } = await fetchAll(
+    conn.client,
+    set,
+    {
+      filter: and(cmp("Организация_Key", "eq", odataGuid(orgRef)), cmp("Period", "le", endOfDay(until))),
+      select: ["Period", "ОбъектНалогообложенияУСН"],
+      orderby: "Period desc",
+    },
+    SETTINGS_ROWS,
+    SETTINGS_ROWS,
+  );
+  // Даты двух регистров независимы: на каждую смену любого из них — своя запись.
+  const at = (list: readonly ODataEntity[], period: string) => list.find((r) => text(r["Period"]) <= period);
+  const periods = [...new Set([...rows, ...usn].map((r) => text(r["Period"])))].sort().reverse();
+  return periods.flatMap((period) => {
+    const base = at(rows, period);
+    return base
+      ? [{ ...base, ОбъектНалогообложенияУСН: at(usn, period)?.["ОбъектНалогообложенияУСН"] ?? "" }]
+      : [];
+  });
 }
 
 /** rows — история настроек, новые первыми. */
@@ -133,9 +169,16 @@ function fromSettings(rows: readonly ODataEntity[], asOf: string): TaxRegimeResu
   if (usn) {
     const key = USN_OBJECTS[text(row["ОбъектНалогообложенияУСН"])];
     if (key) regimes.push(key);
-    else notes.push("Объект налогообложения УСН в настройках не заполнен.");
-    if (row["ПрименяетсяУСНПатент"] === true) regimes.push("psn");
+    else
+      notes.push(
+        "ОбъектНалогообложенияУСН" in row
+          ? "Объект налогообложения УСН в настройках не заполнен."
+          : "Объект УСН не прочитан: регистр сведений «Настройки учета УСН» (InformationRegister_НастройкиУчетаУСН) " +
+              "закрыт в OData.",
+      );
+    if (row["ПрименяетсяУСНПатент"] === true || row["ПрименяетсяПСН"] === true) regimes.push("psn");
   } else {
+    if (row["ПрименяетсяПСН"] === true) regimes.push("psn");
     notes.push("Ключи режима выводятся только для УСН; значение настроек 1С — в поле system.");
   }
   return {

@@ -32,6 +32,14 @@ const NOT_IN_SNAPSHOT = new Set([
   "customerOrder",
   "supplierOrder",
   "paymentRequest",
+  // Настройки учёта КА и ERP: в Бухгалтерии устроены иначе, их структуру держит снимок ka26.
+  "usnSettings",
+  "vatSettings",
+  "vatOnUsnSettings",
+  "profitTaxSettings",
+  "accountingPolicy",
+  "financialPolicy",
+  "reflectionAccounts",
 ]);
 
 describe("снимок схемы БП 3.0", () => {

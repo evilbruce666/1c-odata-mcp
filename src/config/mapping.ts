@@ -163,6 +163,15 @@ export const REGISTERS = {
   settlementAccounts: ["InformationRegister_СчетаУчетаРасчетовСКонтрагентами"],
   /** Режим налогообложения по периодам; в «Составе OData» — «Система налогообложения» (часто не опубликован). */
   taxSettings: ["InformationRegister_НастройкиСистемыНалогообложения"],
+  /** КА, ERP: объект и ставка УСН — отдельно от системы налогообложения. */
+  usnSettings: ["InformationRegister_НастройкиУчетаУСН"],
+  vatSettings: ["InformationRegister_НастройкиУчетаНДС"],
+  vatOnUsnSettings: ["InformationRegister_НастройкиУчетаНДСПриУСН"],
+  profitTaxSettings: ["InformationRegister_НастройкиУчетаНалогаНаПрибыль"],
+  accountingPolicy: ["InformationRegister_УчетнаяПолитикаБухУчета"],
+  financialPolicy: ["InformationRegister_УчетнаяПолитикаФинансовогоУчета"],
+  /** КА, ERP: счета учёта групп финансового учёта. */
+  reflectionAccounts: ["InformationRegister_ПорядокОтраженияНаСчетахУчета"],
   /** Расчёт налога УСН по кварталам, плоские записи: объект налогообложения, когда настройки не опубликованы. */
   usnCalculation: ["InformationRegister_РасчетНалогаУСН_RecordType"],
   /** Книги доходов — для порога НДС на УСН (виртуальная таблица Turnovers). */
