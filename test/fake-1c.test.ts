@@ -249,6 +249,16 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     debtor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
     creditor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
   },
+  "write.warehouse.create_opening_stock": {
+    warehouse: id,
+    date: "2026-01-31",
+    lines: [{ nomenclatureRef: id, quantity: 1, amount: 1 }],
+  },
+  "write.money.create_opening_cash": {
+    place: "cash",
+    date: "2026-01-31",
+    lines: [{ account: id, amount: 1 }],
+  },
   "write.money.create_opening_settlements": {
     balance: "customer_debt",
     date: "2026-01-31",
@@ -377,6 +387,8 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.money.create_debt_adjustment": "нужен договор с покупателем или с поставщиком",
   // Бухгалтерия — отказ с заменой. Тело — test/opening-settlements.test.ts.
   "write.money.create_opening_settlements": "Помощник ввода остатков",
+  "write.warehouse.create_opening_stock": "Помощник ввода остатков",
+  "write.money.create_opening_cash": "Помощник ввода остатков",
 };
 
 afterEach(() => {
@@ -594,6 +606,8 @@ const TRADE_WRITE_TOOLS = new Set([
   "write.warehouse.create_assembly",
   "write.money.create_debt_adjustment",
   "write.money.create_opening_settlements",
+  "write.warehouse.create_opening_stock",
+  "write.money.create_opening_cash",
   "write.catalog.create_customs_declaration",
   "write.catalog.create_characteristic",
   "write.pricing.create_price_setting",

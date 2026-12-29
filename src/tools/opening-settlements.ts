@@ -7,7 +7,7 @@ import { InputError } from "../errors.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import { fetchAll } from "../odata/pagination.js";
 import { requireEntity } from "../odata/publication.js";
-import { buildQuery, odataGuid } from "../odata/query.js";
+import { odataGuid } from "../odata/query.js";
 import { createResultSchema } from "../schemas/output.js";
 import { databaseField, guard, organizationField } from "./_shared.js";
 import { confirmField, createCore, resolveDefaultCurrency, resolveOrgRef } from "./write-core.js";
@@ -39,7 +39,7 @@ const OPERATION: Record<Balance, string> = {
 const isCustomer = (b: Balance): boolean => b.startsWith("customer");
 const isAdvance = (b: Balance): boolean => b.endsWith("advance");
 
-const day = (what: string) =>
+export const day = (what: string) =>
   z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "дата — YYYY-MM-DD")
@@ -69,15 +69,14 @@ export interface OpeningSettlementsInput {
   comment?: string | undefined;
 }
 
-const guid = (s: unknown): string =>
+export const guid = (s: unknown): string =>
   String(s ?? "")
     .trim()
     .replace(/[{}']/g, "")
     .toLowerCase();
 const same = (a: unknown, b: unknown): boolean => guid(a) === guid(b);
-const filled = (s: unknown): boolean => !!guid(s) && !/^0{8}-/.test(guid(s));
-const cents = (n: unknown): number => Math.round(Number(n ?? 0) * 100);
-const refuse = (message: string): never => {
+export const filled = (s: unknown): boolean => !!guid(s) && !/^0{8}-/.test(guid(s));
+export const refuse = (message: string): never => {
   throw new InputError(`${message} Ничего не записано.`);
 };
 const where = (i: number): string => `lines[${i + 1}]`;
@@ -154,12 +153,12 @@ async function checkLines(
   });
 }
 
-/** Уже введённые остатки того же вида по тем же договорам: повтор удвоил бы долг. */
-async function findRepeats(
+/** Уже введённые остатки с теми же ключами (договор, товар, касса): повтор удвоил бы остаток. */
+export async function findRepeats(
   conn: Connection,
   sets: ReadonlyArray<{ set: string; filter: string; table: string; row: (r: ODataEntity) => unknown }>,
   org: string,
-  contracts: ReadonlySet<string>,
+  keys: ReadonlySet<string>,
 ): Promise<string[]> {
   const out: string[] = [];
   for (const s of sets) {
@@ -176,21 +175,23 @@ async function findRepeats(
     if (truncated)
       refuse(`Документов ввода остатков больше 1000: повторы проверить нельзя, введите остаток в 1С.`);
     for (const d of rows)
-      if (((d[s.table] as ODataEntity[] | undefined) ?? []).some((r) => contracts.has(guid(s.row(r)))))
+      if (((d[s.table] as ODataEntity[] | undefined) ?? []).some((r) => keys.has(guid(s.row(r)))))
         out.push(`№ ${String(d["Number"] ?? "").trim()} от ${String(d["Date"] ?? "").slice(0, 10)}`);
   }
   return out;
 }
 
-function repeatNote(a: OpeningSettlementsInput, repeats: string[]): string[] {
+/** Отказ на повтор или, с allowRepeat, заметка. what — что уже введено: «Остаток этого вида по договору из строк». */
+export function repeatNote(what: string, allowRepeat: boolean | undefined, repeats: string[]): string[] {
   if (!repeats.length) return [];
-  const text = `Остаток этого вида по договору из строк уже введён: ${repeats.slice(0, 5).join(", ")}${repeats.length > 5 ? ` и ещё ${repeats.length - 5}` : ""}.`;
-  if (!a.allowRepeat)
+  const text = `${what} уже введён: ${repeats.slice(0, 5).join(", ")}${repeats.length > 5 ? ` и ещё ${repeats.length - 5}` : ""}.`;
+  if (!allowRepeat)
     refuse(
-      `${text} Второй документ удвоит долг. Если это другая часть остатка, повторите с allowRepeat=true.`,
+      `${text} Второй документ удвоит остаток. Если это другая часть остатка, повторите с allowRepeat=true.`,
     );
   return [`${text} Записывается ещё один по allowRepeat — суммы сложатся.`];
 }
+const CONTRACT_BALANCE = "Остаток этого вида по договору из строк";
 
 async function tradePayload(conn: Connection, a: OpeningSettlementsInput, org: string) {
   await requireEntity(conn, [TRADE_OPENING], "Документ «Ввод остатков»");
@@ -267,7 +268,7 @@ async function tradePayload(conn: Connection, a: OpeningSettlementsInput, org: s
   return {
     payload,
     notes: [
-      ...repeatNote(a, repeats),
+      ...repeatNote(CONTRACT_BALANCE, a.allowRepeat, repeats),
       ...(!isAdvance(a.balance) && rows.some((r) => !r.line.dueDate)
         ? ["Без dueDate срок оплаты — дата остатка: на следующий день долг попадёт в просроченные."]
         : []),
@@ -328,7 +329,7 @@ async function unfPayload(conn: Connection, a: OpeningSettlementsInput, org: str
         : [
             "Валюта договоров не проверена: рубль в справочнике «Валюты» не найден — расчёты считаются рублёвыми.",
           ]),
-      ...repeatNote(a, repeats),
+      ...repeatNote(CONTRACT_BALANCE, a.allowRepeat, repeats),
       "При проведении 1С сама создаст документ расчётов по каждой строке (накладную или платёж, непроведённый). Если " +
         "остаток отмените, эти документы пометьте на удаление отдельно.",
       "Документ создаётся непроведённым; провести — write.document.post_document (сверяет движения по расчётам).",
@@ -350,89 +351,6 @@ export async function createOpeningSettlements(
   const org = await resolveOrgRef(conn, a.organization);
   const { payload, notes } = unf ? await unfPayload(conn, a, org) : await tradePayload(conn, a, org);
   return createCore(conn, unf ? UNF_OPENING : TRADE_OPENING, payload, confirm, notes, () => undefined);
-}
-
-const CHECKS: Record<string, { tables: Record<string, string> }> = {
-  [TRADE_OPENING]: { tables: { РасчетыСПартнерами: "" } },
-  [UNF_OPENING]: {
-    tables: {
-      РасчетыСПокупателями: "AccumulationRegister_РасчетыСПокупателями",
-      РасчетыСПоставщиками: "AccumulationRegister_РасчетыСПоставщиками",
-    },
-  },
-};
-
-/** Сверка после проведения: движения по расчётам равны суммам строк. Признака «проведён» мало (см. начало файла). */
-export async function verifyOpeningSettlements(
-  conn: Connection,
-  entitySet: string,
-  ref: string,
-  post: boolean,
-): Promise<Record<string, unknown> | undefined> {
-  const check = CHECKS[entitySet];
-  if (!check || !((await unfRetail(conn)) || (await tradeAccounting(conn)))) return undefined;
-  const id = guid(ref);
-  const tables = Object.keys(check.tables);
-  const trade = entitySet === TRADE_OPENING;
-  const doc = await conn.client.getEntity<ODataEntity>(
-    `${entitySet}(${odataGuid(id)})${buildQuery({ select: [...tables, ...(trade ? ["ХозяйственнаяОперация"] : [])] })}`,
-  );
-  const expected = new Map<string, number>();
-  for (const [table, register] of Object.entries(check.tables)) {
-    const rows = (doc[table] as ODataEntity[] | undefined) ?? [];
-    if (!rows.length) continue;
-    const name =
-      register ||
-      (String(doc["ХозяйственнаяОперация"]).endsWith("Поставщикам")
-        ? "AccumulationRegister_РасчетыСПоставщиками"
-        : "AccumulationRegister_РасчетыСКлиентами");
-    expected.set(
-      name,
-      rows.reduce((s, r) => s + cents(r["Сумма"]), 0),
-    );
-  }
-  if (!expected.size)
-    return {
-      movementsNote: `${post ? "Проведено" : "Проведение отменено"}; строк расчётов в документе нет — движения других разделов коннектор не сверяет, проверьте в 1С.`,
-    };
-  const registers = [...expected.keys()].join(", ");
-  const mismatches: string[] = [];
-  let found = 0;
-  try {
-    for (const [register, sum] of expected) {
-      const { value } = await conn.client.getCollection<ODataEntity>(
-        `${register}_RecordType${buildQuery({
-          filter: `Recorder eq cast(${odataGuid(id)}, '${entitySet}')`,
-          select: ["Сумма", "Active"],
-        })}`,
-      );
-      const rows = value.filter((r) => r["Active"] !== false);
-      found += rows.length;
-      const moved = rows.reduce((s, r) => s + Math.abs(cents(r["Сумма"])), 0);
-      if (post && moved !== sum)
-        mismatches.push(`${register}: движения ${moved / 100}, в строках ${sum / 100}`);
-      if (!post && rows.length) mismatches.push(`${register}: после отмены осталось записей: ${rows.length}`);
-    }
-  } catch (e) {
-    return {
-      movementsNote:
-        `${post ? "Проведено" : "Проведение отменено"}; движения по расчётам прочитать не удалось ` +
-        `(${e instanceof Error ? e.message : String(e)}) — опубликуйте ${registers} или проверьте в 1С.`,
-    };
-  }
-  const matched = !mismatches.length;
-  return {
-    movementsVerified: matched,
-    movements: { register: registers, found, ...(matched ? {} : { mismatches }) },
-    ...(matched
-      ? {}
-      : {
-          verified: false,
-          note: post
-            ? "Документ проведён, но движения по расчётам не совпали с суммами строк — проверьте документ в 1С."
-            : "Проведение отменено, но движения по расчётам остались — проверьте документ в 1С.",
-        }),
-  };
 }
 
 export function registerOpeningSettlementsTools(server: McpServer, ctx: ServerContext): void {

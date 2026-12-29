@@ -12,6 +12,7 @@ import { TRADE_REPORT, registerCommissionTools, tradeReportSet } from "../tools/
 import { DEALS, registerDealTools } from "../tools/deals.js";
 import { namesUnit, NO_UNITS_HERE } from "../tools/line-units.js";
 import { registerDebtAdjustmentTools } from "../tools/debt-adjustment.js";
+import { registerOpeningBalancesTools, TRADE_OPENING_CASH } from "../tools/opening-balances.js";
 import { registerOpeningSettlementsTools, TRADE_OPENING, UNF_OPENING } from "../tools/opening-settlements.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
 import { UNF_MONEY_SETS } from "../tools/unf-money.js";
@@ -581,6 +582,7 @@ const POST_ONLY = new Map<string, (conn: Connection) => Promise<boolean>>([
   [TRADE_ADVANCE, async (conn) => (await tradeAdvanceSet(conn)) !== undefined],
   [TRADE_REPORT, async (conn) => (await tradeReportSet(conn)) !== undefined],
   [TRADE_OPENING, (conn) => inTrade(TRADE_OPENING)(conn)],
+  [TRADE_OPENING_CASH, (conn) => inTrade(TRADE_OPENING_CASH)(conn)],
   ...CORRECTION_SETS.map(
     (set) => [set, async (conn: Connection) => (await tradeCorrectionSide(conn, set)) !== undefined] as const,
   ),
@@ -598,6 +600,16 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
     applies: () => true,
     ready: async () => true,
     object: TRADE_OPENING,
+  },
+  "write.warehouse.create_opening_stock": {
+    applies: () => true,
+    ready: async () => true,
+    object: TRADE_OPENING,
+  },
+  "write.money.create_opening_cash": {
+    applies: () => true,
+    ready: async () => true,
+    object: TRADE_OPENING_CASH,
   },
   "write.document.post_document": {
     applies: (a) =>
@@ -902,6 +914,8 @@ const UNF_WRITE: Record<string, TradeWrite> = {
   // Корректировка долга: какие операции поддержаны и публикацию документа решает сам инструмент.
   "write.money.create_debt_adjustment": { applies: () => true, ready: async () => true },
   "write.money.create_opening_settlements": { applies: () => true, ready: async () => true },
+  "write.warehouse.create_opening_stock": { applies: () => true, ready: async () => true },
+  "write.money.create_opening_cash": { applies: () => true, ready: async () => true },
   // Правка строк — накладных, заказов, счетов и складских документов; копия и поля шапки — ещё денег (unf-edit).
   ...Object.fromEntries(
     ["write.document.add_document_line", "write.document.remove_document_line"].map((name) => [
@@ -1026,7 +1040,7 @@ const TRADE_WRITE_HINT =
   "(write.organization.create_organization, update_organization, create_bank_account, update_bank_account, " +
   "set_responsible_person), физлица, склады, кассы и виды номенклатуры (write.catalog.create_person, update_person, " +
   "create_warehouse, create_cash_desk, create_nomenclature_kind), поля этих справочников (update_entity), взаимозачёт " +
-  "(write.money.create_debt_adjustment), остатки расчётов (create_opening_settlements), сделки CRM (write.crm.create_deal, update_deal, move_deal), " +
+  "(write.money.create_debt_adjustment), начальные остатки (create_opening_settlements, create_opening_stock, create_opening_cash), сделки CRM (write.crm.create_deal, update_deal, move_deal), " +
   "складские документы (write.warehouse.create_transfer, create_surplus, create_writeoff, create_inventory, create_assembly, create_requisition — внутреннее потребление), " +
   "деньги (write.money.create_cash_receipt, create_cash_payment, create_payment, create_bank_writeoff, " +
   "create_payment_request, create_advance_report), продажи и закупки (write.sales.create_customer_order, create_invoice, create_shipment, " +
@@ -1513,6 +1527,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerSetupCatalogTools(server, ctx);
   registerDebtAdjustmentTools(server, ctx);
   registerOpeningSettlementsTools(server, ctx);
+  registerOpeningBalancesTools(server, ctx);
   registerDealTools(server, ctx);
   registerCommissionTools(server, ctx);
   registerReconciliationActTools(server, ctx);

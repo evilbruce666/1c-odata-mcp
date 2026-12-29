@@ -250,7 +250,7 @@ describe("УТ, КА и ERP: «Ввод остатков»", () => {
     });
     const r = await s.enter("customer_debt", { contractRef: BUY, amount: 10 });
     expect(r.isError).toBe(true);
-    expect(r.text).toContain("удвоит долг");
+    expect(r.text).toContain("удвоит остаток");
     const again = await s.enter("customer_debt", { contractRef: BUY, amount: 10 }, { allowRepeat: true });
     expect(again.isError, again.text.slice(0, 300)).toBeFalsy();
     expect(JSON.stringify(again.sc["notes"])).toContain("суммы сложатся");
@@ -268,7 +268,7 @@ describe("УТ, КА и ERP: «Ввод остатков»", () => {
     const status = await s.call("write.operation.status", { operationId: p.sc["operationId"] });
     expect(status.sc["status"], status.text.slice(0, 300)).toBe("succeeded");
     // Новая операция с тем же договором — уже повтор.
-    expect((await s.enter("customer_debt", line)).text).toContain("удвоит долг");
+    expect((await s.enter("customer_debt", line)).text).toContain("удвоит остаток");
   });
 
   it("проведение: движения равны строкам — сверено; проведён без движений — не сверено", async () => {
@@ -297,7 +297,7 @@ describe("УТ, КА и ERP: «Ввод остатков»", () => {
     });
     const r = await s.call("write.document.post_document", { entitySet: TRADE, ref: DOC, confirm: true });
     expect(r.sc).not.toHaveProperty("movementsVerified");
-    expect(r.text).toContain("строк расчётов в документе нет");
+    expect(r.text).toContain("остатков, движения которых коннектор сверяет, в документе нет");
   });
 });
 
@@ -346,7 +346,9 @@ describe("Розница и УНФ: «Ввод начальных остатко
     });
     const line = { contractRef: BUY, amount: 1 };
     expect((await setup("rtl30", entered(true)).enter("customer_debt", line)).isError).toBeFalsy();
-    expect((await setup("rtl30", entered(false)).enter("customer_debt", line)).text).toContain("удвоит долг");
+    expect((await setup("rtl30", entered(false)).enter("customer_debt", line)).text).toContain(
+      "удвоит остаток",
+    );
   });
 
   it("проведение сверяет обе таблицы со своими регистрами", async () => {

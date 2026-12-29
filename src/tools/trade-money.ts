@@ -235,7 +235,7 @@ const ASSETS = "ChartOfCharacteristicTypes_СтатьиАктивовПасси�
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Касса или счёт организации: по Ref_Key, коду или наименованию среди её собственных; одна — сама. */
-async function ownedBy(
+export async function ownedBy(
   conn: Connection,
   set: string,
   org: string,
