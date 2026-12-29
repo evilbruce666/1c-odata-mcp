@@ -1,3 +1,4 @@
+import { requireKnownRef } from "../odata/known-ref.js";
 import { traits } from "./traits.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -257,6 +258,7 @@ async function accountCard(
     }),
   ]);
   const entries = cardEntries(moves.rows, new Set(keys), refs);
+  if (!entries.length && !netBalance(openRows, refs)) await requireKnownRef(conn, "payer", o.counterpartyRef);
   const opening = netBalance(openRows, refs);
   const expectedClosing = netBalance(closeRows, refs);
 
@@ -724,6 +726,7 @@ async function balanceOrigin(
     side: balance >= 0 ? "debit" : "credit",
   };
   if (balance === 0) {
+    await requireKnownRef(conn, "payer", o.counterpartyRef);
     return {
       ...head,
       method: "none",

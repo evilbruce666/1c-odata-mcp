@@ -1,3 +1,4 @@
+import { requireKnownRef } from "../odata/known-ref.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { callPageStart } from "../odata/call-context.js";
@@ -275,6 +276,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
           conn.behavior.pageSize,
           cap + 1,
         );
+        if (!fetched.length) await requireKnownRef(conn, "counterparty", ref);
         const truncated = fetched.length > cap;
         const rows = fetched.slice(0, cap);
         const refOf = (v: unknown) =>
@@ -463,6 +465,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         if (r.usedSets.length === 0) {
           return fail("Документы продаж не опубликованы в OData. Добавьте их в «Состав OData».");
         }
+        if (!r.docs.length) await requireKnownRef(conn, "counterparty", ref);
         return ok({
           counterparty: ref,
           period: { from, to },
@@ -500,6 +503,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         if (r.usedSets.length === 0) {
           return fail("Документы поступлений не опубликованы в OData. Добавьте их в «Состав OData».");
         }
+        if (!r.docs.length) await requireKnownRef(conn, "counterparty", ref);
         return ok({
           counterparty: ref,
           period: { from, to },

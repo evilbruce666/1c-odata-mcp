@@ -1,3 +1,4 @@
+import { requireKnownRef } from "../odata/known-ref.js";
 import { traits } from "./traits.js";
 import { unfUserEmployees } from "../odata/item-sales.js";
 import { namesOrGap } from "../odata/gaps.js";
@@ -456,6 +457,11 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
           limit: offset + limit + 1,
         };
 
+        const checkRefs = async () => {
+          await requireKnownRef(conn, "payer", counterpartyRef);
+          await requireKnownRef(conn, "user", responsibleRef);
+        };
+
         if (entitySet) {
           const one = { ...params, ignoreMissingCounterparty: true };
           const [r] = (await recheckPoly(conn, [await searchSet(conn, entitySet, one)], one, true)) as [
@@ -466,6 +472,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             throw new InputError(
               `В документе ${entitySet} ${r.skipped}. Уберите фильтр; поля документа — в read.schema.describe_entity.`,
             );
+          if (!r.rows.length) await checkRefs();
           const head = { ...(r.counterpartyNote ? { counterpartyFilter: r.counterpartyNote } : {}) };
           const sorted = r.rows.sort(byNumberMatchThenDate);
           // Названия — до расчёта размера страницы, только строкам, которые могут в неё войти.
@@ -528,6 +535,7 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         if (found.length === 0 && failed.length > 0)
           throw new InputError(`Поиск не удался ни по одному виду документов: ${failed[0]!.error}`);
         const merged = found.flatMap((r) => r.rows).sort(byNumberMatchThenDate);
+        if (!merged.length) await checkRefs();
         // Как отобран контрагент в отдельных видах (откат серверного отбора, полиморфное поле) — в ответ, а не теряется.
         const cpNotes = [...new Set(found.flatMap((r) => (r.counterpartyNote ? [r.counterpartyNote] : [])))];
         const head = {

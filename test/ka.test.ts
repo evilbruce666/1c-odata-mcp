@@ -50,6 +50,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** База без документов, где договор есть: пустая история — не чужая ссылка. */
+const onlyContract = (q: { base: string }) => (q.base.startsWith("Catalog_Договоры") ? undefined : []);
+
 describe("признак КА 2 / ERP 2", () => {
   it.each([
     ["ka26", true],
@@ -94,7 +97,7 @@ describe("границы признака", () => {
   });
 
   it("Розница: пустая история договора — без подсказки про объект расчётов УТ", async () => {
-    const { call } = base("rtl30", { data: () => [] });
+    const { call } = base("rtl30", { data: onlyContract });
     const r = await call("read.analytics.get_deal_history", { contractRef: ID });
     expect(r.isError, r.text).toBeFalsy();
     expect(r.text).not.toContain("объект расчётов");
@@ -295,7 +298,7 @@ describe("чтение в КА: оперативные регистры", () => 
   });
 
   it("get_deal_history по договору: пустой ответ объясняет, где искать оплаты", async () => {
-    const { call } = base("ka26", { data: () => [] });
+    const { call } = base("ka26", { data: onlyContract });
     const r = await call("read.analytics.get_deal_history", { contractRef: ID });
     expect(r.isError, r.text).toBeFalsy();
     expect(String(r.structuredContent!["note"])).toContain("объект расчётов");

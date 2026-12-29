@@ -1,3 +1,4 @@
+import { requireKnownRef } from "../odata/known-ref.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import type { ODataEntity } from "../types/odata.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -350,6 +351,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           }
         }
 
+        if (!docCount) await requireKnownRef(conn, "payer", counterpartyRef);
+
         const names = new Map<string, string>();
         if (groupBy === "counterparty" && cpKeys.size) {
           const cpSet = resolveEntity(CATALOGS.counterparties, available);
@@ -560,6 +563,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
             });
           }
         }
+
+        if (!events.length) await requireKnownRef(conn, "contract", contractRef);
 
         const cpNames = new Map<string, string>();
         if (cpKeys.size) {

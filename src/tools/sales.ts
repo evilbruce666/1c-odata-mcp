@@ -1,3 +1,4 @@
+import { requireKnownRef } from "../odata/known-ref.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { contractField } from "../odata/doc-fields.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
@@ -127,6 +128,11 @@ async function aggregate(
       if (key) contractKeys.add(key);
     } else key = "ИТОГО";
     bump(key, cents);
+  }
+
+  if (!docCount) {
+    await requireKnownRef(conn, "counterparty", args.counterpartyRef);
+    await requireKnownRef(conn, "contract", args.contractRef);
   }
 
   const names = new Map<string, string>();
