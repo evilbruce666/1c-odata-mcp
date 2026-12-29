@@ -221,6 +221,36 @@ export async function convertUnits<T extends UnitLine>(
   return { lines: out, notes };
 }
 
+/**
+ * Копия строки в мере или упаковках с новым «Количеством» (оно в единице хранения): количество в единице строки меняется
+ * пропорционально. 1С хранит три знака — заметная ошибка, как и при создании, отказ, а не молчаливое округление.
+ */
+export function copiedPacks(
+  row: Readonly<Record<string, unknown>>,
+  was: number,
+  quantity: number,
+  lineNumber: number,
+): { quantity: number; note?: string } {
+  const packs = num(row["КоличествоУпаковок"]);
+  const key = low(row["Упаковка_Key"]);
+  if (!key || key === EMPTY_REF || !(was > 0)) return { quantity };
+  if (!(packs > 0)) return { quantity: packs };
+  const exact = (packs * quantity) / was;
+  const rounded = round3(exact);
+  const off = Math.abs(rounded - exact) / exact;
+  const at = `Строка ${lineNumber}`;
+  if (off > 0.01)
+    refuse(
+      `${at}: в образце количество указано и в другой единице (${ru(was)} в единице хранения — ${ru(packs)} в единице ` +
+        `строки). Для ${ru(quantity)} это ${ru(Number(exact.toPrecision(4)))}, а 1С хранит три знака и запишет ${ru(rounded)}: ` +
+        `ошибка ${Math.round(off * 100)}%. Возьмите количество крупнее или создайте документ заново.`,
+    );
+  return {
+    quantity: rounded,
+    note: `${at}: ${ru(quantity)} — в единице хранения номенклатуры, в единице строки образца это ${ru(rounded)}.`,
+  };
+}
+
 /** Что 1С не сохранила из единиц новой строки: пустая упаковка или другое количество. */
 export function packsSavedNote(
   rows: ReadonlyArray<Record<string, unknown>>,

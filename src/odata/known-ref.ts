@@ -14,6 +14,8 @@ interface RefKind {
   label: string;
   sets: readonly string[];
   from: string;
+  /** Объект бывает и в других справочниках: не нашёлся — пометка, а не отказ. */
+  open?: true;
 }
 const COUNTERPARTY: RefKind = {
   label: "Контрагент",
@@ -38,6 +40,21 @@ export const REF_KINDS = {
     sets: [...CATALOGS.contracts, "Catalog_ДоговорыКредитовИДепозитов"],
     from: "read.counterparty.list_contracts",
   },
+  /** Субконто счёта: видов много, перечислены частые. */
+  dimension: {
+    label: "Объект",
+    sets: [
+      ...CATALOGS.contracts,
+      ...CATALOGS.nomenclature,
+      ...CATALOGS.bankAccounts,
+      "Catalog_БанковскиеСчетаОрганизаций",
+      ...CATALOGS.cashflowItems,
+      ...CATALOGS.nomenclatureGroups,
+      ...CATALOGS.warehouses,
+    ],
+    from: "",
+    open: true,
+  },
   user: { label: "Пользователь", sets: ["Catalog_Пользователи"], from: "read.catalog.list_users" },
 } as const satisfies Record<string, RefKind>;
 
@@ -56,7 +73,7 @@ export async function requireKnownRef(
   const key = refGuid(ref);
   // Пустая ссылка — законный отбор «без договора».
   if (EMPTY_REF.test(key)) return;
-  const { label, sets, from } = REF_KINDS[kind];
+  const { label, sets, from, open }: RefKind = REF_KINDS[kind];
   const unverified = (why: unknown) =>
     reportGap(
       `не проверено, есть ли в этой базе ${label.toLowerCase()} ${key} — пустой ответ может значить чужую ссылку`,
@@ -74,6 +91,7 @@ export async function requireKnownRef(
     }
   }
   if (failure) return unverified(failure);
+  if (open) return unverified(new Error("не найден в частых справочниках"));
   throw new InputError(
     `${label} ${key} не найден в базе ${conn.cfg.name}: Ref_Key действует только в своей базе. Это не значит, что данных ` +
       `нет, — возьмите ссылку из ${from} по этой же базе.`,

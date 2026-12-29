@@ -29,16 +29,16 @@ you don't read Russian, your assistant can read it for you.
   period) with year-over-year comparison, including retail with revenue and returns, customer and supplier balances by
   due date, cash in bank accounts, cash desks and POS, current prices; write of price settings, catalogs (with characteristics), warehouse,
   cash and bank documents, payment requests, assembly, debt offsets and transfers, sales and purchases (with customs declaration numbers in
-  receipt lines), barcodes, with posting checked against the stock, cash and settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
+  receipt lines), barcodes, opening balances, quantities in metres, m², kg or tonnes converted to the stock unit, with posting checked against the stock, cash and settlement registers. Per-tool evidence — [docs/SUPPORT.md](docs/SUPPORT.md).
 - **1C:Integrated Automation 2** — full support (verified on a live 2.6 base): operational accounting works as in Trade Management
   (stock, sales, purchases, cash, partner balances, prices; write of catalogs with characteristics, sales, purchases,
-  warehouse, cash and bank documents, corrections, assembly, debt offsets), customer deals (CRM) by stage, bookkeeping reports come from ledger entries, which appear after documents are
+  warehouse, cash and bank documents, corrections, assembly, debt offsets, opening balances), unit conversion, accounting policy, customer deals (CRM) by stage, bookkeeping reports come from ledger entries, which appear after documents are
   reflected in regulated accounting. **ERP 2** uses the same tools without manufacturing; not verified on a live base.
 - **1C:Retail 3.0** (UNF family) — full support: read: stock with reserve and incoming, inventory value, sales by store and item with
   margin, cash in cash desks, POS and card acquiring in transit, customer and supplier balances, invoices, supplier
   orders, prices; write: catalogs (with barcodes, characteristics and customs declaration numbers), receipts,
   shipments and returns, orders and invoices, cash and bank, stock documents, assembly, prices, VAT invoices,
-  expense reports and debt adjustments, line edits and copies, each posted and checked against the registers on the Retail demo base. POS
+  expense reports, opening balances and debt adjustments, line edits and copies, each posted and checked against the registers on the Retail demo base. POS
   receipts and shifts are not created.
 - **Other and customised configurations** (UNF, ZUP and others) — documents, catalogs and the schema; no
   dedicated analytics for them.

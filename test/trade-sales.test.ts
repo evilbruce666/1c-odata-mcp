@@ -893,6 +893,45 @@ describe("продажи и закупки УТ: строки, копия, по�
     expect(sf.text).toContain("строк товаров нет");
   });
 
+  it("копия строки в тоннах у штучной позиции: пропорция с пояснением, а заметное округление — отказ", async () => {
+    const s = setup();
+    const ref = await made(s);
+    // 20 листов по 23,55 кг: 0,471 т.
+    Object.assign((s.docs.get(ref)!.body["Товары"] as Array<Record<string, unknown>>)[0]!, {
+      Количество: 20,
+      КоличествоУпаковок: 0.471,
+      Упаковка_Key: g("8", 9),
+    });
+    const copy = (n: number) =>
+      s.call("write.document.copy_document", {
+        entitySet: SET,
+        ref,
+        lines: [{ lineNumber: 1, fields: { Количество: n } }],
+      });
+    const ten = await copy(40);
+    expect(ten.isError, ten.text).toBeFalsy();
+    expect(payloadOf(ten)["Товары"]).toMatchObject([{ Количество: 40, КоличествоУпаковок: 0.942 }]);
+    expect(JSON.stringify(ten.sc["notes"])).toContain("в единице хранения номенклатуры");
+    const one = await copy(1);
+    expect(one.isError).toBe(true);
+    expect(one.text).toContain("ошибка 2%");
+  });
+
+  it("документ без склада: строка с unit записалась бы как услуга без единицы — отказ", async () => {
+    const s = setup();
+    const ref = await made(s);
+    const body = s.docs.get(ref)!.body;
+    body["Склад_Key"] = "00000000-0000-0000-0000-000000000000";
+    for (const r of body["Товары"] as Array<Record<string, unknown>>) delete r["Склад_Key"];
+    const r = await s.call("write.document.add_document_line", {
+      entitySet: SET,
+      ref,
+      line: line(2, 100, { unit: "м" }),
+    });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("не указан склад");
+  });
+
   it("поля: белый список, проведённый — отказ; копия — без объектов расчётов, количество — пропорционально суммам", async () => {
     const s = setup();
     const ref = await made(s);

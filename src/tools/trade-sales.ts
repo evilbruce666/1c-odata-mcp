@@ -1,4 +1,4 @@
-import { convertUnits, packFields, pricedQuantity, type Packed } from "./line-units.js";
+import { convertUnits, copiedPacks, packFields, pricedQuantity, type Packed } from "./line-units.js";
 import { outcomeUnknown } from "./write-core.js";
 import { requirePublished } from "../odata/publication.js";
 import { round2, vatAmount } from "../odata/money.js";
@@ -946,7 +946,6 @@ const refOrEmpty = (v: unknown) => (v && !/^0{8}-/.test(String(v)) ? String(v) :
 /** Ключ сверки склада: склад, товар и характеристика, если она есть. */
 const stockKey = (r: ODataEntity) =>
   [low(r["Склад_Key"]), low(r["Номенклатура_Key"]), characteristicOf(r)].filter(Boolean).join(" ");
-const round3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
 const empty = (v: unknown) => !v || /^0{8}-/.test(String(v));
 
 /**
@@ -1171,6 +1170,11 @@ async function builtRows(
   if (!warehouse && rowsOf(doc, "Товары").some((r) => !empty(r["Склад_Key"])))
     refuse(
       "Склад в шапке документа не указан, а у строк он свой: какой склад у новой строки, коннектор не знает. Измените строки в 1С.",
+    );
+  // Без склада строки собираются как услуги, а у них единицы нет: «500 м» записалось бы без единицы.
+  if (!warehouse && lines.some((l) => l.unit !== undefined))
+    refuse(
+      "unit: в документе не указан склад, и строки записываются как услуги — у них единица одна. Уберите unit или укажите склад.",
     );
   const converted = await convertUnits(conn, SALES_DOCS[kind], lines);
   const notes = [...converted.notes, ...(await lineNotes(conn, SALES_DOCS[kind], lines, !warehouse))];
@@ -1445,12 +1449,14 @@ export async function copyTradeSales(
   const strow = (r: Row) =>
     Object.fromEntries(Object.entries(r).filter(([k]) => !SALES_ROW_NOT_COPIED.has(k)));
   const lines = rowsOf(base as ODataEntity, "Товары").map(strow);
+  const packNotes: string[] = [];
   for (const l of input.lines ?? []) {
     const r = lines[l.lineNumber - 1];
     if (!r) refuse(`В документе-образце нет строки ${l.lineNumber}.`);
     const q = Number(l.fields["Количество"]);
     if (!(q > 0)) refuse("Количество должно быть больше нуля.");
-    const k = q / Number(r!["Количество"] || 1);
+    const was = Number(r!["Количество"] || 1);
+    const k = q / was;
     // Скидки суммой — пропорционально, иначе цена × количество − скидка разошлась бы с суммой (ревью выпуска 5).
     for (const f of [
       "Сумма",
@@ -1463,8 +1469,11 @@ export async function copyTradeSales(
       if (f in r!) r![f] = round2(Number(r![f]) * k);
     r!["Количество"] = q;
     // Строка в метрах или упаковках: количество в них меняется вместе с количеством в единице хранения.
-    if ("КоличествоУпаковок" in r!)
-      r!["КоличествоУпаковок"] = empty(r!["Упаковка_Key"]) ? q : round3(Number(r!["КоличествоУпаковок"]) * k);
+    if ("КоличествоУпаковок" in r!) {
+      const packs = copiedPacks(r!, was, q, l.lineNumber);
+      r!["КоличествоУпаковок"] = packs.quantity;
+      if (packs.note) packNotes.push(packs.note);
+    }
   }
   payload["Товары"] = lines;
   if (payload["Серии"]) payload["Серии"] = rowsOf(base as ODataEntity, "Серии").map(strow);
@@ -1493,6 +1502,7 @@ export async function copyTradeSales(
     payload,
     confirm,
     [
+      ...packNotes,
       "Копия — без объектов расчётов, видов запасов и связей образца: 1С заполнит их при записи; дата оплаты — по новой дате.",
       ...(shipMoved ? ["Дата отгрузки образца прошла: в копии — дата нового заказа."] : []),
       ...(sent && input.lines?.length

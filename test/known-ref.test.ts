@@ -152,3 +152,23 @@ it("данные нашлись — справочник о ссылке не с
   expect(result.structuredContent!["documents"]).toBeGreaterThan(0);
   expect(queries.filter((q) => q.base === "Catalog_Контрагенты")).toEqual([]);
 });
+
+it.each(["read.accounting.get_account_card", "read.accounting.get_balance_origin"])(
+  "%s: неизвестное субконто — пометка, а не отказ: видов субконто много",
+  async (name) => {
+    const args = { account: "62", dimensionRef: REF, ...(name.endsWith("card") ? PERIOD : {}) };
+    const foreign = await callTool(
+      name,
+      args,
+      empty("Catalog_ДоговорыКонтрагентов", () => []),
+    );
+    expect(foreign.result.isError, textOf(foreign.result).slice(0, 300)).toBeFalsy();
+    expect(textOf(foreign.result)).toContain("не проверено, есть ли в этой базе объект");
+    const known = await callTool(
+      name,
+      args,
+      empty("Catalog_ДоговорыКонтрагентов", () => [{ Ref_Key: REF }]),
+    );
+    expect(textOf(known.result)).not.toContain("не проверено, есть ли");
+  },
+);

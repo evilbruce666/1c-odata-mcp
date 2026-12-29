@@ -4,7 +4,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { fail, withContent } from "./_shared.js";
 import { refuseLostCharacteristics, seriesWithout, withNotes } from "./characteristic.js";
-import { convertUnits } from "./line-units.js";
+import { convertUnits, copiedPacks } from "./line-units.js";
 import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write-core.js";
 import {
   STOCK_DOCS,
@@ -326,18 +326,18 @@ export async function copyTradeDocument(
   const rows = rowsOf(source, "Товары").map((r) =>
     Object.fromEntries(Object.entries(r).filter(([k]) => !NOT_COPIED_ROW.has(k))),
   );
+  const packNotes: string[] = [];
   for (const l of input.lines ?? []) {
     const row = rows[l.lineNumber - 1];
     if (!row) return fail(`В документе-образце нет строки ${l.lineNumber}. Ничего не записано.`);
     // Строка в метрах или упаковках: количество в них меняется вместе с количеством в единице хранения.
-    const packed = !!row["Упаковка_Key"] && !/^0{8}-/.test(String(row["Упаковка_Key"]));
     const was = Number(row["Количество"] ?? 0);
     Object.assign(row, l.fields);
-    if ("Количество" in l.fields && "КоличествоУпаковок" in row)
-      row["КоличествоУпаковок"] =
-        packed && was > 0
-          ? Math.round((Number(row["КоличествоУпаковок"]) * Number(row["Количество"]) * 1000) / was) / 1000
-          : row["Количество"];
+    if ("Количество" in l.fields && "КоличествоУпаковок" in row) {
+      const packs = copiedPacks(row, was, Number(row["Количество"]), l.lineNumber);
+      row["КоличествоУпаковок"] = packs.quantity;
+      if (packs.note) packNotes.push(packs.note);
+    }
     if ("Сумма" in row)
       row["Сумма"] = Math.round(Number(row["Количество"] ?? 0) * Number(row["Цена"] ?? 0) * 100) / 100;
   }
@@ -347,6 +347,7 @@ export async function copyTradeDocument(
   Object.assign(payload, input.fields ?? {});
   const series = rowsOf(payload, "Серии").length;
   const notes = [
+    ...packNotes,
     "Копия — без основания (пересчёта, заказа) и видов запасов образца: 1С заполнит их при проведении.",
     ...(input.lines?.some((l) => "Количество" in l.fields) && series
       ? ["Серии скопированы как в образце: если менялось количество, проверьте серии в 1С."]

@@ -258,7 +258,10 @@ async function accountCard(
     }),
   ]);
   const entries = cardEntries(moves.rows, new Set(keys), refs);
-  if (!entries.length && !netBalance(openRows, refs)) await requireKnownRef(conn, "payer", o.counterpartyRef);
+  if (!entries.length && !netBalance(openRows, refs)) {
+    await requireKnownRef(conn, "payer", o.counterpartyRef);
+    await requireKnownRef(conn, "dimension", o.dimensionRef);
+  }
   const opening = netBalance(openRows, refs);
   const expectedClosing = netBalance(closeRows, refs);
 
@@ -727,6 +730,7 @@ async function balanceOrigin(
   };
   if (balance === 0) {
     await requireKnownRef(conn, "payer", o.counterpartyRef);
+    await requireKnownRef(conn, "dimension", o.dimensionRef);
     return {
       ...head,
       method: "none",

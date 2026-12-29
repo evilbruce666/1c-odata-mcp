@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
-import { fraction, packsSavedNote } from "../src/tools/line-units.js";
+import { copiedPacks, fraction, packsSavedNote } from "../src/tools/line-units.js";
 import { fake1C, type FakeSchema } from "./helpers/fake-1c.js";
 
 /**
@@ -308,4 +308,21 @@ it("1С сохранила строку без единицы или с друг
   expect(packsSavedNote(sent, saved({ Количество: 2, Упаковка_Key: M.toUpperCase() }))).toBeUndefined();
   expect(packsSavedNote(sent, saved({ Количество: 0, Упаковка_Key: M }))).toContain("строках 1");
   expect(packsSavedNote(sent, saved({ Количество: 2, Упаковка_Key: EMPTY }))).toContain("строках 1");
+});
+
+describe("copiedPacks: количество в единице строки у копии", () => {
+  it.each([
+    ["без упаковки — равно количеству", { КоличествоУпаковок: 3 }, 3, 5, 5],
+    ["пустая ссылка упаковки", { КоличествоУпаковок: 3, Упаковка_Key: EMPTY }, 3, 5, 5],
+    ["метры трубы в тоннах", { КоличествоУпаковок: 500, Упаковка_Key: M }, 2, 3, 750],
+    ["упаковок в образце нет", { КоличествоУпаковок: 0, Упаковка_Key: M }, 2, 3, 0],
+  ])("%s", (_n, row, was, quantity, want) => {
+    expect(copiedPacks(row, was, quantity, 1).quantity).toBe(want);
+  });
+
+  it("ошибка округления больше 1% — отказ, меньше — пояснение", () => {
+    const row = { КоличествоУпаковок: 0.471, Упаковка_Key: T };
+    expect(() => copiedPacks(row, 20, 1, 1)).toThrow(/ошибка 2%.*Ничего не записано/);
+    expect(copiedPacks(row, 20, 3, 1)).toMatchObject({ quantity: 0.071, note: expect.any(String) });
+  });
 });
