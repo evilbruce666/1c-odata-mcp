@@ -114,6 +114,7 @@ import {
 import { tradeBase, tradeWithAccounting, unfRetail } from "../odata/configuration.js";
 import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
 import { verifyDebtAdjustmentMovements } from "./debt-adjustment.js";
+import { verifyOpeningSettlements } from "./opening-settlements.js";
 import { findCountry, findCustomsDeclaration } from "./receipt-line.js";
 import { createUnfMoney, type UnfMoneyKind, verifyUnfMoneyMovements } from "./unf-money.js";
 import {
@@ -2164,6 +2165,7 @@ async function verifyMovements(conn: Connection, entitySet: string, guid: string
     (await verifyUnfAssemblyMovements(conn, entitySet, guid, post)) ??
     (await verifyTradeAssemblyMovements(conn, entitySet, guid, post)) ??
     (await verifyDebtAdjustmentMovements(conn, entitySet, guid, post)) ??
+    (await verifyOpeningSettlements(conn, entitySet, guid, post)) ??
     (await verifyUnfDocMovements(conn, entitySet, guid, post))
   );
 }

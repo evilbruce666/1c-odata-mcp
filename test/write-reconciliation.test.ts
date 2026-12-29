@@ -65,6 +65,11 @@ const ARGS: Record<string, Record<string, unknown>> = {
     debtor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
     creditor: { counterpartyRef: id, lines: [{ contractRef: id, amount: 1 }] },
   },
+  "write.money.create_opening_settlements": {
+    balance: "customer_debt",
+    date: "2026-01-31",
+    lines: [{ contractRef: id, amount: 1 }],
+  },
   "write.warehouse.create_assembly": {
     warehouse: id,
     kitRef: id,
@@ -167,6 +172,8 @@ const RETAIL_ONLY = new Set([
  */
 const OWN_RECONCILE = new Set([
   "write.money.create_debt_adjustment",
+  // Бухгалтерия — отказ; потерянный ответ — test/opening-settlements.test.ts.
+  "write.money.create_opening_settlements",
   // Синтетика находит двойника на любой отбор; потерянный ответ и повтор — test/organization-write.test.ts.
   "write.catalog.create_warehouse",
   "write.catalog.create_cash_desk",

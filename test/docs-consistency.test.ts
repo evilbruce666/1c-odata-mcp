@@ -40,6 +40,9 @@ const toolsWord = (n: number) => {
   if (d >= 2 && d <= 4 && (dd < 12 || dd > 14)) return "инструмента";
   return "инструментов";
 };
+/** «71 запись», «72 записи», «70 записей». */
+const writesWord = (n: number) =>
+  ({ инструмент: "запись", инструмента: "записи", инструментов: "записей" })[toolsWord(n)];
 const reads = names.filter((n) => n.startsWith("read.")).length;
 const writes = names.filter((n) => n.startsWith("write.")).length;
 
@@ -198,7 +201,7 @@ describe("документация совпадает с кодом", () => {
 
   it("число инструментов в README, package.json и manifest.json", () => {
     expect(readme).toContain(
-      `${names.length} ${toolsWord(names.length)} (${reads} чтение/аналитика + ${writes} записей)`,
+      `${names.length} ${toolsWord(names.length)} (${reads} чтение/аналитика + ${writes} ${writesWord(writes)})`,
     );
     // Родительный падеж: «у всех 81 инструмента», «у всех 80 инструментов».
     const genitive = names.length % 10 === 1 && names.length % 100 !== 11 ? "инструмента" : "инструментов";
