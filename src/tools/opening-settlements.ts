@@ -345,8 +345,7 @@ export async function createOpeningSettlements(
   const unf = await unfRetail(conn);
   if (!unf && !(await tradeAccounting(conn)))
     refuse(
-      "Ввод остатков расчётов поддержан в УТ 11, КА 2, ERP 2, Рознице и УНФ. В Бухгалтерии остатки вводит «Помощник " +
-        "ввода остатков»: документ коннектора там проведением не проверен.",
+      "Ввод остатков расчётов поддержан в УТ 11, КА 2, ERP 2, Рознице и УНФ. В Бухгалтерии остатки вводит «Помощник ввода остатков»: он заводит к каждой строке документ расчётов, без которого долг остаётся неполным.",
     );
   const org = await resolveOrgRef(conn, a.organization);
   const { payload, notes } = unf ? await unfPayload(conn, a, org) : await tradePayload(conn, a, org);
