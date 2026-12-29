@@ -5,6 +5,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { EMPTY_REF } from "../odata/pricing.js";
 import { and, buildQuery, cmp, odataGuid, odataString, or } from "../odata/query.js";
 import { fail } from "./_shared.js";
+import { measureFields, measuresSavedNote, type ItemMeasure } from "./line-units.js";
 import { createCore } from "./write-core.js";
 import { previewDay } from "./trade-counterparty.js";
 
@@ -182,6 +183,8 @@ export interface TradeNomenclatureInput {
   vatRate?: string | undefined;
   /** Контрагент-принципал: услуга продаётся по агентской схеме. */
   principalRef?: string | undefined;
+  /** Меры: сколько метров, м², кг… в одной единице хранения. */
+  measures?: ItemMeasure[] | undefined;
 }
 
 export async function createTradeNomenclature(
@@ -226,6 +229,8 @@ export async function createTradeNomenclature(
   const rate = await vatRateFor(conn, input.vatRate, day);
   if (typeof rate === "string") return fail(rate);
 
+  const measures = input.measures?.length ? await measureFields(conn, input.measures, unit) : undefined;
+
   const fromKind = Object.fromEntries(copied.map((f) => [f, kindRow[f]]).filter(([, v]) => !isEmpty(v)));
   const payload = {
     Description: input.name,
@@ -238,6 +243,7 @@ export async function createTradeNomenclature(
     ЕдиницаДляОтчетов_Key: String(unit["Ref_Key"]),
     КоэффициентЕдиницыДляОтчетов: 1,
     СтавкаНДС_Key: String(rate["Ref_Key"]),
+    ...measures?.fields,
     ...agent,
   };
   const notes = [
@@ -245,14 +251,17 @@ export async function createTradeNomenclature(
     `Вид «${String(kindRow["Description"])}», единица «${String(unit["Description"])}», ставка НДС «${String(rate["Description"])}»` +
       (input.vatRate ? "." : " — основная действующая."),
   ];
+  if (measures) notes.push(...measures.notes);
   if (agent)
     notes.push(
       "Услуга принципала: её продажа — не ваша выручка, а долг перед ним. Нужно агентское соглашение с датой не позже первой продажи (create_agreement, agency=true).",
     );
   return createCore(conn, set, payload, confirm, notes, (created) =>
-    agent && isEmpty(created["Принципал"])
-      ? "1С не сохранила принципала: такая услуга продастся как своя. Пометьте позицию на удаление и проверьте вид номенклатуры в 1С."
-      : undefined,
+    measures && created["_operation_replayed"] !== true && measuresSavedNote(measures.fields, created)
+      ? measuresSavedNote(measures.fields, created)
+      : agent && isEmpty(created["Принципал"])
+        ? "1С не сохранила принципала: такая услуга продастся как своя. Пометьте позицию на удаление и проверьте вид номенклатуры в 1С."
+        : undefined,
   );
 }
 

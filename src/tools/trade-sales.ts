@@ -1,3 +1,4 @@
+import { convertUnits, packFields, pricedQuantity, type Packed } from "./line-units.js";
 import { outcomeUnknown } from "./write-core.js";
 import { requirePublished } from "../odata/publication.js";
 import { round2, vatAmount } from "../odata/money.js";
@@ -103,6 +104,8 @@ export interface SalesLine {
   content?: string | undefined;
   seriesRef?: string | undefined;
   characteristicRef?: string | undefined;
+  /** Единица количества и цены; без неё — единица хранения (line-units.ts). */
+  unit?: string | undefined;
   /** Поступление: Ref_Key номера ГТД строки (найден по customsDeclaration в create_purchase). */
   customsDeclarationKey?: string | undefined;
 }
@@ -134,14 +137,14 @@ export async function rateRefs(conn: Connection, lines: readonly SalesLine[]): P
  * признаку «цена включает НДС», склад в строке у товаров (без него реализация не проводится), серии — в таблице.
  */
 function rows(
-  lines: readonly SalesLine[],
+  lines: ReadonlyArray<Packed<SalesLine>>,
   rates: Map<string, string>,
   opts: { priceIncludesVat: boolean; warehouse?: string | undefined; services?: boolean },
 ): { Товары: Array<Record<string, unknown>>; Серии?: Array<Record<string, unknown>>; total: number } {
   let total = 0;
   const Товары = lines.map((l, i) => {
     const r = RATE[l.vatRate]!;
-    const sum = round2(l.quantity * l.price);
+    const sum = round2(pricedQuantity(l) * l.price);
     const vat = vatAmount(sum, r.percent, opts.priceIncludesVat);
     const withVat = opts.priceIncludesVat ? sum : round2(sum + vat);
     total += withVat;
@@ -150,7 +153,7 @@ function rows(
       Номенклатура_Key: refGuid(l.nomenclatureRef),
       ...characteristicField(l.characteristicRef),
       Количество: l.quantity,
-      ...(opts.services ? {} : { КоличествоУпаковок: l.quantity }),
+      ...(opts.services ? {} : packFields(l)),
       Цена: l.price,
       Сумма: sum,
       СтавкаНДС_Key: rates.get(l.vatRate),
@@ -417,10 +420,10 @@ export function linkOrderRows(rows: Row[], order: OrderToShip): Row[] {
  * из чего. Строк несколько — не угадываем (linkOrderRows откажет или сопоставит строку без характеристики).
  * taken — какие строки получили характеристику из заказа.
  */
-export function withOrderCharacteristics(
-  lines: readonly SalesLine[],
+export function withOrderCharacteristics<T extends SalesLine>(
+  lines: readonly T[],
   order: Pick<OrderToShip, "rows">,
-): { lines: SalesLine[]; taken: Set<SalesLine> } {
+): { lines: T[]; taken: Set<SalesLine> } {
   const taken = new Set<SalesLine>();
   const out = lines.map((l) => {
     if (l.characteristicRef) return l;
@@ -602,9 +605,13 @@ export async function createTradeSales(
     return createCore(conn, set, head, confirm, notes, () => undefined);
   }
 
+  if (input.services && input.lines?.some((l) => l.unit !== undefined))
+    refuse("unit: у услуг и работ единица одна — уберите unit.");
+  const converted = await convertUnits(conn, set, input.lines ?? []);
+  notes.push(...converted.notes);
   const { lines, taken } = order
-    ? withOrderCharacteristics(input.lines ?? [], order)
-    : { lines: input.lines ?? [], taken: new Set<SalesLine>() };
+    ? withOrderCharacteristics(converted.lines, order)
+    : { lines: converted.lines, taken: new Set<SalesLine>() };
   if (!lines.length) refuse("Укажите строки документа (lines).");
   const goods = !input.services;
   if (goods && !input.warehouse) refuse("Укажите склад (warehouse).");
@@ -939,6 +946,7 @@ const refOrEmpty = (v: unknown) => (v && !/^0{8}-/.test(String(v)) ? String(v) :
 /** Ключ сверки склада: склад, товар и характеристика, если она есть. */
 const stockKey = (r: ODataEntity) =>
   [low(r["Склад_Key"]), low(r["Номенклатура_Key"]), characteristicOf(r)].filter(Boolean).join(" ");
+const round3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
 const empty = (v: unknown) => !v || /^0{8}-/.test(String(v));
 
 /**
@@ -1164,8 +1172,9 @@ async function builtRows(
     refuse(
       "Склад в шапке документа не указан, а у строк он свой: какой склад у новой строки, коннектор не знает. Измените строки в 1С.",
     );
-  const notes = await lineNotes(conn, SALES_DOCS[kind], lines, !warehouse);
-  const built = rows(lines, await rateRefs(conn, lines), {
+  const converted = await convertUnits(conn, SALES_DOCS[kind], lines);
+  const notes = [...converted.notes, ...(await lineNotes(conn, SALES_DOCS[kind], lines, !warehouse))];
+  const built = rows(converted.lines, await rateRefs(conn, lines), {
     priceIncludesVat: doc["ЦенаВключаетНДС"] !== false,
     warehouse,
     services: !warehouse,
@@ -1453,7 +1462,9 @@ export async function copyTradeSales(
     ])
       if (f in r!) r![f] = round2(Number(r![f]) * k);
     r!["Количество"] = q;
-    if ("КоличествоУпаковок" in r!) r!["КоличествоУпаковок"] = q;
+    // Строка в метрах или упаковках: количество в них меняется вместе с количеством в единице хранения.
+    if ("КоличествоУпаковок" in r!)
+      r!["КоличествоУпаковок"] = empty(r!["Упаковка_Key"]) ? q : round3(Number(r!["КоличествоУпаковок"]) * k);
   }
   payload["Товары"] = lines;
   if (payload["Серии"]) payload["Серии"] = rowsOf(base as ODataEntity, "Серии").map(strow);

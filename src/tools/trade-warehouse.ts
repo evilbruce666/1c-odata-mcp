@@ -15,6 +15,7 @@ import {
   characteristicsSavedNote,
   readLineItems,
 } from "./characteristic.js";
+import { convertUnits, packFields, packsSavedNote, type Packed } from "./line-units.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 
 /**
@@ -124,6 +125,8 @@ export interface StockLine {
   price?: number | undefined;
   seriesRef?: string | undefined;
   characteristicRef?: string | undefined;
+  /** Единица количества; без неё — единица хранения (line-units.ts). */
+  unit?: string | undefined;
 }
 
 /** Сколько позиций назвать в заметке о сериях. */
@@ -270,7 +273,7 @@ async function vatActivity(
  */
 export function stockRows(
   kind: Exclude<StockKind, "inventory">,
-  lines: readonly StockLine[],
+  lines: ReadonlyArray<Packed<StockLine>>,
   /** Поля, одинаковые у всех строк: статья расходов внутреннего потребления. */
   common: Record<string, unknown> = {},
 ): { Товары: Array<Record<string, unknown>>; Серии?: Array<Record<string, unknown>> } {
@@ -283,11 +286,11 @@ export function stockRows(
       ? {
           // Форма 1С показывает и правит количество упаковок; без упаковки оно равно количеству (так у всех
           // перемещений копии рабочей базы).
-          КоличествоУпаковок: l.quantity,
+          ...packFields(l),
           ...(l.seriesRef ? SERIES_IN_TABLE : {}),
         }
       : {}),
-    ...(kind === "consumption" ? { КоличествоУпаковок: l.quantity } : {}),
+    ...(kind === "consumption" ? packFields(l) : {}),
     ...common,
     ...(kind === "surplus" ? { Цена: l.price!, Сумма: round2(l.quantity * l.price!) } : {}),
   }));
@@ -313,8 +316,9 @@ export function rowsSavedNote(
   created: ODataEntity,
 ): string | undefined {
   return (
-    [seriesSavedNote(series, created), characteristicsSavedNote(rows, created)].filter(Boolean).join(" ") ||
-    undefined
+    [seriesSavedNote(series, created), characteristicsSavedNote(rows, created), packsSavedNote(rows, created)]
+      .filter(Boolean)
+      .join(" ") || undefined
   );
 }
 
@@ -373,7 +377,9 @@ export async function createTradeTransfer(
   const org = await resolveOrgRef(conn, input.organization);
   const activity = await vatActivity(conn, org, "transfer");
   notes.push(activity.note);
-  const built = stockRows("transfer", input.lines);
+  const converted = await convertUnits(conn, STOCK_DOCS.transfer, input.lines);
+  notes.push(...converted.notes);
+  const built = stockRows("transfer", converted.lines);
   const payload = {
     Date: await docDate(conn, input.date),
     Posted: false,
@@ -410,6 +416,8 @@ export async function createTradeSurplus(
   confirm: boolean,
 ): Promise<CallToolResult> {
   refuseSeries(input.lines, "оприходовании");
+  // В строках оприходования и списания единицы нет — convertUnits откажет с причиной.
+  await convertUnits(conn, STOCK_DOCS.surplus, input.lines);
   const [kind, item, currency] = [
     await resolveCatalogItem(conn, ["Catalog_ВидыЦен"], "Вид цены", input.priceKind),
     await resolveCatalogItem(conn, [INCOME_ITEMS], "Статья доходов", input.incomeItem),
@@ -474,6 +482,7 @@ export async function createTradeWriteoff(
 ): Promise<CallToolResult> {
   const item = await resolveCatalogItem(conn, [EXPENSE_ITEMS], "Статья расходов", input.expenseItem);
   refuseSeries(input.lines, "списании");
+  await convertUnits(conn, STOCK_DOCS.writeoff, input.lines);
   const notes = await stockLineNotes(conn, "writeoff", input.lines, SERIES_IN_1C);
   if (input.lines.some((l) => l.price))
     notes.push("Цена в списании Управления торговлей не указывается: 1С списывает по себестоимости.");
@@ -527,8 +536,10 @@ export async function createTradeConsumption(
   const org = await resolveOrgRef(conn, input.organization);
   const activity = await vatActivity(conn, org, "consumption");
   const department = await departmentOf(conn, input.department);
-  const built = stockRows("consumption", input.lines, expenseField(item.ref));
+  const converted = await convertUnits(conn, STOCK_DOCS.consumption, input.lines);
+  const built = stockRows("consumption", converted.lines, expenseField(item.ref));
   const notes = [
+    ...converted.notes,
     ...(department.note ? [department.note] : []),
     activity.note,
     ...(await stockLineNotes(conn, "consumption", input.lines, SERIES_IN_1C)),

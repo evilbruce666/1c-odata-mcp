@@ -917,7 +917,7 @@ const OPTIONAL_OMIT: Record<string, string[]> = {
   // Штрихкод: регистр есть не во всех снимках, синтетика не проходит формат — свои тесты в barcode-write.test.ts.
   // Корректировка долга: стороны зависят от операции (offset — debtor и creditor из ARGS), прочие — отказ формы.
   "write.money.create_debt_adjustment": ["balance", "from", "to", "advance", "debt"],
-  "write.catalog.create_nomenclature": ["barcode"],
+  "write.catalog.create_nomenclature": ["barcode", "measures"], // меры — test/line-units.test.ts
   "write.catalog.update_nomenclature": ["barcode"],
   "write.document.copy_document": ["lines"], // правки строк по номеру, не новые строки
   // Строки по нескольким договорам и суммы строк — свои тесты на схеме БП 3.0 (bp-other-operations,

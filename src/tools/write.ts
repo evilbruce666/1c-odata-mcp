@@ -1398,6 +1398,16 @@ const characteristicRefField = z
       "read.catalog.list_items с withCharacteristics",
   );
 
+/** Единица строки: пересчёт в единицу хранения — line-units.ts. */
+const unitField = z
+  .string()
+  .trim()
+  .min(1)
+  .optional()
+  .describe(
+    "УТ, КА, ERP: единица количества и цены — мера из карточки (м, м2, кг, т, л) или Ref_Key; без неё — единица хранения. Пересчёт — в предпросмотре",
+  );
+
 /** Базовые поля позиции документа (без счетов учёта). */
 const baseLineShape = {
   nomenclatureRef: z.string().describe("Ref_Key номенклатуры"),
@@ -1410,6 +1420,7 @@ const baseLineShape = {
     .optional()
     .describe("Управление торговлей: Ref_Key серии номенклатуры (там, где документ УТ её принимает)"),
   characteristicRef: characteristicRefField,
+  unit: unitField,
 };
 
 /** Штрихкод позиции (create_nomenclature, update_nomenclature). */
@@ -2742,6 +2753,24 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           "Розница и Управление торговлей: штрихкод позиции — после создания пишется в регистр «Штрихкоды номенклатуры». " +
             "Штрихкод у другой позиции — отказ до записи",
         ),
+        measures: z
+          .array(
+            z.object({
+              unit: z
+                .string()
+                .trim()
+                .min(1)
+                .describe("Единица меры: м, м2, кг, т, м3, л — название или Ref_Key"),
+              perUnit: z.number().positive().describe("Сколько этих единиц в ОДНОЙ единице хранения (unit)"),
+            }),
+          )
+          .min(1)
+          .max(4)
+          .optional()
+          .describe(
+            "Управление торговлей, КА, ERP: меры для пересчёта в документах, напр. труба хранится в тоннах, 1 т = 250 м: " +
+              '[{ unit: "м", perUnit: 250 }]. Коэффициент НЕ придумывайте — уточните у пользователя',
+          ),
         uniqueArticle: z
           .boolean()
           .optional()
@@ -2766,6 +2795,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       principalRef,
       barcode,
       uniqueArticle,
+      measures,
       confirm,
       ...rest
     }) =>
@@ -2817,6 +2847,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             return fail(
               "principalRef — только для Управления торговлей, КА и ERP. В Бухгалтерии комитент указывается в строке акта (write.sales.create_act, lines[].principalRef). Ничего не создано.",
             );
+          if (measures && !(await tradeNomenclatureSchema(conn, set)))
+            return fail(
+              "measures — только для Управления торговлей, КА и ERP: в этой базе мер номенклатуры для пересчёта нет. Ничего не создано.",
+            );
           if (await unfRetail(conn))
             return createUnfNomenclature(
               conn,
@@ -2832,7 +2866,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             return createTradeNomenclature(
               conn,
               set,
-              { name, fullName, article, parentRef, isService, kind, unit, vatRate, principalRef },
+              { name, fullName, article, parentRef, isService, kind, unit, vatRate, principalRef, measures },
               confirm,
             );
           const payload = clean({
@@ -4032,6 +4066,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                   "Счёт учёта материала (10.01, 10.06…) — если его нет в регистре счетов номенклатуры",
                 ),
               characteristicRef: characteristicRefField,
+              unit: unitField,
             }),
           )
           .min(1)
@@ -4874,6 +4909,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             "Управление торговлей, только перемещение: Ref_Key серии номенклатуры, если вид номенклатуры ведёт серии",
           ),
         characteristicRef: characteristicRefField,
+        unit: unitField,
       }),
     )
     .min(1)

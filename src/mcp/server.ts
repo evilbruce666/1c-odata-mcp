@@ -10,6 +10,7 @@ import { CORRECTION_SETS, registerCorrectionTools, tradeCorrectionSide } from ".
 import { registerReconciliationActTools } from "../tools/reconciliation-act.js";
 import { TRADE_REPORT, registerCommissionTools, tradeReportSet } from "../tools/commission.js";
 import { DEALS, registerDealTools } from "../tools/deals.js";
+import { namesUnit, NO_UNITS_HERE } from "../tools/line-units.js";
 import { registerDebtAdjustmentTools } from "../tools/debt-adjustment.js";
 import { registerOpeningSettlementsTools, TRADE_OPENING, UNF_OPENING } from "../tools/opening-settlements.js";
 import { UNF_GOODS_SETS, UNF_STOCK_SETS } from "../tools/unf-sales.js";
@@ -1136,6 +1137,8 @@ function refuseWriteWithoutAccounting(
           "refused",
         );
       }
+      // Пересчёт единиц — только в торговых конфигурациях; в остальных строка «500 м» записалась бы как 500 тонн.
+      if (namesUnit(args) && (unf || !(noAccounting || ka))) return fail(NO_UNITS_HERE, "refused");
       if (unf && unfAllowed) return cb(args, extra);
       if (unf && UNF_BY_DESIGN[name]) return fail(UNF_BY_DESIGN[name]!, "refused");
       if (!unf && (noAccounting || ka) && tradeAllowed) return cb(args, extra);

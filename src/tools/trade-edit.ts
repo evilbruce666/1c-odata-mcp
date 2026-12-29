@@ -4,6 +4,7 @@ import type { ODataEntity } from "../types/odata.js";
 import { odataGuid, refGuid } from "../odata/query.js";
 import { fail, withContent } from "./_shared.js";
 import { refuseLostCharacteristics, seriesWithout, withNotes } from "./characteristic.js";
+import { convertUnits } from "./line-units.js";
 import { createCore, docDate, patchLinesOrPreview, patchOrPreview, stripForCopy } from "./write-core.js";
 import {
   STOCK_DOCS,
@@ -62,6 +63,7 @@ const ROW_CHECK = [
   "Номенклатура",
   "Количество",
   "КоличествоУпаковок",
+  "Упаковка_Key",
   "Цена",
   "Сумма",
 ] as const;
@@ -133,10 +135,11 @@ export async function replaceTradeLines(
   const doc = await readDoc(conn, entitySet, ref);
   if (doc["Posted"] === true) return fail(POSTED);
   await refuseLostCharacteristics(conn, rowsOf(doc, "Товары"), lines);
-  const notes = await editNotes(conn, kind, lines);
+  const converted = await convertUnits(conn, entitySet, lines);
+  const notes = [...converted.notes, ...(await editNotes(conn, kind, lines))];
   const built = stockRows(
     kind,
-    lines,
+    converted.lines,
     kind === "consumption" ? consumptionExpense(rowsOf(doc, "Товары")) : undefined,
   );
   // Серии перемещения заменяются вместе со строками: прежние без новых строк означали бы чужие серии.
@@ -171,8 +174,13 @@ export async function addTradeLine(
   const doc = await readDoc(conn, entitySet, ref);
   if (doc["Posted"] === true) return fail(POSTED);
   const before = rowsOf(doc, "Товары");
-  const notes = await editNotes(conn, kind, [line]);
-  const built = stockRows(kind, [line], kind === "consumption" ? consumptionExpense(before) : undefined);
+  const converted = await convertUnits(conn, entitySet, [line]);
+  const notes = [...converted.notes, ...(await editNotes(conn, kind, [line]))];
+  const built = stockRows(
+    kind,
+    converted.lines,
+    kind === "consumption" ? consumptionExpense(before) : undefined,
+  );
   const fields: Row = { Товары: renumber([...before, ...built.Товары]) };
   const series = rowsOf(doc, "Серии");
   if (built.Серии) fields["Серии"] = renumber([...series, ...built.Серии]);
@@ -321,9 +329,15 @@ export async function copyTradeDocument(
   for (const l of input.lines ?? []) {
     const row = rows[l.lineNumber - 1];
     if (!row) return fail(`В документе-образце нет строки ${l.lineNumber}. Ничего не записано.`);
+    // Строка в метрах или упаковках: количество в них меняется вместе с количеством в единице хранения.
+    const packed = !!row["Упаковка_Key"] && !/^0{8}-/.test(String(row["Упаковка_Key"]));
+    const was = Number(row["Количество"] ?? 0);
     Object.assign(row, l.fields);
     if ("Количество" in l.fields && "КоличествоУпаковок" in row)
-      row["КоличествоУпаковок"] = row["Количество"];
+      row["КоличествоУпаковок"] =
+        packed && was > 0
+          ? Math.round((Number(row["КоличествоУпаковок"]) * Number(row["Количество"]) * 1000) / was) / 1000
+          : row["Количество"];
     if ("Сумма" in row)
       row["Сумма"] = Math.round(Number(row["Количество"] ?? 0) * Number(row["Цена"] ?? 0) * 100) / 100;
   }
