@@ -2,12 +2,12 @@ import { REGISTERS, resolveEntity } from "../config/mapping.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { resolveNames } from "./accounting.js";
-import { ODataError } from "./errors.js";
+import { refusedRead } from "./errors.js";
 import { namesOrGap } from "./gaps.js";
 import type { Organization } from "./orgs.js";
 import { fetchAll } from "./pagination.js";
 import { and, cmp, odataGuid } from "./query.js";
-import { readTaxRegime, type TaxRegime } from "./tax-regime.js";
+import { readTaxRegime, type TaxRegime, type TaxRegimeResult } from "./tax-regime.js";
 
 /**
  * Учётная политика и налоги организаций на дату (КА 2, ERP 2: каждая настройка — свой периодический регистр). Только
@@ -119,8 +119,18 @@ async function readRegister(
       return { reason: `в регистре «${label}» больше ${MAX_ROWS} записей: укажите organization` };
     return { rows };
   } catch (e) {
-    if (!(e instanceof ODataError) || ["network", "timeout"].includes(e.kind)) throw e;
+    if (!refusedRead(e)) throw e;
     return { reason: `регистр «${label}» не прочитан: ${e.message}` };
+  }
+}
+
+/** Режим — одно из полей ответа: отказ 1С на его регистрах не должен лишать остальных разделов. */
+async function regimeOrReason(conn: Connection, orgRef: string, asOf: string): Promise<TaxRegimeResult> {
+  try {
+    return await readTaxRegime(conn, orgRef, asOf);
+  } catch (e) {
+    if (!refusedRead(e)) throw e;
+    return { notes: [`Режим налогообложения не прочитан: ${e.message}`] };
   }
 }
 
@@ -164,7 +174,7 @@ export async function readAccountingPolicy(
       });
       sections[key] = { status: "set", from: day(row["Period"]), ...Object.fromEntries(values) };
     }
-    const regime = await readTaxRegime(conn, org.ref, asOf);
+    const regime = await regimeOrReason(conn, org.ref, asOf);
     organizations.push({
       ref: org.ref,
       name: org.name,

@@ -187,3 +187,10 @@ function safeRequestContext({ method, path }: { method: string; path: string }):
   const action = method === "POST" ? /\)\/(Post|Unpost)$/.exec(decoded)?.[1] : undefined;
   return ` Отказ получен при операции ${operation}${action ? ` ${action}` : ""}${valid ? ` над объектом ${entitySet}` : ""}.`;
 }
+
+/**
+ * 1С ответила отказом (нет прав, объект закрыт), а не пропала связь. Для необязательного чтения это «не прочитано» с
+ * причиной; потеря связи — ошибка всего вызова.
+ */
+export const refusedRead = (e: unknown): e is ODataError =>
+  e instanceof ODataError && e.kind !== "network" && e.kind !== "timeout";

@@ -162,6 +162,49 @@ describe("учётная политика КА", () => {
     expect(s?.["vat"]!.status).toBe("not_read");
     expect(s?.["usn"]!.status).toBe("set");
   });
+
+  const denied = (tool: string, register: string, kind: "auth" | "timeout" = "auth") => {
+    const own = serve(base());
+    return callTool(
+      tool,
+      tool.endsWith("policy") ? { asOf: "2026-12-31" } : { organization: "Тест УСН" },
+      (q) => {
+        if (q.base === register) throw new ODataError({ kind, message: "нет прав" });
+        return own(q);
+      },
+      "ka26",
+    );
+  };
+
+  it("нет прав на регистр УСН — система налогообложения остаётся, объект назван непрочитанным", async () => {
+    const { result } = await denied("read.accounting.get_accounting_policy", USN);
+    expect(result.isError, result.content?.[0]?.text).toBeFalsy();
+    const org = (result.structuredContent as unknown as Policy).organizations[0]!;
+    expect(org.taxRegime).toMatchObject({ regimes: ["psn"], system: "Упрощенная" });
+    expect(org.taxRegimeNotes?.join()).toMatch(/Объект УСН не прочитан.*нет прав/);
+    expect(org.sections["usn"]!.status).toBe("not_read");
+    expect(org.sections["vatOnUsn"]!.status).toBe("set");
+  });
+
+  it("нет прав на регистр режима — остальные разделы прочитаны", async () => {
+    const { result } = await denied("read.accounting.get_accounting_policy", REGIME);
+    expect(result.isError, result.content?.[0]?.text).toBeFalsy();
+    const org = (result.structuredContent as unknown as Policy).organizations[0]!;
+    expect(org.taxRegime).toBeUndefined();
+    expect(org.taxRegimeNotes?.join()).toMatch(/Режим налогообложения не прочитан: .*нет прав/);
+    expect(org.sections["usn"]!.status).toBe("set");
+  });
+
+  it("потеря связи на регистре УСН — ошибка вызова, а не «не прочитано»", async () => {
+    const { result } = await denied("read.accounting.get_accounting_policy", USN, "timeout");
+    expect(result.isError).toBe(true);
+  });
+
+  it("карточка организации: нет прав на регистр УСН — режим не пропадает", async () => {
+    const { result } = await denied("read.organization.get_organization_card", USN);
+    const card = result.structuredContent as unknown as { taxRegime?: { system?: string } };
+    expect(card.taxRegime?.system, result.content?.[0]?.text).toBe("Упрощенная");
+  });
 });
 
 const line = (extra: Row): Row => ({

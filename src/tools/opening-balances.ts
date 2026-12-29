@@ -149,7 +149,6 @@ export async function createOpeningStock(
       refuse("Укажите склад (warehouse): в базе их несколько."));
   const items = await checkItems(conn, a, unf);
   const table = unf ? "Запасы" : "Товары";
-  const available = await conn.available();
   const row = (r: ODataEntity) => stockKey(r["Номенклатура_Key"], r["Характеристика_Key"]);
   const own = `Склад_Key eq ${odataGuid(warehouse)} and ХозяйственнаяОперация eq '${OWN_GOODS}'`;
   const repeats = await findRepeats(
@@ -164,9 +163,7 @@ export async function createOpeningStock(
             row: (r) => (guid(r["СтруктурнаяЕдиница_Key"]) === guid(warehouse) ? row(r) : ""),
           },
         ]
-      : [TRADE_OPENING, TRADE_OPENING_STOCK_NEW]
-          .filter((s) => available.has(s))
-          .map((s) => ({ set: s, filter: own, table, row })),
+      : [TRADE_OPENING, TRADE_OPENING_STOCK_NEW].map((s) => ({ set: s, filter: own, table, row })),
     org,
     new Set(a.lines.map((l) => stockKey(l.nomenclatureRef, l.characteristicRef))),
   );
@@ -322,9 +319,12 @@ export async function createOpeningCash(
   const filter = unf ? "РазделУчета eq 'ДенежныеСредства'" : `ХозяйственнаяОперация eq '${operation}'`;
   const repeats = await findRepeats(
     conn,
-    [...new Set(unf ? [set] : [set, TRADE_OPENING])]
-      .filter((s) => available.has(s))
-      .map((s) => ({ set: s, filter, table, row: (r: ODataEntity) => r[field] })),
+    (unf ? [set] : [TRADE_OPENING_CASH, TRADE_OPENING]).map((s) => ({
+      set: s,
+      filter,
+      table,
+      row: (r: ODataEntity) => r[field],
+    })),
     org,
     new Set(refs),
   );

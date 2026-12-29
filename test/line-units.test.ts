@@ -190,6 +190,49 @@ describe("УТ, КА и ERP: количество в мере пересчиты
   });
 });
 
+it.each([
+  [
+    "ut11",
+    "create_inventory",
+    { lines: [{ nomenclatureRef: PIPE, accountingQuantity: 500, factQuantity: 500, unit: "м" }] },
+  ],
+  [
+    "ka26",
+    "create_inventory",
+    { lines: [{ nomenclatureRef: PIPE, accountingQuantity: 500, factQuantity: 500, unit: "м" }] },
+  ],
+  [
+    "bp30",
+    "create_inventory",
+    { lines: [{ nomenclatureRef: PIPE, accountingQuantity: 500, factQuantity: 500, unit: "м" }] },
+  ],
+  [
+    "ut11",
+    "create_assembly",
+    { kitRef: SHEET, quantity: 1, components: [{ nomenclatureRef: PIPE, quantity: 500, unit: "м" }] },
+  ],
+] as const)(
+  "%s %s: unit, которого в строке инструмента нет, — отказ, а не заметка",
+  async (schema, tool, args) => {
+    const s = setup(schema);
+    const r = await s.call(`write.warehouse.${tool}`, { warehouse: id("0ff01"), ...args });
+    expect(r.isError, r.text.slice(0, 300)).toBe(true);
+    expect(r.text).toContain("единицы не пересчитывает");
+    expect(s.reads).toEqual([]);
+  },
+);
+
+it("неизвестный unit в корне аргументов — по-прежнему заметка, а не отказ", async () => {
+  const r = await setup("ut11").call("write.warehouse.create_transfer", {
+    fromWarehouse: id("0ff01"),
+    toWarehouse: id("0ff02"),
+    unit: "м",
+    lines: [{ nomenclatureRef: PIPE, quantity: 1 }],
+  });
+  expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+  expect(r.sc["ignoredArguments"]).toEqual(["unit"]);
+});
+
 it.each(["bp30", "rtl30"] as const)(
   "%s: unit в строке — отказ, а не «500 м» как 500 тонн",
   async (schema) => {

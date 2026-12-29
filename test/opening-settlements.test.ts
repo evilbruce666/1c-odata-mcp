@@ -65,6 +65,8 @@ interface Options {
   movements?: Record<string, number[]>;
   /** Первая запись дошла до 1С, а ответ потерян: дальше документ есть в базе. */
   lostReply?: boolean;
+  /** Документ есть в 1С, но не в «Составе OData». */
+  hidden?: string;
 }
 
 function setup(schema: FakeSchema, o: Options = {}) {
@@ -107,6 +109,10 @@ function setup(schema: FakeSchema, o: Options = {}) {
       },
     },
   );
+  if (o.hidden) {
+    const published = fake.conn.available.bind(fake.conn);
+    fake.conn.available = async () => new Set([...(await published())].filter((n) => n !== o.hidden));
+  }
   const inner = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = decodeURIComponent(
@@ -254,6 +260,17 @@ describe("УТ, КА и ERP: «Ввод остатков»", () => {
     const again = await s.enter("customer_debt", { contractRef: BUY, amount: 10 }, { allowRepeat: true });
     expect(again.isError, again.text.slice(0, 300)).toBeFalsy();
     expect(JSON.stringify(again.sc["notes"])).toContain("суммы сложатся");
+  });
+
+  it("новый документ 1С закрыт в OData — ответ говорит, что повтор в нём не проверен", async () => {
+    const line = { contractRef: BUY, amount: 10 };
+    const closed = await setup("ut11", { hidden: TRADE_NEW }).enter("customer_debt", line);
+    expect(closed.isError, closed.text.slice(0, 300)).toBeFalsy();
+    expect(JSON.stringify(closed.sc["notes"])).toMatch(
+      /Повтор проверен не полностью: Document_ВводОстатковВз/,
+    );
+    const open = await setup("ut11").enter("customer_debt", line);
+    expect(JSON.stringify(open.sc["notes"])).not.toContain("не полностью");
   });
 
   it("ответ 1С потерян: повтор подтверждения находит свой документ, а не «чужой повтор», второго нет", async () => {

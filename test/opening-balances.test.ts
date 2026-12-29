@@ -72,6 +72,8 @@ interface Options {
   /** Регистр → записи. */
   movements?: Record<string, Array<Record<string, unknown>>>;
   vat?: string;
+  /** Документ есть в 1С, но не в «Составе OData». */
+  hidden?: string;
 }
 
 function setup(schema: FakeSchema, o: Options = {}) {
@@ -117,6 +119,10 @@ function setup(schema: FakeSchema, o: Options = {}) {
       },
     },
   );
+  if (o.hidden) {
+    const published = fake.conn.available.bind(fake.conn);
+    fake.conn.available = async () => new Set([...(await published())].filter((n) => n !== o.hidden));
+  }
   const call = async (name: string, args: Record<string, unknown>) => {
     const [a, b] = InMemoryTransport.createLinkedPair();
     await createServer(fake.ctx).connect(a);
@@ -246,6 +252,17 @@ describe("товары", () => {
     expect(shop.isError, shop.text.slice(0, 300)).toBeFalsy();
   });
 
+  it("отдельный документ остатков товаров закрыт в OData — повтор назван непроверенным", async () => {
+    // В снимке УТ 11 этого документа нет: так же выглядит и закрытый.
+    const r = await setup("ut11").stock({});
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect(JSON.stringify(r.sc["notes"])).toMatch(
+      /Повтор проверен не полностью: Document_ВводОстатковТоваров/,
+    );
+    const shop = await setup("rtl30").stock({});
+    expect(JSON.stringify(shop.sc["notes"])).not.toContain("не полностью");
+  });
+
   it("проведение: количество и стоимость сверяются по отдельности", async () => {
     const doc = {
       ХозяйственнаяОперация: "ВводОстатковСобственныхТоваров",
@@ -325,6 +342,12 @@ describe("деньги", () => {
     const r = await setup("ut11", { entered: { [TRADE]: [row] } }).cash({});
     expect(r.isError).toBe(true);
     expect(r.text).toContain("удвоит остаток");
+  });
+
+  it.each([TRADE, TRADE_CASH])("%s закрыт в OData — повтор назван непроверенным", async (hidden) => {
+    const r = await setup("ut11", { hidden }).cash({});
+    expect(r.isError, r.text.slice(0, 300)).toBeFalsy();
+    expect(JSON.stringify(r.sc["notes"])).toContain(`Повтор проверен не полностью: ${hidden}`);
   });
 
   it("проведение сверяется с регистром своего вида денег", async () => {

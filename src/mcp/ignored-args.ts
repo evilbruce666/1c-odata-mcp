@@ -1,7 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { nameSimilarity } from "../odata/publication.js";
-import { renderJson } from "../tools/_shared.js";
+import { fail, renderJson } from "../tools/_shared.js";
 import { logger } from "../logger.js";
 
 /**
@@ -121,6 +121,12 @@ export function unknownArguments(schema: z.ZodType, value: unknown, path = ""): 
   return [...out];
 }
 
+/**
+ * Единица в строке, которой у инструмента нет: «500 м» записалось бы как 500 тонн. Это не безвредный лишний ключ —
+ * отказ до обработчика, а не заметка.
+ */
+const UNKNOWN_UNIT = /\[\]\.unit(?= |$)/;
+
 const NOTE = "Не распознаны и не применены";
 
 /**
@@ -135,9 +141,14 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
   if (!(schema instanceof z.ZodType)) return handler;
   return async (args, extra) => {
     const raw = rawArgumentsOf(args);
+    const ignored = raw ? unknownArguments(schema, raw) : [];
+    if (ignored.some((path) => UNKNOWN_UNIT.test(path)))
+      return fail(
+        "unit в строке: этот инструмент единицы не пересчитывает. Уберите unit и укажите количество (и цену) в единице " +
+          "хранения номенклатуры. Ничего не записано.",
+        "refused",
+      );
     const result = await handler(args, extra);
-    if (!raw) return result;
-    const ignored = unknownArguments(schema, raw);
     if (!ignored.length) return result;
     const sc = result.structuredContent;
     if (result.isError || !sc || typeof sc !== "object") {

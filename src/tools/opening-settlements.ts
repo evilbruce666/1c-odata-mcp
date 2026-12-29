@@ -153,15 +153,27 @@ async function checkLines(
   });
 }
 
-/** Уже введённые остатки с теми же ключами (договор, товар, касса): повтор удвоил бы остаток. */
+/** found — уже введённые документы; unchecked — документы 1С, которых нет в OData: повтор в них не виден. */
+export interface Repeats {
+  found: string[];
+  unchecked: string[];
+}
+
+/**
+ * Уже введённые остатки с теми же ключами (договор, товар, касса): повтор удвоил бы остаток. sets — все документы,
+ * которыми такой остаток вводит 1С: закрытый в OData не отличить от отсутствующего в этой версии, поэтому он назван.
+ */
 export async function findRepeats(
   conn: Connection,
   sets: ReadonlyArray<{ set: string; filter: string; table: string; row: (r: ODataEntity) => unknown }>,
   org: string,
   keys: ReadonlySet<string>,
-): Promise<string[]> {
+): Promise<Repeats> {
   const out: string[] = [];
+  const available = await conn.available();
+  const unchecked = sets.filter((s) => !available.has(s.set)).map((s) => s.set);
   for (const s of sets) {
+    if (!available.has(s.set)) continue;
     const { rows, truncated } = await fetchAll(
       conn.client,
       s.set,
@@ -178,18 +190,28 @@ export async function findRepeats(
       if (((d[s.table] as ODataEntity[] | undefined) ?? []).some((r) => keys.has(guid(s.row(r)))))
         out.push(`№ ${String(d["Number"] ?? "").trim()} от ${String(d["Date"] ?? "").slice(0, 10)}`);
   }
-  return out;
+  return { found: out, unchecked };
 }
 
-/** Отказ на повтор или, с allowRepeat, заметка. what — что уже введено: «Остаток этого вида по договору из строк». */
-export function repeatNote(what: string, allowRepeat: boolean | undefined, repeats: string[]): string[] {
-  if (!repeats.length) return [];
+/** Отказ на повтор или, с allowRepeat, заметка. Непроверенный документ — всегда заметка. what — что уже введено: «Остаток этого вида по договору из строк». */
+export function repeatNote(
+  what: string,
+  allowRepeat: boolean | undefined,
+  { found: repeats, unchecked }: Repeats,
+): string[] {
+  const notes = unchecked.length
+    ? [
+        `Повтор проверен не полностью: ${unchecked.join(", ")} нет в OData (закрыт или его нет в этой версии 1С). Если ` +
+          "остаток уже вводили этим документом, новый его удвоит — проверьте в 1С.",
+      ]
+    : [];
+  if (!repeats.length) return notes;
   const text = `${what} уже введён: ${repeats.slice(0, 5).join(", ")}${repeats.length > 5 ? ` и ещё ${repeats.length - 5}` : ""}.`;
   if (!allowRepeat)
     refuse(
       `${text} Второй документ удвоит остаток. Если это другая часть остатка, повторите с allowRepeat=true.`,
     );
-  return [`${text} Записывается ещё один по allowRepeat — суммы сложатся.`];
+  return [...notes, `${text} Записывается ещё один по allowRepeat — суммы сложатся.`];
 }
 const CONTRACT_BALANCE = "Остаток этого вида по договору из строк";
 
@@ -213,7 +235,6 @@ async function tradePayload(conn: Connection, a: OpeningSettlementsInput, org: s
       refuse(`${where(i)}: dueDate — только для долга, не для аванса.`);
   }
   const entities = (await conn.getMetadata()).entities;
-  const available = await conn.available();
   const operation = `ХозяйственнаяОперация eq '${OPERATION[a.balance]}'`;
   const repeats = await findRepeats(
     conn,
@@ -224,16 +245,12 @@ async function tradePayload(conn: Connection, a: OpeningSettlementsInput, org: s
         table: "РасчетыСПартнерами",
         row: (r: ODataEntity) => r["Договор_Key"],
       },
-      ...(available.has(TRADE_OPENING_NEW)
-        ? [
-            {
-              set: TRADE_OPENING_NEW,
-              filter: operation,
-              table: "РасчетыСПартнерами",
-              row: (r: ODataEntity) => (filled(r["Договор"]) ? r["Договор"] : r["ОбъектРасчетов"]),
-            },
-          ]
-        : []),
+      {
+        set: TRADE_OPENING_NEW,
+        filter: operation,
+        table: "РасчетыСПартнерами",
+        row: (r: ODataEntity) => (filled(r["Договор"]) ? r["Договор"] : r["ОбъектРасчетов"]),
+      },
     ],
     org,
     new Set(rows.map((r) => guid(r.contract["Ref_Key"]))),

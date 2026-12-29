@@ -48,9 +48,9 @@ export const NO_UNITS_HERE =
   "unit в строке: единицы с пересчётом коннектор поддерживает в Управлении торговлей, КА 2 и ERP 2. Здесь уберите unit и " +
   "укажите количество и цену в единице хранения номенклатуры. Ничего не записано.";
 
-/** Есть ли в аргументах инструмента строки с единицей (lines, line, components). */
+/** Есть ли в аргументах инструмента строки с единицей (lines, line). Где в схеме строки unit нет — src/mcp/ignored-args.ts. */
 export function namesUnit(args: Record<string, unknown>): boolean {
-  return [args["lines"], args["line"], args["components"], args["services"]]
+  return [args["lines"], args["line"]]
     .flat()
     .some((l) => !!l && typeof l === "object" && (l as Record<string, unknown>)["unit"] !== undefined);
 }

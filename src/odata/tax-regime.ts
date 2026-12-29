@@ -1,6 +1,7 @@
 import type { Connection } from "../context.js";
 import { REGISTERS, TAX_PATENT_DOCUMENTS, resolveEntity } from "../config/mapping.js";
 import { tradeAccounting } from "./configuration.js";
+import { refusedRead } from "./errors.js";
 import { fetchAll } from "./pagination.js";
 import { and, cmp, odataGuid, type QueryOptions } from "./query.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -118,9 +119,13 @@ async function settingsHistory(
   return select.includes("ОбъектНалогообложенияУСН") ? rows : withUsnObject(conn, orgRef, until, rows);
 }
 
+/** Служебное поле строки: почему объект УСН не прочитан. */
+const USN_NOT_READ = "объект УСН не прочитан";
+
 /**
  * КА и ERP хранят объект УСН в отдельном регистре со своей датой: он добавляется к каждой записи системы
- * налогообложения. Регистр закрыт — поле остаётся undefined, и ответ называет, чего не хватило.
+ * налогообложения. Регистр закрыт или 1С отказала в чтении — поле остаётся undefined, сама система налогообложения
+ * остаётся в ответе, и он называет, чего не хватило.
  */
 async function withUsnObject(
   conn: Connection,
@@ -131,17 +136,23 @@ async function withUsnObject(
   if (!rows.some((r) => r["СистемаНалогообложения"] === "Упрощенная")) return rows;
   const set = resolveEntity(REGISTERS.usnSettings, await conn.available());
   if (!set) return rows;
-  const { rows: usn } = await fetchAll(
-    conn.client,
-    set,
-    {
-      filter: and(cmp("Организация_Key", "eq", odataGuid(orgRef)), cmp("Period", "le", endOfDay(until))),
-      select: ["Period", "ОбъектНалогообложенияУСН"],
-      orderby: "Period desc",
-    },
-    SETTINGS_ROWS,
-    SETTINGS_ROWS,
-  );
+  let usn: ODataEntity[];
+  try {
+    ({ rows: usn } = await fetchAll(
+      conn.client,
+      set,
+      {
+        filter: and(cmp("Организация_Key", "eq", odataGuid(orgRef)), cmp("Period", "le", endOfDay(until))),
+        select: ["Period", "ОбъектНалогообложенияУСН"],
+        orderby: "Period desc",
+      },
+      SETTINGS_ROWS,
+      SETTINGS_ROWS,
+    ));
+  } catch (e) {
+    if (!refusedRead(e)) throw e;
+    return rows.map((r) => ({ ...r, [USN_NOT_READ]: e.message }));
+  }
   // Даты двух регистров независимы: на каждую смену любого из них — своя запись.
   const at = (list: readonly ODataEntity[], period: string) => list.find((r) => text(r["Period"]) <= period);
   const periods = [...new Set([...rows, ...usn].map((r) => text(r["Period"])))].sort().reverse();
@@ -174,7 +185,7 @@ function fromSettings(rows: readonly ODataEntity[], asOf: string): TaxRegimeResu
         "ОбъектНалогообложенияУСН" in row
           ? "Объект налогообложения УСН в настройках не заполнен."
           : "Объект УСН не прочитан: регистр сведений «Настройки учета УСН» (InformationRegister_НастройкиУчетаУСН) " +
-              "закрыт в OData.",
+              (text(row[USN_NOT_READ]) ? `— ${text(row[USN_NOT_READ])}` : "закрыт в OData."),
       );
     if (row["ПрименяетсяУСНПатент"] === true || row["ПрименяетсяПСН"] === true) regimes.push("psn");
   } else {
