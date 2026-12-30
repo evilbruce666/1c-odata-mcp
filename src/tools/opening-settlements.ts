@@ -25,6 +25,8 @@ import { confirmField, createCore, resolveDefaultCurrency, resolveOrgRef } from 
  */
 export const TRADE_OPENING = "Document_ВводОстатков";
 const TRADE_OPENING_NEW = "Document_ВводОстатковВзаиморасчетов";
+/** Новый отдельный документ остатков по кредитам: создаём прежним «Вводом остатков», этот — только при поиске повторов. */
+const LOAN_OPENING_NEW = "Document_ВводОстатковПоФинансовымИнструментам";
 export const UNF_OPENING = "Document_ВводНачальныхОстатков";
 const UNF_SECTION = "РасчетыСПоставщикамиИПокупателями";
 const CONTRACTS = "Catalog_ДоговорыКонтрагентов";
@@ -341,14 +343,12 @@ async function loanPayload(conn: Connection, a: OpeningSettlementsInput<LoanBala
       refuse(`${where(i)}: договор принадлежит другому контрагенту.`);
   const repeats = await findRepeats(
     conn,
-    [
-      {
-        set: TRADE_OPENING,
-        filter: `ХозяйственнаяОперация eq '${LOAN_OPENING}'`,
-        table: LOAN_ROWS,
-        row: (r: ODataEntity) => keyOf(r["Договор_Key"], r["ТипСуммы"]),
-      },
-    ],
+    [TRADE_OPENING, LOAN_OPENING_NEW].map((set) => ({
+      set,
+      filter: `ХозяйственнаяОперация eq '${LOAN_OPENING}'`,
+      table: LOAN_ROWS,
+      row: (r: ODataEntity) => keyOf(r["Договор_Key"], r["ТипСуммы"]),
+    })),
     org,
     seen,
   );

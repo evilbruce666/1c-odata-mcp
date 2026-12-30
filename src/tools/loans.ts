@@ -18,16 +18,20 @@ export const LOAN_CONTRACTS = "Catalog_ДоговорыКредитовИДеп�
 export const LOAN_REGISTER = "AccumulationRegister_РасчетыПоФинансовымИнструментам";
 export const LOAN_ROWS = "РасчетыПоФинансовымИнструментам";
 
-/** Вид договора в create_contract → характер и тип договора в 1С. */
+/** Вид договора в create_contract → характер и тип договора: как ставит форма 1С (КА 2.6, 30.12.2026). */
 export const LOAN_KINDS = {
   КредитВБанке: { nature: "КредитИлиЗайм", type: "КредитВБанке" },
   ЗаемПолученный: { nature: "КредитИлиЗайм", type: "ВнешнийЗайм" },
-  ЗаемВыданный: { nature: "ЗаймВыданный", type: undefined },
-  Депозит: { nature: "Депозит", type: undefined },
+  ЗаемВыданный: { nature: "ЗаймВыданный", type: "ВнешнийЗайм" },
+  Депозит: { nature: "Депозит", type: "ДепозитВБанке" },
 } as const;
 export type LoanKind = keyof typeof LOAN_KINDS;
 export type LoanNature = (typeof LOAN_KINDS)[LoanKind]["nature"];
 export const isLoanKind = (kind: string): kind is LoanKind => Object.hasOwn(LOAN_KINDS, kind);
+
+/** Без настройки 1С прячет справочник и в «Составе OData» (КА 2.6, 30.12.2026) — подсказка в отказе. */
+const LOAN_LABEL =
+  "Справочник «Договоры кредитов и депозитов» (сначала включите его в 1С: НСИ и администрирование → Казначейство и взаиморасчеты)";
 
 const NATURE_LABEL: Record<LoanNature, string> = {
   КредитИлиЗайм: "полученный кредит или заём",
@@ -61,7 +65,7 @@ export async function readLoanContracts(
   refs: readonly string[],
   o: { org: string; rub: string | undefined; nature: LoanNature; where?: (i: number) => string },
 ): Promise<LoanContract[]> {
-  await requireEntity(conn, [LOAN_CONTRACTS], "Справочник «Договоры кредитов и депозитов»");
+  await requireEntity(conn, [LOAN_CONTRACTS], LOAN_LABEL);
   const keys = refs.map((r) => refGuid(r).toLowerCase());
   const found = await readByRefs(
     conn,
@@ -122,7 +126,7 @@ export async function createLoanContract(
   input: LoanContractInput,
   confirm: boolean,
 ): Promise<CallToolResult> {
-  const set = await requireEntity(conn, [LOAN_CONTRACTS], "Справочник «Договоры кредитов и депозитов»");
+  const set = await requireEntity(conn, [LOAN_CONTRACTS], LOAN_LABEL);
   if (!input.loanTerm)
     refuse(
       `Договор «${input.kind}»: укажите loanTerm — short (до года) или long (больше года): от срока зависит счёт учёта.`,
@@ -145,7 +149,7 @@ export async function createLoanContract(
       await resolveCatalogItem(conn, ["Catalog_Валюты"], "Справочник «Валюты»", input.currency ?? "643")
     ).ref,
     ХарактерДоговора: nature,
-    ...(type ? { ТипДоговора: type } : {}),
+    ТипДоговора: type,
     ТипСрочности: input.loanTerm === "long" ? "Долгосрочный" : "Краткосрочный",
     ТипКомиссии: "Нет",
     ФормаОплаты: "Безналичная",
@@ -158,8 +162,8 @@ export async function createLoanContract(
     payload,
     confirm,
     [
-      "Ставку, сумму, график платежей и статьи процентов коннектор не заполняет: внесите их в карточку договора в 1С.",
-      ...(type ? [] : ["Тип договора остаётся пустым: выберите его в карточке в 1С."]),
+      "Ставку, сумму, график платежей, банковские счета и статьи процентов коннектор не заполняет: внесите их в карточку " +
+        "договора в 1С.",
       ...(input.ignored.length
         ? [`Не записано — в договоре кредита таких полей нет: ${input.ignored.join(", ")}.`]
         : []),
@@ -306,7 +310,6 @@ export async function bpLoanFields(
           КурсВзаиморасчетов: 1,
           КратностьВзаиморасчетов: 1,
           СуммаВзаиморасчетов: a.amount,
-          СтавкаНДС: "БезНДС",
           СчетУчетаРасчетовСКонтрагентом_Key: account,
           ...(a.cashflowItemRef ? { СтатьяДвиженияДенежныхСредств_Key: a.cashflowItemRef } : {}),
           ...(spec.parts

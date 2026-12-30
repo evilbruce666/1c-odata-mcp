@@ -90,14 +90,13 @@ describe("УТ, КА, ERP: договор кредита, займа, депоз
       "short",
       { ХарактерДоговора: "КредитИлиЗайм", ТипДоговора: "ВнешнийЗайм", ТипСрочности: "Краткосрочный" },
     ],
-    ["ЗаемВыданный", "short", { ХарактерДоговора: "ЗаймВыданный" }],
-    ["Депозит", "short", { ХарактерДоговора: "Депозит" }],
+    ["ЗаемВыданный", "short", { ХарактерДоговора: "ЗаймВыданный", ТипДоговора: "ВнешнийЗайм" }],
+    ["Депозит", "short", { ХарактерДоговора: "Депозит", ТипДоговора: "ДепозитВБанке" }],
   ])("%s", async (kind, loanTerm, want) => {
     const { text, payload, r } = await call("write.catalog.create_contract", { ...args, kind, loanTerm });
     expect(r.isError, text).toBeFalsy();
     expect(payload).toMatchObject({ ...want, Контрагент_Key: CP, Статус: "Действует", Согласован: true });
-    expect("ТипДоговора" in payload).toBe("ТипДоговора" in want);
-    expect(text.includes("выберите его в карточке")).toBe(!("ТипДоговора" in want));
+    expect(text).toContain("внесите их в карточку");
   });
 
   it("без срока — отказ; loanTerm у обычного договора — отказ; в Бухгалтерии — «Прочее»", async () => {
@@ -110,6 +109,18 @@ describe("УТ, КА, ERP: договор кредита, займа, депоз
     expect((await call(create, { ...args, kind: "Депозит", loanTerm: "long" }, "rtl30")).r.isError).toBe(
       true,
     );
+  });
+
+  it("справочник закрыт — отказ называет настройку, без которой 1С его прячет", async () => {
+    const { result } = await callTool(
+      "write.catalog.create_contract",
+      { ...args, kind: "Депозит", loanTerm: "short" },
+      undefined,
+      "ut11",
+      ["Catalog_ДоговорыКредитовИДепозитов"],
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content![0]!.text).toContain("Казначейство и взаиморасчеты");
   });
 
   it("list_contracts показывает их отдельно; в Бухгалтерии поля нет", async () => {
@@ -247,9 +258,13 @@ describe("УТ, КА, ERP: начальные остатки по кредита
     expect(text).toContain(want);
   });
 
-  it("повтор того же договора и вида суммы — отказ, другой вид суммы — нет", async () => {
+  it.each([
+    "Document_ВводОстатков",
+    // Новый отдельный документ: через него остаток мог ввести человек в 1С.
+    "Document_ВводОстатковПоФинансовымИнструментам",
+  ])("повтор того же договора и вида суммы (%s) — отказ, другой вид суммы — нет", async (set) => {
     const entered = {
-      Document_ВводОстатков: [
+      [set]: [
         {
           Ref_Key: DOC!,
           Number: "5",
