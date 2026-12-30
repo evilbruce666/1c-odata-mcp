@@ -1213,7 +1213,7 @@ function refuseWriteWithoutAccounting(
 /** Создаёт MCP-сервер и регистрирует все инструменты (чтение + гейтованная запись). */
 export function createServer(ctx: ServerContext): McpServer {
   // Какие инструменты видит клиент. Это про объём контекста модели, запись защищают READ_ONLY и WRITABLE.
-  const { toolsProfile = "all", toolsAllow } = ctx.behavior;
+  const { toolsProfile = "all", toolsAllow, toolsConfigurations } = ctx.behavior;
   const allowed = toolsAllow && new Set(toolsAllow);
   const listed = (name: string) => toolListed(ctx.behavior, name);
   const known = new Set<string>();
@@ -1222,9 +1222,18 @@ export function createServer(ctx: ServerContext): McpServer {
     {
       instructions: allowed
         ? `${INSTRUCTIONS} ${LISTED_TOOLS_NOTE}`
-        : toolsProfile === "read"
-          ? `${INSTRUCTIONS} Инструменты записи на этом сервере не подключены (TOOLS_PROFILE=read).`
-          : INSTRUCTIONS,
+        : [
+            INSTRUCTIONS,
+            ...(toolsProfile === "read"
+              ? ["Инструменты записи на этом сервере не подключены (TOOLS_PROFILE=read)."]
+              : []),
+            ...(toolsConfigurations
+              ? [
+                  `Показаны инструменты для конфигураций ${toolsConfigurations.join(", ")} (TOOLS_CONFIGURATIONS): ` +
+                    "совет вызвать инструмент, которого нет в списке, относится к другой конфигурации.",
+                ]
+              : []),
+          ].join(" "),
       capabilities: { extensions: { [APPS_EXTENSION_ID]: {} } },
     },
   );

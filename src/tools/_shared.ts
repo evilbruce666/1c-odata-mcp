@@ -1,3 +1,4 @@
+import { uselessFor, type Configuration } from "../mcp/tool-configurations.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { CallToolResult } from "@modelcontextprotocol/server";
@@ -188,10 +189,15 @@ export const pageCharsLimit = (): number => {
 
 /** Виден ли инструмент клиенту. Подсказка в ответе не должна вести к скрытому. */
 export function toolListed(
-  behavior: { toolsProfile?: "all" | "read"; toolsAllow?: string[] | undefined },
+  behavior: {
+    toolsProfile?: "all" | "read";
+    toolsAllow?: string[] | undefined;
+    toolsConfigurations?: Configuration[] | undefined;
+  },
   name: string,
 ): boolean {
   if (behavior.toolsAllow) return behavior.toolsAllow.includes(name);
+  if (behavior.toolsConfigurations && uselessFor(name, behavior.toolsConfigurations)) return false;
   return (behavior.toolsProfile ?? "all") === "all" || name.startsWith("read.");
 }
 

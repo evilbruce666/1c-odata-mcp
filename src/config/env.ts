@@ -1,3 +1,4 @@
+import { CONFIGURATIONS, type Configuration } from "../mcp/tool-configurations.js";
 import { z } from "zod";
 import { AccountingSchema, type AccountingConfig } from "./accounting.js";
 import { homedir } from "node:os";
@@ -84,6 +85,8 @@ export interface Behavior {
   toolsProfile: "all" | "read";
   /** Точный список инструментов вместо профиля. */
   toolsAllow?: string[] | undefined;
+  /** Конфигурации баз: инструменты, бесполезные во всех, не показываются. Без настройки — все. */
+  toolsConfigurations?: Configuration[] | undefined;
   /**
    * Код валюты регламентированного учёта (по справочнику «Валюты»): по нему договор относится к виду
    * расчётов «в валюте регламентированного учёта» при подборе счетов расчётов. По умолчанию 643 (рубль).
@@ -156,6 +159,7 @@ const BehaviorSchema = z.object({
   ),
   TOOLS_PROFILE: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["all", "read"]).optional()),
   TOOLS_ALLOW: z.string().optional(),
+  TOOLS_CONFIGURATIONS: z.string().optional(),
   MCP_TRANSPORT: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["stdio", "http"]).default("stdio")),
   MCP_HTTP_HOST: z.preprocess((v) => (v === "" ? undefined : v), z.string().default("127.0.0.1")),
   MCP_HTTP_PORT: z.preprocess(
@@ -384,6 +388,17 @@ export function parseConfig(env: Env): RuntimeConfig {
     issues.push("TOOLS_PROFILE и TOOLS_ALLOW вместе не задаются: оставьте одну из настроек");
   }
 
+  const configurations = behaviorParsed.success
+    ? toolList(behaviorParsed.data.TOOLS_CONFIGURATIONS)?.map((c) => c.toLowerCase())
+    : undefined;
+  const strange = configurations?.filter((c) => !(CONFIGURATIONS as readonly string[]).includes(c));
+  if (strange?.length)
+    issues.push(
+      `TOOLS_CONFIGURATIONS: неизвестная конфигурация ${strange.join(", ")}. Можно: ${CONFIGURATIONS.join(", ")}`,
+    );
+  if (configurations && behaviorParsed.success && toolList(behaviorParsed.data.TOOLS_ALLOW))
+    issues.push("TOOLS_CONFIGURATIONS и TOOLS_ALLOW вместе не задаются: TOOLS_ALLOW уже точный список");
+
   if (behaviorParsed.success) issues.push(...httpIssues(behaviorParsed.data));
 
   const raw = collectRawConnections(env);
@@ -484,6 +499,7 @@ export function parseConfig(env: Env): RuntimeConfig {
       // По HTTP по умолчанию только чтение: запись — только поимённо в TOOLS_ALLOW (тогда профиль не действует).
       toolsProfile: b.TOOLS_PROFILE ?? (b.MCP_TRANSPORT === "http" ? "read" : "all"),
       toolsAllow: toolList(b.TOOLS_ALLOW),
+      toolsConfigurations: configurations as Configuration[] | undefined,
       regulatedCurrencyCode: b.ODATA_REGULATED_CURRENCY_CODE ?? "643",
       regulatedCurrencySource: b.ODATA_REGULATED_CURRENCY_CODE ? "global" : "default",
       writeJournalDir: resolve(
