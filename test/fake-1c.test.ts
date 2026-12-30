@@ -970,7 +970,8 @@ const FLAGS_OMIT: Record<string, string[]> = {
   "read.catalog.list_items": ["group", "barcode"],
   "read.analytics.get_prices": ["group"],
   // У реализации нет назначения платежа: purposeContains по ней — законный отказ.
-  "read.document.search_documents": ["kind", "purposeContains"],
+  // postedOnly и unpostedOnly исключают друг друга.
+  "read.document.search_documents": ["kind", "purposeContains", "postedOnly"],
 };
 
 describe("чтение со всеми необязательными флагами", () => {
@@ -981,7 +982,8 @@ describe("чтение со всеми необязательными флага
     const raw: Record<string, unknown> = { ...argsFor(tool, true), ...OVERRIDES[name] };
     for (const arg of [...(OPTIONAL_OMIT[name] ?? []), ...(FLAGS_OMIT[name] ?? [])]) delete raw[arg];
     const props = (tool.inputSchema as { properties?: Record<string, { type?: string }> }).properties ?? {};
-    for (const [key, schema] of Object.entries(props)) if (schema.type === "boolean") raw[key] = true;
+    for (const [key, schema] of Object.entries(props))
+      if (schema.type === "boolean" && !FLAGS_OMIT[name]?.includes(key)) raw[key] = true;
     const { fake, r, text } = await call(name, raw);
     expect(r.isError, `${name}: ${text.slice(0, 200)}`).toBeFalsy();
     expect(fake.violations, "запросы к полям, которых нет в схеме БП 3.0").toEqual([]);

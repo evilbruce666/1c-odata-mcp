@@ -320,6 +320,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           outflowC = 0,
           docCount = 0;
         let meta: ScanMeta = emptyMeta();
+        // Банк и касса порознь: «сколько пришло на расчётный счёт» из общего итога не видно.
+        const byDocument = new Map<string, { documents: number; cents: number }>();
         const cpKeys = new Set<string>();
         const cfiKeys = new Set<string>();
 
@@ -336,6 +338,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
             docCount += 1;
             if (plan.isIn) inflowC += cents;
             else outflowC += cents;
+            const own = byDocument.get(plan.set) ?? { documents: 0, cents: 0 };
+            byDocument.set(plan.set, { documents: own.documents + 1, cents: own.cents + cents });
 
             let key: string;
             if (groupBy === "operation") key = operation || "—";
@@ -406,6 +410,9 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           inflow: fromCents(inflowC),
           outflow: fromCents(outflowC),
           net: fromCents(inflowC - outflowC),
+          byDocument: Object.fromEntries(
+            [...byDocument].map(([set, v]) => [set, { documents: v.documents, sum: fromCents(v.cents) }]),
+          ),
           groups,
           scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
         });
@@ -672,10 +679,10 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           select: string[];
         }
         const plans: Plan[] = [];
-        // Розница и УНФ: уплата налога — расход со счёта или из кассы с видом операции «Налоги»; платёжное поручение
-        // УНФ — распоряжение банку, а не факт оплаты, не считается.
+        // Розница и УНФ: уплата налога — расход со счёта или из кассы с видом операции «Налоги»; платёжное поручение —
+        // распоряжение банку, а не факт оплаты: его сумма повторилась бы в списании со счёта.
         const unf = await unfRetail(conn);
-        const candidates = unf ? [...UNF_MONEY.out] : [...DOCUMENTS.bankOut, "Document_ПлатежноеПоручение"];
+        const candidates = unf ? [...UNF_MONEY.out] : [...DOCUMENTS.bankOut];
         for (const candidate of candidates) {
           const set = resolveEntity([candidate], available);
           if (!set) continue;
@@ -780,6 +787,11 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           groupBy,
           documents: docCount,
           total: fromCents(totalC),
+          ...(unf
+            ? {}
+            : {
+                note: "Считаются списания со счёта; платёжные поручения — распоряжения банку, в сумму не входят.",
+              }),
           groups,
           scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
         });

@@ -38,6 +38,10 @@ import { searchDocumentsResultSchema, odataEntitySchema } from "../schemas/outpu
 import { readableFields } from "./binary-fields.js";
 import { addPageNames, compactDocument, documentRefs, type DocumentRefs } from "./document-names.js";
 
+// Деньги складываются в целых копейках.
+const toCents = (v: number): number => Math.round(v * 100);
+const fromCents = (c: number): number => Math.round(c) / 100;
+
 /** Входящий номер — номер документа контрагента (накладной поставщика, платёжки покупателя). */
 const INCOMING_NUMBER = "НомерВходящегоДокумента";
 
@@ -110,6 +114,10 @@ interface SearchParams {
   /** Розница и УНФ: сотрудники пользователя responsibleRef — по ним отбор (в документах ответственный — сотрудник). */
   responsibleRefs?: readonly string[] | undefined;
   postedOnly: boolean;
+  /** Черновики: не проведён и не помечен на удаление. */
+  unpostedOnly?: boolean | undefined;
+  /** Прочитать все найденные, а не страницу: нужен итог. */
+  totals?: boolean | undefined;
   minAmount?: number | undefined;
   maxAmount?: number | undefined;
   /** Подстрока назначения платежа (банк, касса) и комментария — на стороне 1С, без учёта регистра. */
@@ -136,13 +144,52 @@ type SetResult =
       set: string;
       rows: DocumentSummary[];
       capHit: boolean;
+      /** Прочитаны не все найденные: rows.length — не итог. */
+      more: boolean;
       counterpartyNote?: string;
+      totals?: SetTotals;
       /** Отбор по полиморфному «Контрагент» прошёл на сервере (cast): пустой итог ещё нужно проверить. */
       polyServer?: boolean;
       /** Отбор по типизированному Контрагент_Key: найденное — тоже доказательство, что ссылка — контрагент. */
       typedCounterparty?: boolean;
     }
   | { set: string; skipped: string };
+
+/** Валюта документа — чтобы не сложить рубли с долларами; в ответ не выходит. */
+const CURRENCY_FIELDS = ["ВалютаДокумента_Key", "Валюта_Key"] as const;
+const searchCurrency = new WeakMap<object, string>();
+
+interface SetTotals {
+  entitySet: string;
+  documents: number;
+  posted?: { documents: number; amount?: number };
+  unposted?: { documents: number; amount?: number };
+  deletionMarked?: number;
+}
+
+/**
+ * Итог по виду документов — по всем найденным, а не по странице: иначе «сколько и на какую сумму» модель складывает из
+ * сотен строк сама (замер 30.12.2026). Проведённые, черновики и помеченные — порознь; разные валюты не складываются.
+ */
+function totalsOf(set: string, rows: readonly DocumentSummary[], hasAmount: boolean): SetTotals {
+  const alive = rows.filter((r) => !r.deletionMark);
+  const oneCurrency = new Set(alive.map((r) => searchCurrency.get(r) ?? "")).size <= 1;
+  const part = (list: readonly DocumentSummary[]) => ({
+    documents: list.length,
+    ...(hasAmount && oneCurrency
+      ? { amount: fromCents(list.reduce((s, r) => s + toCents(r.amount ?? 0), 0)) }
+      : {}),
+  });
+  const unposted = alive.filter((r) => r.posted === false);
+  const marked = rows.length - alive.length;
+  return {
+    entitySet: set,
+    documents: rows.length,
+    posted: part(alive.filter((r) => r.posted !== false)),
+    ...(unposted.length ? { unposted: part(unposted) } : {}),
+    ...(marked ? { deletionMarked: marked } : {}),
+  };
+}
 
 const PURPOSE_FIELD = "НазначениеПлатежа";
 const COMMENT_FIELD = "Комментарий";
@@ -221,6 +268,9 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
       : undefined,
     cpServer,
     p.postedOnly ? cmp(DOC_FIELDS.posted, "eq", "true") : undefined,
+    p.unpostedOnly
+      ? and(cmp(DOC_FIELDS.posted, "eq", "false"), cmp(DOC_FIELDS.deletionMark, "eq", "false"))
+      : undefined,
     typeof p.minAmount === "number" ? cmp(DOC_FIELDS.amount, "ge", String(p.minAmount)) : undefined,
     typeof p.maxAmount === "number" ? cmp(DOC_FIELDS.amount, "le", String(p.maxAmount)) : undefined,
     p.purposeContains ? contains(PURPOSE_FIELD, p.purposeContains) : undefined,
@@ -241,6 +291,7 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
     DOC_FIELDS.organization,
     ...(cpClientRef || props.has(POLY_COUNTERPARTY) ? [POLY_COUNTERPARTY, `${POLY_COUNTERPARTY}_Type`] : []),
     INCOMING_NUMBER,
+    ...CURRENCY_FIELDS.filter((f) => props.has(f)).slice(0, 1),
     ...(set === ROUTINE_OPERATION ? ROUTINE_FIELDS : []),
     // Ответственный документа — по схеме: «Ответственный», иначе «Менеджер» (1.1, имя — одним запросом на страницу).
     ...RESPONSIBLE_FIELDS.filter((f) => props.has(f)).slice(0, 1),
@@ -248,6 +299,7 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
 
   // При клиентской фильтрации тянем больше строк (до maxRows), затем режем до limit.
   const clientSide = !!cpClientRef || !!q;
+  const whole = clientSide || !!p.totals;
   let fetched;
   try {
     fetched = await fetchAll(
@@ -257,8 +309,8 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
       // Отбор у себя: читаем весь период крупными страницами, иначе нужный документ может оказаться за лимитом.
       // Серверный cast — тоже крупными: каждая страница поиска перечитывает документы с начала, и по 100 строк у
       // контрагента с 1393 платежами выходило 139 запросов вместо прежних 45 (живой замер на БП 3.0, Scloud).
-      clientSide || polyServer ? ANALYTICS_PAGE : conn.behavior.pageSize,
-      clientSide ? conn.behavior.analyticsMaxRows : p.limit,
+      whole || polyServer ? ANALYTICS_PAGE : conn.behavior.pageSize,
+      whole ? conn.behavior.analyticsMaxRows : p.limit,
     );
   } catch (e) {
     // 1С не приняла cast — тот же вид прежним способом, а не пустой ответ или отказ.
@@ -281,13 +333,17 @@ async function searchSet(conn: Connection, set: string, p: SearchParams): Promis
     const by = q ? (matchesOwnNumber(r[DOC_FIELDS.number], q) ? "number" : "incomingNumber") : undefined;
     const row = by ? { ...s, matchedBy: by } : s;
     searchRefs.set(row, documentRefs(r));
+    const currency = CURRENCY_FIELDS.map((f) => r[f]).find((v) => typeof v === "string");
+    if (currency) searchCurrency.set(row, currency as string);
     return row;
   });
   return {
     set,
     rows: summaries,
     // Лимит выборки важен только при отборе на стороне коннектора: иначе limit и есть размер страницы.
-    capHit: clientSide && truncated,
+    capHit: whole && truncated,
+    more: truncated,
+    ...(truncated ? {} : { totals: totalsOf(set, summaries, props.has(DOC_FIELDS.amount)) }),
     ...(counterpartyNote ? { counterpartyNote } : {}),
     ...(polyServer ? { polyServer } : {}),
     ...(typedCounterparty ? { typedCounterparty } : {}),
@@ -347,8 +403,9 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         "выполненной: смотрите state («Выполнено», «Пропущено») и operation. " +
         "Ответ постраничный: count и returned — строк на этой странице, а не всего, страница короче limit, если не помещается. " +
         "При nextOffset читайте дальше; truncated без nextOffset значит, что в видах из cappedSets выборка упёрлась в ODATA_ANALYTICS_MAX_ROWS " +
-        "при отборе на стороне коннектора (контрагент, номер): сузьте период или укажите entitySet. Посчитать сумму за период проще " +
-        "get_payments_breakdown и get_sales_breakdown: там итог сразу, но только по проведённым; здесь по умолчанию и непроведённые.",
+        "при отборе на стороне коннектора (контрагент, номер): сузьте период или укажите entitySet. totals — число и сумма всех найденных " +
+        "документов по видам, проведённые и черновики порознь; если найденное не поместилось в limit, итога нет — задайте totals=true. " +
+        "Итог продаж, закупок и денег с разбивкой — get_sales_breakdown, get_purchases_breakdown, get_payments_breakdown.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
@@ -382,6 +439,16 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             "Ответственный документа — Ref_Key пользователя 1С (read.catalog.list_users): поле «Ответственный», где его нет — «Менеджер» (продажи и закупки УТ). Документы без этих полей пропускаются (skipped)",
           ),
         postedOnly: z.boolean().default(false).describe("Только проведённые документы"),
+        unpostedOnly: z
+          .boolean()
+          .optional()
+          .describe("Только непроведённые, без помеченных на удаление; не вместе с postedOnly"),
+        totals: z
+          .boolean()
+          .optional()
+          .describe(
+            "true — прочитать все найденные документы и дать итог totals, даже если строк больше limit",
+          ),
         minAmount: z.number().optional().describe("Минимальная сумма документа"),
         maxAmount: z.number().optional().describe("Максимальная сумма документа"),
         purposeContains: z
@@ -416,6 +483,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
       counterpartyRef,
       responsibleRef,
       postedOnly,
+      unpostedOnly,
+      totals,
       minAmount,
       maxAmount,
       purposeContains,
@@ -429,10 +498,12 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         const conn = ctx.db(database);
         if (entitySet) await requirePublished(conn, entitySet);
         const available = await conn.available();
-        if (entitySet === ROUTINE_OPERATION && postedOnly)
+        if (postedOnly && unpostedOnly)
+          throw new InputError("Задайте либо postedOnly, либо unpostedOnly, не оба.");
+        if (entitySet === ROUTINE_OPERATION && (postedOnly || unpostedOnly))
           throw new InputError(
             "У регламентных операций признак проведения не означает выполнение (он не стоит и у выполненных): " +
-              "уберите postedOnly и смотрите state в строках.",
+              "уберите postedOnly и unpostedOnly и смотрите state в строках.",
           );
         const q = number === undefined ? undefined : parseNumberQuery(number);
         if (number !== undefined && !q) throw new InputError("Пустой номер документа.");
@@ -447,6 +518,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
             ? { responsibleRefs: await unfResponsibleEmployees(conn, responsibleRef.replace(/[{}]/g, "")) }
             : {}),
           postedOnly,
+          unpostedOnly,
+          totals,
           minAmount,
           maxAmount,
           purposeContains,
@@ -473,7 +546,10 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
               `В документе ${entitySet} ${r.skipped}. Уберите фильтр; поля документа — в read.schema.describe_entity.`,
             );
           if (!r.rows.length) await checkRefs();
-          const head = { ...(r.counterpartyNote ? { counterpartyFilter: r.counterpartyNote } : {}) };
+          const head = {
+            ...(r.counterpartyNote ? { counterpartyFilter: r.counterpartyNote } : {}),
+            ...(r.totals ? { totals: [r.totals] } : {}),
+          };
           const sorted = r.rows.sort(byNumberMatchThenDate);
           // Названия — до расчёта размера страницы, только строкам, которые могут в неё войти.
           await addPageNames(conn, sorted, { offset, limit, head }, searchRefs);
@@ -540,7 +616,15 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         const cpNotes = [...new Set(found.flatMap((r) => (r.counterpartyNote ? [r.counterpartyNote] : [])))];
         const head = {
           ...(cpNotes.length ? { counterpartyFilter: cpNotes.join(" ") } : {}),
-          searched: found.map((r) => ({ entitySet: r.set, found: r.rows.length })),
+          searched: found.map((r) => ({
+            entitySet: r.set,
+            found: r.rows.length,
+            // Прочитано ровно столько, сколько нужно странице: это не итог.
+            ...(r.more ? { more: true } : {}),
+          })),
+          ...(found.some((r) => r.totals && r.rows.length)
+            ? { totals: found.flatMap((r) => (r.totals && r.rows.length ? [r.totals] : [])) }
+            : {}),
           ...(results.some((r) => "skipped" in r)
             ? {
                 skipped: results

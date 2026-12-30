@@ -760,6 +760,9 @@ async function cashBalance(
     available: rub(total(["cash", "bank", "currency"])),
     special: rub(total(["special"])),
     inTransit: rub(total(["transit"])),
+    byKind: Object.fromEntries(
+      [...new Set(present.map((l) => cashKind(l.account.code)))].map((k) => [k, rub(total([k]))]),
+    ),
     balances: present.map((l) => ({
       account: l.account.code,
       accountName: l.account.description,
@@ -849,7 +852,7 @@ export function registerDebtTools(server: McpServer, ctx: ServerContext): void {
       description:
         "Сколько денег сейчас: остатки счетов 50 (касса), 51 (расчётные счета), 52 (валютные), 55 " +
         "(спецсчета, депозиты), 57 (переводы в пути, эквайринг) из регистра Хозрасчетный — по каждому " +
-        "банковскому счёту и кассе, итоги available (50+51+52), special (55), inTransit (57). Для валютных " +
+        "банковскому счёту и кассе, итоги byKind (cash — касса, bank — расчётные счета, currency — валютные), available (50+51+52), special (55), inTransit (57). Для валютных " +
         "счетов — сумма в валюте. asOf=YYYY-MM-DD — остатки на конец даты; без него — текущие. В Управлении торговлей, " +
         "КА 2, ERP 2, Рознице 3.0 и УНФ — остатки регистров денежных средств: расчётные счета, кассы, кассы ККМ (available) и " +
         "деньги в пути (inTransit), source=registers." +
