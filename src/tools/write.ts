@@ -1,4 +1,10 @@
-import { bpLoanFields, createLoanContract, isLoanKind, LOAN_PART_NAMES } from "./loans.js";
+import {
+  bpLoanFields,
+  createLoanContract,
+  isLoanKind,
+  LOAN_PART_NAMES,
+  refuseStrayLoanPart,
+} from "./loans.js";
 import { outcomeUnknown, unfinished } from "./write-core.js";
 import { traits } from "./traits.js";
 import {
@@ -6319,9 +6325,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       ),
   };
   type TradeMoneyArgs = { [K in keyof typeof tradeMoneyFields]?: unknown };
-  const noTradeMoney = (a: TradeMoneyArgs) => {
-    // person в Бухгалтерии — подотчётное лицо (src/odata/accountable.ts), его проверяет accountableFields; loanPart —
-    // платёж по кредиту, его проверяет bpLoanFields.
+  const noTradeMoney = (a: TradeMoneyArgs, doc: Exclude<MoneyKind, "request">, operationKind: string) => {
+    // person в Бухгалтерии — подотчётное лицо (src/odata/accountable.ts), его проверяет accountableFields.
+    refuseStrayLoanPart(doc, operationKind, a.loanPart);
     const used = (Object.keys(tradeMoneyFields) as Array<keyof typeof tradeMoneyFields>).filter(
       (k) => k !== "person" && k !== "loanPart" && a[k] !== undefined,
     );
@@ -6410,8 +6416,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     },
   ) => {
     const { settlementLines, otherItemRef, person, commission, targetBankAccount, personBankAccount } = a;
+    let org: Awaited<ReturnType<typeof resolveOrg>> | undefined;
+    const orgOf = async () => (org ??= await resolveOrg(conn, a.organization));
     const loan = await bpLoanFields(conn, kind, operationKind, {
       ...a,
+      orgKey: async () => (await orgOf()).key,
       foreign: { settlementLines, otherItemRef, person, commission, targetBankAccount, personBankAccount },
     });
     if (!loan) return undefined;
@@ -6422,7 +6431,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         ? "Документ «Поступление на расчётный счёт»"
         : "Документ «Списание с расчётного счёта»",
     );
-    const org = await resolveOrg(conn, a.organization);
+    const { key: orgKey } = await orgOf();
     return createOrPreview(
       conn,
       set,
@@ -6430,8 +6439,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         Date: await docDate(conn, a.date),
         Posted: false,
         ВидОперации: operationKind,
-        Организация_Key: org.key,
-        СчетОрганизации_Key: await resolveOrgBankAccount(conn, org.key, a.orgBankAccount),
+        Организация_Key: orgKey,
+        СчетОрганизации_Key: await resolveOrgBankAccount(conn, orgKey, a.orgBankAccount),
         СуммаДокумента: a.amount,
         НазначениеПлатежа: a.purposeText,
         Комментарий: a.comment,
@@ -6527,10 +6536,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (unf) return unf;
         const trade = await tradeMoney(conn, "bankIn", a);
         if (trade) return trade;
-        noTradeMoney(a);
         const { organization, amount, orgBankAccount, date, confirm } = a;
         // Вид операции с учётом настройки базы: «ПрочееПоступление» из operationKinds.customerPayment — тот же путь.
         const operationKind = configuredOperationKind(conn.cfg, "customerPayment", a.operationKind);
+        noTradeMoney(a, "bankIn", operationKind);
         // Возврат подотчётного лица на расчётный счёт: плательщик — физическое лицо, без договора (Дт 51 Кт 71.01).
         if (ACCOUNTABLE_KINDS.has(operationKind) || a.person) {
           const acc = await accountableFields(
@@ -7008,7 +7017,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         const trade = await tradeMoney(conn, "bankOut", a);
         if (trade) return trade;
-        noTradeMoney(a);
+        noTradeMoney(a, "bankOut", a.operationKind);
         const {
           database,
           organization,
@@ -7281,7 +7290,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (unf) return unf;
         const trade = await tradeMoney(conn, "cashIn", a);
         if (trade) return trade;
-        noTradeMoney(a);
+        noTradeMoney(a, "cashIn", a.operationKind);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.cashIn, "Документ «Приходный кассовый ордер»");
         const org = await resolveOrg(conn, a.organization);
         const { payload, other } = await buildCashPayload(conn, org, "cashIn", a);
@@ -7315,7 +7324,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (unf) return unf;
         const trade = await tradeMoney(conn, "cashOut", a);
         if (trade) return trade;
-        noTradeMoney(a);
+        noTradeMoney(a, "cashOut", a.operationKind);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.cashOut, "Документ «Расходный кассовый ордер»");
         const org = await resolveOrg(conn, a.organization);
         const { payload, other } = await buildCashPayload(conn, org, "cashOut", a);

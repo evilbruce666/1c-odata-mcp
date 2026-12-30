@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { callServer, callTool } from "./helpers/call-tool.js";
+import { ODataError } from "../src/odata/errors.js";
 import { fake1C, type FakeSchema } from "./helpers/fake-1c.js";
 import { SNAPSHOT_REF as ORG } from "./helpers/metadata-snapshot.js";
 
@@ -11,8 +12,8 @@ import { SNAPSHOT_REF as ORG } from "./helpers/metadata-snapshot.js";
  * Данные вымышленные.
  */
 const id = (n: number) => `abcdef03-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const [CP, PARTNER, LOAN, ISSUED, DEPOSIT, MARKED, DRAFT, ALIEN, DOC, USD, FOREIGN, CTR, A6701, ITEM] = [
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+const [CP, PARTNER, LOAN, ISSUED, DEPOSIT, MARKED, DRAFT, ALIEN, DOC, USD, FOREIGN, CTR, A6701, ITEM, RUB] = [
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 ].map(id) as [string, ...string[]] & Record<number, string>;
 const card = (Ref_Key: string, ХарактерДоговора: string, over: Record<string, unknown> = {}) => ({
   Ref_Key,
@@ -47,6 +48,7 @@ async function call(
   args: Record<string, unknown>,
   schema: FakeSchema = "ut11",
   extra: Record<string, Array<Record<string, unknown>>> = {},
+  bpContract: Record<string, unknown> = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "1c-odata-loans-"));
   dirs.push(dir);
@@ -61,13 +63,31 @@ async function call(
         if (q.base === "Catalog_ДоговорыКредитовИДепозитов")
           return filter.includes("Контрагент_Key") ? LOANS : pick(LOANS);
         if (q.base === "Catalog_ДоговорыКонтрагентов" && schema === "bp30")
-          return pick([{ Ref_Key: CTR!, Owner_Key: CP, DeletionMark: false } as { Ref_Key: string }]);
+          return pick([
+            {
+              Ref_Key: CTR!,
+              Owner_Key: CP,
+              DeletionMark: false,
+              Организация_Key: ORG,
+              ВалютаВзаиморасчетов_Key: RUB,
+              РасчетыВУсловныхЕдиницах: false,
+              ...bpContract,
+            } as { Ref_Key: string },
+          ]);
         if (q.base === "ChartOfAccounts_Хозрасчетный") return [{ Ref_Key: A6701, Code: "67.01" }];
         if (q.base === "Document_ВводОстатков" && filter) return [];
         return undefined;
       },
     },
   );
+  if (schema === "bp30") {
+    const read = f.conn.client.getEntity.bind(f.conn.client);
+    f.conn.client.getEntity = (async (path: string) => {
+      if (!path.startsWith("Catalog_Валюты(")) return read(path);
+      if (extra["Catalog_Валюты"]) throw new ODataError({ kind: "auth", message: "нет прав", status: 403 });
+      return { Code: path.includes(USD!) ? "840" : "643" };
+    }) as never;
+  }
   const r = await callServer(f.ctx, name, args);
   const text = (r.content ?? []).map((c) => c.text).join("\n");
   expect(f.violations).toEqual([]);
@@ -130,6 +150,28 @@ describe("УТ, КА, ERP: договор кредита, займа, депоз
     );
     const bp = await callTool("read.counterparty.list_contracts", { counterpartyRef: CP });
     expect(bp.result.structuredContent).not.toHaveProperty("loanContracts");
+  });
+});
+
+describe("list_contracts: справочник кредитов не прочитался", () => {
+  it.each([
+    [401, "auth"],
+    [403, "auth"],
+    [500, "server"],
+  ] as const)("%s — обычные договоры на месте, неполнота названа", async (status, kind) => {
+    const f = fake1C({ READ_ONLY: "true" }, { schema: "ut11" });
+    const read = f.conn.client.getCollection.bind(f.conn.client);
+    f.conn.client.getCollection = (async (path: string) => {
+      if (path.startsWith("Catalog_ДоговорыКредитовИДепозитов"))
+        throw new ODataError({ kind, message: "нет доступа", status });
+      return read(path);
+    }) as never;
+    const r = await callServer(f.ctx, "read.counterparty.list_contracts", { counterpartyRef: CP });
+    const text = r.content!.map((c) => c.text).join("\n");
+    expect(r.isError, text).toBeFalsy();
+    expect(r.structuredContent!["count"]).toBeGreaterThan(0);
+    expect(text).toContain("договоры кредитов, займов и депозитов не прочитаны");
+    expect(r.structuredContent).not.toHaveProperty("loanContracts");
   });
 });
 
@@ -341,5 +383,39 @@ describe("Бухгалтерия: платежи по кредитам и зай
     const { r, text } = await call(OUT, JSON.parse(JSON.stringify(a)) as Record<string, unknown>, "bp30");
     expect(r.isError).toBe(true);
     expect(text).toContain(want);
+  });
+
+  it.each([
+    ["в валюте", { ВалютаВзаиморасчетов_Key: USD }, "в валюте или у.е."],
+    ["в у.е.", { РасчетыВУсловныхЕдиницах: true }, "в валюте или у.е."],
+    ["другой организации", { Организация_Key: id(99) }, "другой организации"],
+    ["помечен", { DeletionMark: true }, "помечен на удаление"],
+  ])("договор %s — отказ, как в УТ и КА", async (_n, contract, want) => {
+    const { r, text } = await call(OUT, pay, "bp30", {}, contract);
+    expect(r.isError).toBe(true);
+    expect(text).toContain(want);
+  });
+
+  it("валюта договора не прочиталась — предупреждение, а не молчаливый курс 1", async () => {
+    const { r, text } = await call(OUT, pay, "bp30", { Catalog_Валюты: [] });
+    expect(r.isError, text).toBeFalsy();
+    expect(text).toContain("Валюта договора не прочитана");
+    expect((await call(OUT, pay, "bp30")).text).not.toContain("не прочитана");
+  });
+
+  it.each([
+    ["write.money.create_cash_payment", "ВозвратЗайма", {}],
+    ["write.money.create_cash_receipt", "ПолучениеЗайма", {}],
+    [IN, "ВозвратОтПодотчетногоЛица", { person: id(50) }],
+    [IN, "ОплатаПокупателя", {}],
+    [OUT, "ОплатаПоставщику", {}],
+  ])("%s, %s: loanPart не к месту — отказ, а не тихая потеря", async (tool, operationKind, over) => {
+    const { r, text } = await call(
+      tool,
+      { amount: 500, counterpartyRef: CP, contractRef: CTR, operationKind, loanPart: "interest", ...over },
+      "bp30",
+    );
+    expect(r.isError).toBe(true);
+    expect(text).toContain("loanPart в Бухгалтерии — только у ВозвратКредита и ВозвратЗайма");
   });
 });

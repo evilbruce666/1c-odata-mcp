@@ -3,9 +3,11 @@ import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
 import { accountsByCode, readByRefs } from "../odata/accounting.js";
+import { reportGap } from "../odata/gaps.js";
 import { requireEntity } from "../odata/publication.js";
 import { fetchAll } from "../odata/pagination.js";
 import { and, cmp, odataGuid, refGuid } from "../odata/query.js";
+import { contractCurrency } from "../odata/settlement-accounts.js";
 import { createCore, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf, previewDay } from "./trade-counterparty.js";
 
@@ -172,14 +174,17 @@ export async function createLoanContract(
   );
 }
 
-/** Договоры кредитов, займов и депозитов контрагента — для list_contracts. Справочника нет (Бухгалтерия) — пусто. */
+/**
+ * Договоры кредитов, займов и депозитов контрагента — для list_contracts. Справочника нет (Бухгалтерия) — пусто; не
+ * прочитался (нет прав, сбой) — пусто с пометкой: обычные договоры из-за него не пропадают.
+ */
 export async function loanContractsOf(
   conn: Connection,
   counterparty: string,
   o: { orgKey?: string | undefined; includeDeleted: boolean },
 ): Promise<Array<Record<string, unknown>>> {
   if (!(await conn.available()).has(LOAN_CONTRACTS)) return [];
-  const { rows } = await fetchAll(
+  const read = fetchAll(
     conn.client,
     LOAN_CONTRACTS,
     {
@@ -203,6 +208,10 @@ export async function loanContractsOf(
     LOAN_PAGE,
     LOAN_PAGE,
   );
+  const { rows } = await read.catch((e: unknown) => {
+    reportGap("договоры кредитов, займов и депозитов не прочитаны", e);
+    return { rows: [] as ODataEntity[] };
+  });
   return rows.map((r) => ({
     ref: String(r["Ref_Key"]),
     name: String(r["Description"] ?? ""),
@@ -218,7 +227,7 @@ export async function loanContractsOf(
 /**
  * Бухгалтерия 3.0: виды операций банка по кредитам и займам. Расчёты — в строке расшифровки, со своим счётом (67.01, 67.02,
  * 67.03, 58.03…): 1С через OData его не подбирает, поэтому счёт — от человека. received — кредит или заём получен нами:
- * его счета — 66 и 67. Поля — как у 1297 проведённых документов рабочей базы (30.12.2026).
+ * его счета — 66 и 67. Поля — как в проведённых документах рабочей базы; проводки сверены на БП 3.0 30.12.2026.
  */
 const BP_LOANS: Record<"bankIn" | "bankOut", Record<string, { received: boolean; parts: boolean }>> = {
   bankIn: {
@@ -235,7 +244,31 @@ const BP_LOANS: Record<"bankIn" | "bankOut", Record<string, { received: boolean;
 const BP_PARTS = { principal: "ПогашениеДолга", interest: "УплатаПроцентов" } as const;
 const BP_CONTRACTS = "Catalog_ДоговорыКонтрагентов";
 
+/**
+ * loanPart в Бухгалтерии — только у банковских операций по кредитам и займам. Проверка одна на все денежные документы:
+ * касса и подотчётные лица до bpLoanFields не доходят, и вид суммы пропал бы молча.
+ */
+export function refuseStrayLoanPart(
+  doc: "bankIn" | "bankOut" | "cashIn" | "cashOut",
+  operationKind: string,
+  loanPart: unknown,
+): void {
+  if (loanPart === undefined) return;
+  if (doc === "bankIn" || doc === "bankOut") {
+    if (Object.hasOwn(BP_LOANS[doc], operationKind)) return;
+  }
+  const kinds = Object.entries(BP_LOANS.bankOut)
+    .filter(([, v]) => v.parts)
+    .map(([k]) => k);
+  refuse(
+    `loanPart в Бухгалтерии — только у ${kinds.join(" и ")} в write.money.create_bank_writeoff, а не у «${operationKind}»` +
+      `${doc === "cashIn" || doc === "cashOut" ? " в кассе" : ""}.`,
+  );
+}
+
 export interface BpLoanInput {
+  /** Организация документа: договор обязан быть её. */
+  orgKey: () => Promise<string>;
   amount: number;
   counterpartyRef?: string | undefined;
   contractRef?: string | undefined;
@@ -254,16 +287,7 @@ export async function bpLoanFields(
   a: BpLoanInput,
 ): Promise<{ fields: Record<string, unknown>; notes: string[] } | undefined> {
   const spec = Object.hasOwn(BP_LOANS[kind], operationKind) ? BP_LOANS[kind][operationKind] : undefined;
-  if (!spec) {
-    if (a.loanPart)
-      refuse(
-        `loanPart — для операций по кредитам и займам: ${Object.entries(BP_LOANS[kind])
-          .filter(([, v]) => v.parts)
-          .map(([k]) => k)
-          .join(", ")}; у «${operationKind}» его нет.`,
-      );
-    return undefined;
-  }
+  if (!spec) return undefined;
   const extra = Object.keys(a.foreign).filter((k) => a.foreign[k] !== undefined);
   if (extra.length) refuse(`«${operationKind}»: ${extra.join(", ")} не применяются.`);
   if (!a.counterpartyRef || !a.contractRef)
@@ -290,11 +314,27 @@ export async function bpLoanFields(
   const counterparty = refGuid(a.counterpartyRef!);
   const contract = refGuid(a.contractRef!);
   const card = (
-    await readByRefs(conn, BP_CONTRACTS, [contract], ["Ref_Key", "Owner_Key", "DeletionMark"])
+    await readByRefs(
+      conn,
+      BP_CONTRACTS,
+      [contract],
+      [
+        "Ref_Key",
+        "Owner_Key",
+        "DeletionMark",
+        "Организация_Key",
+        "ВалютаВзаиморасчетов_Key",
+        "РасчетыВУсловныхЕдиницах",
+      ],
+    )
   ).get(contract.toLowerCase());
   if (!card || card["DeletionMark"] === true)
     refuse("Договор contractRef не найден или помечен на удаление.");
   if (!same(card!["Owner_Key"], counterparty)) refuse("Договор contractRef принадлежит другому контрагенту.");
+  if (!same(card!["Организация_Key"], await a.orgKey())) refuse("Договор contractRef — другой организации.");
+  const currency = await contractCurrency(conn, card!);
+  if (currency.kind !== "РасчетыВВалютеРегламентированногоУчета")
+    refuse("Договор в валюте или у.е. — курс коннектор не подбирает; оформите операцию в 1С.");
   return {
     fields: {
       Контрагент: counterparty,
@@ -319,6 +359,9 @@ export async function bpLoanFields(
       ],
     },
     notes: [
+      ...(currency.unread
+        ? ["Валюта договора не прочитана: сумма записана как рублёвая, проверьте договор до проведения."]
+        : []),
       `Счёт расчётов ${code} — из corrAccount: коннектор не сверяет его со сроком и видом договора.`,
       ...(a.loanPart === "interest"
         ? ["Начисление процентов этот документ не делает: в 1С это отдельная операция."]

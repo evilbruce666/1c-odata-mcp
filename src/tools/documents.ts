@@ -180,8 +180,11 @@ function totalsOf(set: string, rows: readonly DocumentSummary[], hasAmount: bool
       ? { amount: fromCents(list.reduce((s, r) => s + toCents(r.amount ?? 0), 0)) }
       : {}),
   });
-  const unposted = alive.filter((r) => r.posted === false);
   const marked = rows.length - alive.length;
+  // У регламентной операции признак проведения ничего не говорит: выполнена ли она, видно по state в строке.
+  if (set === ROUTINE_OPERATION)
+    return { entitySet: set, documents: rows.length, ...(marked ? { deletionMarked: marked } : {}) };
+  const unposted = alive.filter((r) => r.posted === false);
   return {
     entitySet: set,
     documents: rows.length,

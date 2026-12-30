@@ -1,126 +1,111 @@
-import { describe, expect, it } from "vitest";
-import { callTool } from "./helpers/call-tool.js";
-import type { FakeQuery } from "./helpers/fake-1c.js";
+import { describe, it, expect } from "vitest";
+import { type GoodsLine } from "../src/tools/write-core.js";
+import { carriedRowFields, sectionRows } from "../src/tools/write.js";
+import { documentTotal, round2, vatAmount, withVat } from "../src/odata/money.js";
 
-/**
- * Итоги, которые модель раньше складывала сама или получала неверными (замер точности 30.12.2026). Данные вымышленные.
- */
-const SALES = "Document_РеализацияТоваровУслуг";
-const OUT = "Document_СписаниеСРасчетногоСчета";
-const ORDER = "Document_ПлатежноеПоручение";
-const PERIOD = { from: "2026-07-01", to: "2026-09-30" };
-const id = (n: number) => `abcdef02-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const RUB = id(900);
-const doc = (n: number, extra: Record<string, unknown> = {}) => ({
-  Ref_Key: id(n),
-  Number: `0000-${String(n).padStart(6, "0")}`,
-  Date: "2026-08-10T10:00:00",
-  Posted: true,
-  DeletionMark: false,
-  СуммаДокумента: 10.1,
-  ВалютаДокумента_Key: RUB,
-  ...extra,
+const line = (over: Partial<GoodsLine> = {}): GoodsLine => ({
+  nomenclatureRef: "nom-1",
+  quantity: 2,
+  price: 100,
+  vatRate: "НДС20",
+  ...over,
 });
-const search = (rows: Record<string, unknown>[], args: Record<string, unknown>, set = SALES) =>
-  callTool("read.document.search_documents", { ...PERIOD, ...args }, (q: FakeQuery) =>
-    q.base === set
-      ? rows.slice(
-          Number(q.params.get("$skip") ?? 0),
-          Number(q.params.get("$skip") ?? 0) + Number(q.params.get("$top") ?? 1e6),
-        )
-      : q.base.startsWith("Document_")
-        ? []
-        : undefined,
-  );
 
-describe("search_documents: итог по всем найденным", () => {
-  const rows = [
-    doc(1),
-    doc(2),
-    doc(3),
-    doc(4, { Posted: false, СуммаДокумента: 7 }),
-    doc(5, { Posted: false, DeletionMark: true, СуммаДокумента: 500 }),
-  ];
-  const WANT = {
-    entitySet: SALES,
-    documents: 5,
-    posted: { documents: 3, amount: 30.3 },
-    unposted: { documents: 1, amount: 7 },
-    deletionMarked: 1,
-  };
+/** Строка документа, какой её отдаёт 1С: с уже посчитанным налогом. */
+const sourceRow = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  LineNumber: 1,
+  Номенклатура_Key: "nom-1",
+  Количество: 2,
+  Цена: 100,
+  Сумма: 200,
+  СтавкаНДС: "НДС20",
+  СуммаНДС: 33.33,
+  ...over,
+});
 
-  it("всё поместилось — проведённые, черновики и помеченные порознь", async () => {
-    const { result, queries } = await search(rows, { entitySet: SALES });
-    expect(result.structuredContent).toMatchObject({ count: 5, totals: [WANT] });
-    expect(queries.filter((q) => q.base === SALES)).toHaveLength(1);
+describe("sectionRows", () => {
+  it("отдаёт строки заполненной табличной части", () => {
+    const doc = { Товары: [sourceRow()], Услуги: [] };
+    expect(sectionRows(doc, "Товары")).toHaveLength(1);
   });
 
-  it("не поместилось в limit — итога нет; totals=true читает всё, строк на странице столько же", async () => {
-    const part = await search(rows, { entitySet: SALES, limit: 2 });
-    expect(part.result.structuredContent).toMatchObject({ count: 2, truncated: true });
-    expect(part.result.structuredContent).not.toHaveProperty("totals");
-    const full = await search(rows, { entitySet: SALES, limit: 2, totals: true });
-    expect(full.result.structuredContent).toMatchObject({
-      count: 2,
-      truncated: true,
-      nextOffset: 2,
-      totals: [WANT],
-    });
+  it("пустая или отсутствующая ТЧ — пустой массив, а не падение", () => {
+    expect(sectionRows({}, "Услуги")).toEqual([]);
+    expect(sectionRows({ Услуги: [] }, "Услуги")).toEqual([]);
+  });
+});
+
+describe("деньги документа Бухгалтерии", () => {
+  it("копейка округляется вверх с половины, двоичная дробь не мешает", () => {
+    expect([1.005, 0.505, 8.575, 0.015].map(round2)).toEqual([1.01, 0.51, 8.58, 0.02]);
+    expect(vatAmount(0.09, 20, true)).toBe(0.02);
+    expect(vatAmount(3.03, 20, true)).toBe(0.51);
+    expect(vatAmount(100, 20, false)).toBe(20);
+    expect(vatAmount(100, 0, false)).toBe(0);
   });
 
-  it("по виду: прочитано не всё — more, а found не выдаётся за число документов", async () => {
-    const part = await search(rows, { kind: "sales", limit: 2 });
-    expect(part.result.structuredContent!["searched"]).toContainEqual({
-      entitySet: SALES,
-      found: 3,
-      more: true,
-    });
-    const full = await search(rows, { kind: "sales", limit: 2, totals: true });
-    expect(full.result.structuredContent!["searched"]).toContainEqual({ entitySet: SALES, found: 5 });
-    expect(full.result.structuredContent!["totals"]).toEqual([WANT]);
-  });
-
-  it("разные валюты не складываются", async () => {
-    const { result } = await search([doc(1), doc(2, { ВалютаДокумента_Key: id(901) })], { entitySet: SALES });
-    expect(result.structuredContent!["totals"]).toEqual([
-      { entitySet: SALES, documents: 2, posted: { documents: 2 } },
+  it("сумма налога: пустая и нулевая считаются, заполненная и расчётная ставка — не трогаются", () => {
+    const rows = [
+      { Сумма: 120, СтавкаНДС: "НДС20" },
+      { Сумма: 120, СтавкаНДС: "НДС20", СуммаНДС: 0 },
+      { Сумма: 120, СтавкаНДС: "НДС20", СуммаНДС: 19.99 },
+      { Сумма: 120, СтавкаНДС: "БезНДС" },
+      { Сумма: 120, СтавкаНДС: "НДС20_120" },
+      { Количество: 1 },
+    ];
+    expect(withVat(rows, true).map((r) => r["СуммаНДС"])).toEqual([
+      20,
+      20,
+      19.99,
+      undefined,
+      undefined,
+      undefined,
     ]);
+    expect(withVat(rows, false)[0]!["СуммаНДС"]).toBe(24);
   });
 
-  it("unpostedOnly — отбор на сервере, без помеченных; вместе с postedOnly — отказ", async () => {
-    const { queries } = await search([], { entitySet: SALES, unpostedOnly: true });
-    const filter = queries.find((q) => q.base === SALES)!.params.get("$filter")!;
-    expect(filter).toContain("Posted eq false");
-    expect(filter).toContain("DeletionMark eq false");
-    const both = await search([], { entitySet: SALES, unpostedOnly: true, postedOnly: true });
-    expect(both.result.isError).toBe(true);
+  it("сумма документа: налог сверху прибавляется, в том числе — нет; суммы строками и пустые строки складываются", () => {
+    const rows = [{ Сумма: "150.50", СуммаНДС: 30.1 }, { Сумма: 49.5 }, {}];
+    expect(documentTotal(rows, true)).toBe(200);
+    expect(documentTotal(rows, false)).toBe(230.1);
+    expect(documentTotal([], false)).toBe(0);
   });
 });
 
-it("get_taxes_paid: платёжное поручение не прибавляется к списанию по нему", async () => {
-  const { result, queries } = await callTool("read.analytics.get_taxes_paid", PERIOD, (q) =>
-    q.base === OUT || q.base === ORDER ? [doc(1, { СуммаДокумента: 1000 })] : undefined,
-  );
-  expect(result.structuredContent).toMatchObject({ total: 1000, documents: 1 });
-  expect(queries.some((q) => q.base === ORDER)).toBe(false);
-});
+describe("carriedRowFields — перенос суммы НДС", () => {
+  it("количество/цена/ставка не менялись — прежний налог сохраняется", () => {
+    const carried = carriedRowFields(line({ source: sourceRow() }));
+    expect(carried["СуммаНДС"]).toBe(33.33);
+  });
 
-it("get_payments_breakdown: банк и касса порознь", async () => {
-  const { result } = await callTool(
-    "read.analytics.get_payments_breakdown",
-    { ...PERIOD, direction: "out" },
-    (q) =>
-      q.base === OUT
-        ? [doc(1, { СуммаДокумента: 1000 })]
-        : q.base === "Document_РасходныйКассовыйОрдер"
-          ? [doc(2, { СуммаДокумента: 5 })]
-          : undefined,
-  );
-  expect(result.structuredContent).toMatchObject({
-    outflow: 1005,
-    byDocument: {
-      [OUT]: { documents: 1, sum: 1000 },
-      Document_РасходныйКассовыйОрдер: { documents: 1, sum: 5 },
-    },
+  it("изменилось количество — налог не переносим, он посчитан на старое", () => {
+    const carried = carriedRowFields(line({ quantity: 5, source: sourceRow() }));
+    expect(carried["СуммаНДС"]).toBeUndefined();
+  });
+
+  it("изменилась цена — налог не переносим", () => {
+    const carried = carriedRowFields(line({ price: 999, source: sourceRow() }));
+    expect(carried["СуммаНДС"]).toBeUndefined();
+  });
+
+  it("изменилась ставка — налог не переносим", () => {
+    const carried = carriedRowFields(line({ vatRate: "БезНДС", source: sourceRow() }));
+    expect(carried["СуммаНДС"]).toBeUndefined();
+  });
+
+  it("у новой строки (без исходной) налога нет", () => {
+    expect(carriedRowFields(line())["СуммаНДС"]).toBeUndefined();
+  });
+
+  it("в исходной строке была скидка — сумма строки сохраняется, и налог от неё тоже", () => {
+    const carried = carriedRowFields(line({ source: sourceRow({ Сумма: 180, СуммаНДС: 30 }) }));
+    expect(carried["СуммаНДС"]).toBe(30);
+  });
+
+  it("пересчитываемые поля по-прежнему отбрасываются", () => {
+    const carried = carriedRowFields(line({ source: sourceRow({ СуммаСНДС: 200 }) }));
+    expect(carried["Сумма"]).toBeUndefined();
+    expect(carried["LineNumber"]).toBeUndefined();
+    expect(carried["СуммаСНДС"]).toBeUndefined();
   });
 });

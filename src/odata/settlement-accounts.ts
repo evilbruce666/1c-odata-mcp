@@ -236,6 +236,19 @@ export async function settlementAccountsFor(
   };
 }
 
+/** Вид расчётов по карточке договора; unread — валюта указана, но прочитать её не удалось: вид — предположение. */
+export async function contractCurrency(
+  conn: Connection,
+  contract: ODataEntity,
+): Promise<{ kind: SettlementKind; unread: boolean }> {
+  const ref = norm(contract["ВалютаВзаиморасчетов_Key"]);
+  const code = await currencyCodeOf(conn, ref);
+  return {
+    kind: contractSettlementKind(contract, code, conn.behavior.regulatedCurrencyCode ?? "643"),
+    unread: !!ref && code === undefined,
+  };
+}
+
 async function currencyCodeOf(
   conn: Connection,
   currencyRef: string | undefined,
