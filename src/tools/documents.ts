@@ -1,4 +1,4 @@
-import { requireKnownRef } from "../odata/known-ref.js";
+import { noteUnknownRef } from "../odata/known-ref.js";
 import { traits } from "./traits.js";
 import { unfUserEmployees } from "../odata/item-sales.js";
 import { namesOrGap } from "../odata/gaps.js";
@@ -458,8 +458,8 @@ export function registerDocumentTools(server: McpServer, ctx: ServerContext): vo
         };
 
         const checkRefs = async () => {
-          await requireKnownRef(conn, "payer", counterpartyRef);
-          await requireKnownRef(conn, "user", responsibleRef);
+          await noteUnknownRef(conn, "payer", counterpartyRef);
+          await noteUnknownRef(conn, "user", responsibleRef);
         };
 
         if (entitySet) {

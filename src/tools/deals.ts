@@ -1,4 +1,4 @@
-import { requireKnownRef } from "../odata/known-ref.js";
+import { noteUnknownRef } from "../odata/known-ref.js";
 import { outcomeUnknown } from "./write-core.js";
 import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
@@ -248,7 +248,7 @@ async function getDeals(conn: Connection, q: DealsQuery): Promise<CallToolResult
           ),
         })
       ).rows;
-  if (!found.length) await requireKnownRef(conn, "user", q.managerRef);
+  if (!found.length) await noteUnknownRef(conn, "user", q.managerRef);
   const kinds = await readKinds(conn, [...new Set(found.map((d) => key(d["ВидСделки_Key"])))]);
   const history = await readHistory(
     conn,

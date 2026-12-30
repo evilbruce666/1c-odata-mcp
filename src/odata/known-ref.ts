@@ -1,5 +1,4 @@
 import type { Connection } from "../context.js";
-import { InputError } from "../errors.js";
 import { CATALOGS } from "../config/mapping.js";
 import { readByRefs } from "./accounting.js";
 import { reportGap } from "./gaps.js";
@@ -9,13 +8,16 @@ import { refGuid } from "./query.js";
  * Пустой ответ на ссылку, которой в этой базе нет, читается как «продаж не было», хотя Ref_Key просто из другой базы.
  * Поэтому пустой результат — и только он — проверяется: есть ли такой объект. Непустой ответ уже доказал, что ссылка
  * верна, и лишних запросов нет.
+ *
+ * Не нашёлся — всегда пометка, а не отказ: полного списка справочников, где может лежать ссылка, у коннектора нет
+ * (ответственный Розницы — сотрудник), а закрытый в OData справочник не отличить от отсутствующего. Ложный отказ скрыл бы
+ * верный пустой ответ (ревью 30.12.2026).
  */
 interface RefKind {
   label: string;
   sets: readonly string[];
-  from: string;
-  /** Объект бывает и в других справочниках: не нашёлся — пометка, а не отказ. */
-  open?: true;
+  /** Инструмент, который отдаёт такие ссылки. */
+  from?: string;
 }
 const COUNTERPARTY: RefKind = {
   label: "Контрагент",
@@ -52,19 +54,19 @@ export const REF_KINDS = {
       ...CATALOGS.nomenclatureGroups,
       ...CATALOGS.warehouses,
     ],
-    from: "",
-    open: true,
   },
-  user: { label: "Пользователь", sets: ["Catalog_Пользователи"], from: "read.catalog.list_users" },
+  /** Ответственный и менеджер: в Рознице и УНФ это сотрудник. */
+  user: {
+    label: "Пользователь",
+    sets: ["Catalog_Пользователи", "Catalog_Сотрудники"],
+    from: "read.catalog.list_users",
+  },
 } as const satisfies Record<string, RefKind>;
 
 const EMPTY_REF = /^0{8}-/;
 
-/**
- * Вызывать при пустом результате. Объекта нет — отказ; проверить нельзя (справочник закрыт, нет прав, нет связи) —
- * пометка о неполноте, сам ответ остаётся.
- */
-export async function requireKnownRef(
+/** Вызывать при пустом результате: объект не нашёлся или справочник не прочитан — пометка, сам ответ остаётся. */
+export async function noteUnknownRef(
   conn: Connection,
   kind: keyof typeof REF_KINDS,
   ref: string | undefined,
@@ -73,15 +75,9 @@ export async function requireKnownRef(
   const key = refGuid(ref);
   // Пустая ссылка — законный отбор «без договора».
   if (EMPTY_REF.test(key)) return;
-  const { label, sets, from, open }: RefKind = REF_KINDS[kind];
-  const unverified = (why: unknown) =>
-    reportGap(
-      `не проверено, есть ли в этой базе ${label.toLowerCase()} ${key} — пустой ответ может значить чужую ссылку`,
-      why,
-    );
+  const { label, sets, from }: RefKind = REF_KINDS[kind];
   const available = await conn.available();
   const readable = sets.filter((s) => available.has(s));
-  if (!readable.length) return unverified(new Error("справочник не опубликован в OData"));
   let failure: unknown;
   for (const set of readable) {
     try {
@@ -90,10 +86,16 @@ export async function requireKnownRef(
       failure ??= e;
     }
   }
-  if (failure) return unverified(failure);
-  if (open) return unverified(new Error("не найден в частых справочниках"));
-  throw new InputError(
-    `${label} ${key} не найден в базе ${conn.cfg.name}: Ref_Key действует только в своей базе. Это не значит, что данных ` +
-      `нет, — возьмите ссылку из ${from} по этой же базе.`,
+  const checked = readable.length > 0 && failure === undefined;
+  const state = checked
+    ? `${label.toLowerCase()} ${key} не нашёлся в базе ${conn.cfg.name}`
+    : `не проверено, есть ли в базе ${conn.cfg.name} ${label.toLowerCase()} ${key}`;
+  const why =
+    failure instanceof Error ? failure.message : checked ? "не найден" : "справочник не опубликован";
+  // Новая ошибка, а не исходная: «не найдено» от справочника reportGap счёл бы ответом и промолчал.
+  reportGap(
+    `${state} — пустой ответ может значить ссылку из другой базы, а не отсутствие данных` +
+      (from ? `; проверьте её через ${from}` : ""),
+    new Error(why),
   );
 }

@@ -75,18 +75,21 @@ const empty =
       ? []
       : undefined;
   };
+const NOTED = /не проверено, есть ли|не нашёлся в базе/;
 const textOf = (r: { content?: Array<{ text: string }> }) => (r.content ?? []).map((c) => c.text).join("\n");
 
 describe.each(CASES)("%s %j", (name, args, catalog, schema) => {
-  it("ссылки в базе нет — отказ, а не ноль", async () => {
+  it("ссылки в базе нет — пустой ответ с пометкой", async () => {
     const { result, violations } = await callTool(
       name,
       args,
       empty(catalog, () => []),
       schema,
     );
-    expect(result.isError, textOf(result).slice(0, 300)).toBe(true);
-    expect(textOf(result)).toMatch(/не найден в базе default: Ref_Key действует только в своей базе/);
+    expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
+    expect(textOf(result)).toMatch(
+      /Ответ неполный: .*не нашёлся в базе default — пустой ответ может значить/,
+    );
     expect(violations).toEqual([]);
   });
 
@@ -98,7 +101,7 @@ describe.each(CASES)("%s %j", (name, args, catalog, schema) => {
       schema,
     );
     expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
-    expect(textOf(result)).not.toContain("не проверено, есть ли");
+    expect(textOf(result)).not.toMatch(NOTED);
   });
 
   it("справочник не прочитан — ответ остаётся с пометкой", async () => {
@@ -107,7 +110,7 @@ describe.each(CASES)("%s %j", (name, args, catalog, schema) => {
     };
     const { result } = await callTool(name, args, empty(catalog, denied), schema);
     expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
-    expect(textOf(result)).toContain("Ответ неполный: не проверено, есть ли в этой базе");
+    expect(textOf(result)).toContain("Ответ неполный: не проверено, есть ли в базе");
   });
 });
 
@@ -120,7 +123,7 @@ it("справочник закрыт в OData — ответ остаётся �
     ["Catalog_Контрагенты"],
   );
   expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
-  expect(textOf(result)).toContain("не проверено, есть ли в этой базе контрагент");
+  expect(textOf(result)).toContain("не проверено, есть ли в базе default контрагент");
 });
 
 it("физлицо в банковских документах — не чужая ссылка", async () => {
@@ -131,6 +134,50 @@ it("физлицо в банковских документах — не чуж�
     "bp30",
   );
   expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
+  expect(textOf(result)).not.toMatch(NOTED);
+});
+
+it("Розница: ответственный — сотрудник, пометки нет", async () => {
+  const { result } = await callTool(
+    "read.document.search_documents",
+    { responsibleRef: REF },
+    empty("Catalog_Сотрудники", () => [{ Ref_Key: REF }]),
+    "rtl30",
+  );
+  expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
+  expect(textOf(result)).not.toMatch(NOTED);
+});
+
+it.each([
+  ["read.analytics.get_payments_breakdown", { counterpartyRef: REF, ...PERIOD }, "Catalog_ФизическиеЛица"],
+  ["read.analytics.get_payments_breakdown", { counterpartyRef: REF, ...PERIOD }, "Catalog_Контрагенты"],
+  ["read.document.search_documents", { counterpartyRef: REF }, "Catalog_ФизическиеЛица"],
+  [
+    "read.accounting.get_account_card",
+    { account: "62", counterpartyRef: REF, ...PERIOD },
+    "Catalog_Контрагенты",
+  ],
+])("%s: объект в закрытом справочнике — не отказ", async (name, args, closed) => {
+  const { result } = await callTool(
+    name,
+    args,
+    empty(closed, () => []),
+    "bp30",
+    [closed],
+  );
+  expect(result.isError, textOf(result).slice(0, 300)).toBeFalsy();
+  expect(textOf(result)).toMatch(NOTED);
+});
+
+it("справочник ответил 404 — пометка не теряется", async () => {
+  const { result } = await callTool(
+    "read.analytics.get_sales_breakdown",
+    { counterpartyRef: REF, ...PERIOD },
+    empty("Catalog_Контрагенты", () => {
+      throw new ODataError({ kind: "not_found", message: "нет" });
+    }),
+  );
+  expect(textOf(result)).toMatch(NOTED);
 });
 
 it("пустая ссылка — законный отбор «без договора»", async () => {
@@ -163,12 +210,12 @@ it.each(["read.accounting.get_account_card", "read.accounting.get_balance_origin
       empty("Catalog_ДоговорыКонтрагентов", () => []),
     );
     expect(foreign.result.isError, textOf(foreign.result).slice(0, 300)).toBeFalsy();
-    expect(textOf(foreign.result)).toContain("не проверено, есть ли в этой базе объект");
+    expect(textOf(foreign.result)).toMatch(/объект \S+ не нашёлся в базе/);
     const known = await callTool(
       name,
       args,
       empty("Catalog_ДоговорыКонтрагентов", () => [{ Ref_Key: REF }]),
     );
-    expect(textOf(known.result)).not.toContain("не проверено, есть ли");
+    expect(textOf(known.result)).not.toMatch(NOTED);
   },
 );

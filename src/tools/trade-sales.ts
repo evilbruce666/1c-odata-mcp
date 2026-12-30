@@ -602,6 +602,8 @@ export async function createTradeSales(
     notes.push(
       "Счёт на оплату клиенту в Управлении торговлей хранит сумму и график оплаты, без строк товаров.",
     );
+    if (input.lines?.some((l) => l.unit !== undefined))
+      notes.push("unit не записан: строк в счёте нет, сумма — количество × цена, как они заданы.");
     return createCore(conn, set, head, confirm, notes, () => undefined);
   }
 

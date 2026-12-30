@@ -458,6 +458,15 @@ describe("продажи и закупки УТ: состав", () => {
       ЭтапыГрафикаОплаты: [{ ДатаПлатежа: "2026-11-30T00:00:00", ПроцентПлатежа: 100, СуммаПлатежа: 100 }],
     });
     expect(payloadOf(inv)).not.toHaveProperty("Товары");
+    expect(inv.text).not.toContain("unit не записан");
+    const measured = await s.call("write.sales.create_invoice", {
+      organization: "ТЕСТ",
+      counterpartyRef: CP,
+      lines: [line(2, 50, { vatRate: "БезНДС", unit: "м" })],
+      paymentDueDate: "2026-11-30",
+      basisRef: BASE_SALE,
+    });
+    expect(measured.text).toContain("unit не записан");
     const co = await s.call("write.sales.create_customer_order", { ...base, lines: [line()] });
     expect(payloadOf(co)).toMatchObject({
       Статус: "КОбеспечению",
