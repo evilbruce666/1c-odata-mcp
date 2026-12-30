@@ -1,3 +1,4 @@
+import { bpLoanFields, createLoanContract, isLoanKind, LOAN_PART_NAMES } from "./loans.js";
 import { outcomeUnknown, unfinished } from "./write-core.js";
 import { traits } from "./traits.js";
 import {
@@ -111,7 +112,7 @@ import {
   UNF_NO_AGREEMENT,
   UNF_NO_PARTNER,
 } from "./unf-catalogs.js";
-import { tradeBase, tradeWithAccounting, unfRetail } from "../odata/configuration.js";
+import { tradeAccounting, tradeBase, tradeWithAccounting, unfRetail } from "../odata/configuration.js";
 import { verifyTradeAssemblyMovements, verifyUnfAssemblyMovements } from "./assembly.js";
 import { verifyDebtAdjustmentMovements } from "./debt-adjustment.js";
 import { verifyOpening } from "./opening-balances.js";
@@ -293,7 +294,17 @@ async function counterpartyExtras(
 }
 
 /** Виды договоров (Enum_ВидыДоговоровКонтрагентов). */
-const CONTRACT_KINDS = ["СПокупателем", "СПоставщиком", "Прочее", "СКомиссионером", "СКомитентом"] as const;
+const CONTRACT_KINDS = [
+  "СПокупателем",
+  "СПоставщиком",
+  "Прочее",
+  "СКомиссионером",
+  "СКомитентом",
+  "КредитВБанке",
+  "ЗаемПолученный",
+  "ЗаемВыданный",
+  "Депозит",
+] as const;
 
 /** Ставки НДС (Enum_СтавкиНДС), подмножество ходовых. */
 const VAT_RATES = ["БезНДС", "НДС0", "НДС5", "НДС7", "НДС10", "НДС20", "НДС22"] as const;
@@ -2898,7 +2909,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         counterpartyRef: z.string().describe("Ref_Key контрагента (владелец договора)"),
         kind: z
           .enum(CONTRACT_KINDS)
-          .describe("Вид договора — ОБЯЗАТЕЛЬНО спросить у пользователя, не выбирать самому"),
+          .describe(
+            "Вид договора — ОБЯЗАТЕЛЬНО спросить у пользователя, не выбирать самому. Кредит, заём, депозит — только УТ, КА и " +
+              "ERP; в Бухгалтерии такой договор — «Прочее»",
+          ),
+        loanTerm: z
+          .enum(["short", "long"])
+          .optional()
+          .describe("Кредит, заём, депозит (обязательно): short — до года, long — больше года"),
         number: z.string().optional().describe("Номер договора (по умолчанию «б/н»)"),
         date: z
           .string()
@@ -2944,10 +2962,42 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       headName,
       headPosition,
       settlementOrder,
+      loanTerm,
       confirm,
     }) =>
       guard("write.catalog.create_contract", async () => {
         const conn = ctx.db(database);
+        if (isLoanKind(kind)) {
+          if (!(await tradeAccounting(conn)))
+            throw new InputError(
+              `Договор «${kind}» — отдельный справочник Управления торговлей, КА и ERP; здесь его нет. В Бухгалтерии договор ` +
+                "кредита или займа — kind=«Прочее». Ничего не записано.",
+            );
+          return createLoanContract(
+            conn,
+            {
+              organization,
+              counterpartyRef,
+              kind,
+              number,
+              date,
+              name,
+              currency,
+              loanTerm,
+              ignored: [
+                ...(priceType ? ["priceType"] : []),
+                ...(headName ? ["headName"] : []),
+                ...(headPosition ? ["headPosition"] : []),
+                ...(settlementOrder ? ["settlementOrder"] : []),
+              ],
+            },
+            confirm,
+          );
+        }
+        if (loanTerm)
+          throw new InputError(
+            "loanTerm — только для договора кредита, займа или депозита. Ничего не записано.",
+          );
         const set = await resolveSet(conn, CATALOGS.contracts, "Договоры контрагентов");
         if (await unfRetail(conn))
           return createUnfContract(
@@ -6260,12 +6310,20 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       })
       .optional()
       .describe("Управление торговлей, перечисление в бюджет: реквизиты платежа"),
+    loanPart: z
+      .enum(LOAN_PART_NAMES)
+      .optional()
+      .describe(
+        "Платёж по кредиту, займу, депозиту (contractRef — его договор): principal — основной долг, interest — проценты, " +
+          "fee — комиссия (только УТ, КА, ERP). В Бухгалтерии вместе с corrAccount (напр. 67.01, 67.02, 58.03). НЕ угадывайте",
+      ),
   };
   type TradeMoneyArgs = { [K in keyof typeof tradeMoneyFields]?: unknown };
   const noTradeMoney = (a: TradeMoneyArgs) => {
-    // person в Бухгалтерии — подотчётное лицо (src/odata/accountable.ts), его проверяет accountableFields.
+    // person в Бухгалтерии — подотчётное лицо (src/odata/accountable.ts), его проверяет accountableFields; loanPart —
+    // платёж по кредиту, его проверяет bpLoanFields.
     const used = (Object.keys(tradeMoneyFields) as Array<keyof typeof tradeMoneyFields>).filter(
-      (k) => k !== "person" && a[k] !== undefined,
+      (k) => k !== "person" && k !== "loanPart" && a[k] !== undefined,
     );
     if (used.length)
       throw new InputError(
@@ -6320,8 +6378,69 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       date: s("date"),
       comment: s("comment"),
       settlementLines: a["settlementLines"] as MoneyInput["settlementLines"],
+      loanPart: s("loanPart") as MoneyInput["loanPart"],
     };
     return createTradeMoney(conn, kind, input, a.confirm);
+  };
+
+  /** Бухгалтерия: платёж по кредиту или займу; undefined — другая операция. */
+  const bpLoan = async (
+    conn: Connection,
+    kind: "bankIn" | "bankOut",
+    operationKind: string,
+    a: {
+      organization?: string | undefined;
+      amount: number;
+      counterpartyRef?: string | undefined;
+      contractRef?: string | undefined;
+      corrAccount?: string | undefined;
+      cashflowItemRef?: string | undefined;
+      loanPart?: "principal" | "interest" | "fee" | undefined;
+      orgBankAccount?: string | undefined;
+      purposeText?: string | undefined;
+      comment?: string | undefined;
+      date?: string | undefined;
+      confirm: boolean;
+      settlementLines?: unknown;
+      otherItemRef?: unknown;
+      person?: unknown;
+      commission?: unknown;
+      targetBankAccount?: unknown;
+      personBankAccount?: unknown;
+    },
+  ) => {
+    const { settlementLines, otherItemRef, person, commission, targetBankAccount, personBankAccount } = a;
+    const loan = await bpLoanFields(conn, kind, operationKind, {
+      ...a,
+      foreign: { settlementLines, otherItemRef, person, commission, targetBankAccount, personBankAccount },
+    });
+    if (!loan) return undefined;
+    const set = await requireEntity(
+      conn,
+      WRITE_DOCUMENTS[kind],
+      kind === "bankIn"
+        ? "Документ «Поступление на расчётный счёт»"
+        : "Документ «Списание с расчётного счёта»",
+    );
+    const org = await resolveOrg(conn, a.organization);
+    return createOrPreview(
+      conn,
+      set,
+      clean({
+        Date: await docDate(conn, a.date),
+        Posted: false,
+        ВидОперации: operationKind,
+        Организация_Key: org.key,
+        СчетОрганизации_Key: await resolveOrgBankAccount(conn, org.key, a.orgBankAccount),
+        СуммаДокумента: a.amount,
+        НазначениеПлатежа: a.purposeText,
+        Комментарий: a.comment,
+        ...loan.fields,
+      }),
+      a.confirm,
+      loan.notes,
+      { keepSettlement: true, corrAccountGiven: true },
+    );
   };
 
   server.registerTool(
@@ -6336,6 +6455,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "курс укажите в 1С, иначе 1С проведёт оплату без проводок. " +
         "Бухгалтерия, operationKind=«ПрочееПоступление» — прочее поступление без договора: корреспондирующий счёт " +
         "corrAccount (напр. «91.01») обязателен, субконто — otherItemRef, counterpartyRef, contractRef, cashflowItemRef. " +
+        "Кредиты и займы: Бухгалтерия — ПолучениеКредита, ПолучениеЗайма, ВозвратЗаймаКонтрагентом с договором и " +
+        "corrAccount (67.01…); УТ, КА, ERP — ПоступлениеДенежныхСредствПоКредитам, …ПоЗаймамВыданным, …ПоДепозитам. " +
         "Бухгалтерия, эквайринг — operationKind=«ПоступленияОтПродажПоПлатежнымКартамИБанковскимКредитам»: банк-эквайрер (counterpartyRef), договор с ним (contractRef), amount — поступило на счёт, commission — комиссия банка (с corrAccount «91.02» и otherItemRef); проводки Дт 51 Кт 57.03 и Дт 91.02 Кт 57.03. " +
         "Банковский счёт организации берётся по названию или первый. dry-run/confirm.",
       inputSchema: z.object({
@@ -6449,6 +6570,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             );
           }
         }
+        const loan = await bpLoan(conn, "bankIn", operationKind, a);
+        if (loan) return loan;
         // Прочее поступление (проценты банка, возвраты, прочие доходы): без договора, счёт — corrAccount, строка
         // расшифровки — с суммой документа, как в документах рабочих баз БП 3.0 (Кт 91.01 со статьёй).
         if (operationKind === "ПрочееПоступление") {
@@ -6823,7 +6946,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "провести — post_document. Вид операции ОБЯЗАТЕЛЕН и не угадывается (напр. «ОплатаПоставщику», " +
         "«ПеречислениеНалога», «ПрочееСписание», «КомиссияБанка», «ПереводНаДругойСчет»; «ПеречислениеЗП» и «СнятиеНаличных» — отказ: их оформляют в 1С). " +
         "Перевод между своими счетами — operationKind «ПереводНаДругойСчет» и targetBankAccount (счёт-получатель той же организации, в той же валюте). " +
-        "Для оплаты поставщику с договором заполняется расшифровка: счёт расчётов — по настройке договора, источник виден в предпросмотре (обычно 60), сумма взаиморасчётов — для рублёвого договора. dry-run/confirm.",
+        "Для оплаты поставщику с договором заполняется расшифровка: счёт расчётов — по настройке договора, источник виден в предпросмотре (обычно 60), сумма взаиморасчётов — для рублёвого договора. Кредиты и займы (loanPart — долг или проценты): " +
+        "Бухгалтерия — ВозвратКредита, ВозвратЗайма, ВыдачаЗаймаКонтрагенту с corrAccount (67.01…); УТ, КА, ERP — " +
+        "ОплатаПоКредитам, ВыдачаЗаймов, ПеречислениеНаДепозиты. dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
@@ -6909,6 +7034,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ? WRITEOFF_REFUSED[operationKind]
           : undefined;
         if (refused) throw new InputError(`${refused} Ничего не записано.`);
+        const loan = await bpLoan(conn, "bankOut", operationKind, a);
+        if (loan) return loan;
         const acc = await accountableFields(
           a,
           (sets, label, query) => resolveCatalogItem(conn, sets, label, query),

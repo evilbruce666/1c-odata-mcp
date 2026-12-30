@@ -1,3 +1,4 @@
+import { LOAN_PARTS, LOAN_REGISTER, readLoanContracts, type LoanNature, type LoanPart } from "./loans.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -33,6 +34,8 @@ interface OpSpec {
   item?: "income" | "expense";
   /** Что ещё нужно операции. */
   needs?: ReadonlyArray<"person" | "fromCash" | "toBank" | "fromBank" | "counterparty" | "budget">;
+  /** Кредит, заём, депозит: характер договора и виды сумм; без видов — выдача или получение самой суммы. */
+  loan?: { nature: LoanNature; parts?: readonly LoanPart[] };
   /** Строка расшифровки: у перемещений денег её нет. */
   noRows?: boolean;
 }
@@ -56,12 +59,20 @@ export const MONEY_OPS: Record<MoneyKind, Record<string, OpSpec>> = {
     ПоступлениеДенежныхСредствСДругогоСчета: { needs: ["fromBank"], noRows: true },
     ПоступлениеДенежныхСредствИзКассыНаРасчетныйСчет: { needs: ["fromCash"], noRows: true },
     ПоступлениеОплатыПоПлатежнойКарте: { needs: ["counterparty"], noRows: true },
+    ПоступлениеДенежныхСредствПоКредитам: { loan: { nature: "КредитИлиЗайм" } },
+    ПоступлениеДенежныхСредствПоЗаймамВыданным: {
+      loan: { nature: "ЗаймВыданный", parts: ["principal", "interest"] },
+    },
+    ПоступлениеДенежныхСредствПоДепозитам: { loan: { nature: "Депозит", parts: ["principal", "interest"] } },
   },
   bankOut: {
     ОплатаПоставщику: { party: "supplier" },
     ПрочаяВыдачаДенежныхСредств: { item: "expense" },
     ВозвратОплатыКлиенту: { party: "refund" },
     ПеречислениеВБюджет: { needs: ["counterparty", "budget"] },
+    ОплатаПоКредитам: { loan: { nature: "КредитИлиЗайм", parts: ["principal", "interest", "fee"] } },
+    ВыдачаЗаймов: { loan: { nature: "ЗаймВыданный" } },
+    ПеречислениеНаДепозиты: { loan: { nature: "Депозит" } },
   },
   request: {
     ОплатаПоставщику: { party: "supplier" },
@@ -138,6 +149,8 @@ export interface MoneyInput {
   date?: string | undefined;
   comment?: string | undefined;
   /** Несколько строк расшифровки по документам расчётов (1.1). */
+  /** Операция по кредиту, займу, депозиту: что платится. */
+  loanPart?: LoanPart | undefined;
   settlementLines?:
     Array<{ contractRef?: string | undefined; basisRef?: string | undefined; amount: number }> | undefined;
 }
@@ -391,11 +404,45 @@ export async function createTradeMoney(
     Сумма: input.amount,
     ...(cf ? { СтатьяДвиженияДенежныхСредств_Key: cf } : {}),
   };
+  if (input.loanPart && !spec.loan)
+    refuse(`loanPart — только для операций по кредитам, займам и депозитам, а не «${input.operationKind}».`);
+  if (spec.loan) {
+    if (!input.contractRef)
+      refuse(
+        `Операция «${input.operationKind}»: укажите contractRef — договор кредита, займа или депозита (не обычный договор).`,
+      );
+    const { nature, parts } = spec.loan;
+    if (parts && !(input.loanPart && parts.includes(input.loanPart)))
+      refuse(
+        `Операция «${input.operationKind}»: укажите loanPart — ${parts.join(", ")} (основной долг, проценты${parts.includes("fee") ? ", комиссия" : ""}). ` +
+          "Платёж, где есть и долг, и проценты, — двумя документами. Коннектор вид суммы не угадывает.",
+      );
+    if (!parts && input.loanPart && input.loanPart !== "principal")
+      refuse(`Операция «${input.operationKind}» — всегда основной долг: loanPart не задавайте.`);
+    const [loan] = await readLoanContracts(conn, [input.contractRef!], { org, rub, nature });
+    if (input.counterpartyRef && refGuid(input.counterpartyRef).toLowerCase() !== loan!.counterparty)
+      refuse("Договор принадлежит другому контрагенту, не counterpartyRef.");
+    Object.assign(head, { Контрагент_Key: loan!.counterparty, Партнер_Key: loan!.partner });
+    Object.assign(row, {
+      Партнер_Key: loan!.partner,
+      ВалютаВзаиморасчетов_Key: rub,
+      СуммаВзаиморасчетов: input.amount,
+      ДоговорКредитаДепозита_Key: loan!.ref,
+      ...(parts ? { ТипСуммыКредитаДепозита: LOAN_PARTS[input.loanPart!] } : {}),
+    });
+    if (input.loanPart === "interest" || input.loanPart === "fee")
+      notes.push(
+        "Расход или доход по процентам и комиссии 1С отражает документом «Начисления по кредитам и депозитам»: " +
+          "коннектор его не создаёт, проверьте начисление в 1С.",
+      );
+  }
   // Контрагент и партнёр.
   const needsCp = spec.party || spec.needs?.includes("counterparty");
   if (needsCp && !input.counterpartyRef)
     refuse(`Операция «${input.operationKind}»: укажите counterpartyRef — контрагента.`);
-  if (input.counterpartyRef) {
+  if (spec.loan) {
+    // Контрагент и партнёр — из договора, заполнены выше.
+  } else if (input.counterpartyRef) {
     const cp = refGuid(input.counterpartyRef);
     head["Контрагент_Key"] = cp;
     const partner = await partnerOf(conn, cp);
@@ -543,6 +590,10 @@ const PARTY_REGISTER: Record<Party, { register: string; direction: "Receipt" | "
   refund: { register: "AccumulationRegister_РасчетыСКлиентами", direction: "Receipt" },
 };
 
+/** Расчёты по кредитам и займам: пришли деньги — расход регистра, ушли — приход, чей бы долг ни был. */
+const loanDirection = (kind: MoneyKind): "Receipt" | "Expense" =>
+  kind === "bankIn" || kind === "cashIn" ? "Expense" : "Receipt";
+
 export async function recordsOf(
   conn: Connection,
   register: string,
@@ -583,7 +634,11 @@ export async function verifyMoneyMovements(
     const spec = Object.hasOwn(MONEY_OPS[kind], opName) ? MONEY_OPS[kind][opName] : undefined;
     const main = MAIN_REGISTER[kind];
     // Заявка денег не двигает и расчётов не трогает (на копии — только «к выплате»).
-    const party = spec?.party && kind !== "request" ? PARTY_REGISTER[spec.party] : undefined;
+    const party = spec?.loan
+      ? { register: LOAN_REGISTER, direction: loanDirection(kind) }
+      : spec?.party && kind !== "request"
+        ? PARTY_REGISTER[spec.party]
+        : undefined;
     const registers = [main.register, ...(party ? [party.register] : [])];
     const found: Record<string, ODataEntity[]> = {};
     for (const r of [...new Set(registers)]) found[r] = await recordsOf(conn, r, entitySet, guid);

@@ -1,3 +1,4 @@
+import { LOAN_PART_NAMES, LOAN_PARTS, LOAN_ROWS, readLoanContracts, type LoanNature } from "./loans.js";
 import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -28,8 +29,18 @@ export const UNF_OPENING = "Document_ВводНачальныхОстатков"
 const UNF_SECTION = "РасчетыСПоставщикамиИПокупателями";
 const CONTRACTS = "Catalog_ДоговорыКонтрагентов";
 
-const BALANCES = ["customer_debt", "customer_advance", "supplier_debt", "supplier_advance"] as const;
-type Balance = (typeof BALANCES)[number];
+const PARTNER_BALANCES = ["customer_debt", "customer_advance", "supplier_debt", "supplier_advance"] as const;
+/** Остаток по договору кредита, займа, депозита → характер договора. */
+const LOAN_BALANCES = {
+  loan_debt: "КредитИлиЗайм",
+  loan_issued: "ЗаймВыданный",
+  deposit: "Депозит",
+} as const satisfies Record<string, LoanNature>;
+type LoanBalance = keyof typeof LOAN_BALANCES;
+const BALANCES = [...PARTNER_BALANCES, "loan_debt", "loan_issued", "deposit"] as const;
+type Balance = (typeof PARTNER_BALANCES)[number];
+const isLoan = (b: Balance | LoanBalance): b is LoanBalance => Object.hasOwn(LOAN_BALANCES, b);
+export const LOAN_OPENING = "ВводОстатковПоДоговорамКредитовИДепозитов";
 const OPERATION: Record<Balance, string> = {
   customer_debt: "ВводОстатковЗадолженностиКлиентов",
   customer_advance: "ВводОстатковАвансовКлиентов",
@@ -57,12 +68,18 @@ const lineSchema = z.object({
   dueDate: day("Срок оплаты долга YYYY-MM-DD (УТ, КА, ERP; по умолчанию — дата остатка)").optional(),
   documentNumber: z.string().trim().max(50).optional().describe("Номер исходного документа (УТ, КА, ERP)"),
   documentDate: day("Дата исходного документа YYYY-MM-DD (УТ, КА, ERP)").optional(),
+  loanPart: z
+    .enum(LOAN_PART_NAMES)
+    .optional()
+    .describe(
+      "Для loan_debt, loan_issued и deposit обязательно: principal — основной долг, interest — проценты, fee — комиссия",
+    ),
 });
 type Line = z.infer<typeof lineSchema>;
 
-export interface OpeningSettlementsInput {
+export interface OpeningSettlementsInput<B = Balance> {
   organization?: string | undefined;
-  balance: Balance;
+  balance: B;
   date: string;
   lines: Line[];
   allowRepeat?: boolean | undefined;
@@ -295,6 +312,78 @@ async function tradePayload(conn: Connection, a: OpeningSettlementsInput, org: s
   };
 }
 
+/** Остатки по кредитам, займам и депозитам: та же форма «Ввод остатков», своя таблица и свой справочник договоров. */
+async function loanPayload(conn: Connection, a: OpeningSettlementsInput<LoanBalance>, org: string) {
+  await requireEntity(conn, [TRADE_OPENING], "Документ «Ввод остатков»");
+  const props = new Set(
+    (await conn.getMetadata()).entities.get(TRADE_OPENING)?.properties.map((p) => p.name),
+  );
+  if (!props.has(LOAN_ROWS)) refuse("В «Вводе остатков» этой базы нет расчётов по кредитам и займам.");
+  const rub = await resolveDefaultCurrency(conn);
+  if (!rub) refuse("Рубль в справочнике «Валюты» не найден: валюта документа обязательна.");
+  const keyOf = (contract: unknown, part: unknown) => `${guid(contract)}|${guid(part)}`;
+  const seen = new Set<string>();
+  for (const [i, l] of a.lines.entries()) {
+    if (!l.loanPart) refuse(`${where(i)}: укажите loanPart — principal, interest или fee.`);
+    if (l.dueDate || l.documentNumber || l.documentDate)
+      refuse(`${where(i)}: dueDate, documentNumber и documentDate у кредита не задаются.`);
+    const key = keyOf(l.contractRef, LOAN_PARTS[l.loanPart!]);
+    if (seen.has(key)) refuse(`${where(i)}: тот же договор и вид суммы уже есть — сложите суммы.`);
+    seen.add(key);
+  }
+  const contracts = await readLoanContracts(
+    conn,
+    a.lines.map((l) => l.contractRef),
+    { org, rub, nature: LOAN_BALANCES[a.balance], where },
+  );
+  for (const [i, l] of a.lines.entries())
+    if (l.counterpartyRef && !same(l.counterpartyRef, contracts[i]!.counterparty))
+      refuse(`${where(i)}: договор принадлежит другому контрагенту.`);
+  const repeats = await findRepeats(
+    conn,
+    [
+      {
+        set: TRADE_OPENING,
+        filter: `ХозяйственнаяОперация eq '${LOAN_OPENING}'`,
+        table: LOAN_ROWS,
+        row: (r: ODataEntity) => keyOf(r["Договор_Key"], r["ТипСуммы"]),
+      },
+    ],
+    org,
+    seen,
+  );
+  const payload: Record<string, unknown> = {
+    Date: `${a.date}T12:00:00`,
+    Организация_Key: org,
+    Валюта_Key: rub,
+    ХозяйственнаяОперация: LOAN_OPENING,
+    ...Object.fromEntries(
+      ["ОтражатьВОперативномУчете", "ОтражатьВБУиНУ", "ОтражатьВУУ"]
+        .filter((f) => props.has(f))
+        .map((f) => [f, true]),
+    ),
+    ...(a.comment ? { Комментарий: a.comment } : {}),
+    [LOAN_ROWS]: a.lines.map((l, i) => ({
+      LineNumber: String(i + 1),
+      Партнер_Key: contracts[i]!.partner,
+      Контрагент_Key: contracts[i]!.counterparty,
+      Договор_Key: contracts[i]!.ref,
+      ТипСуммы: LOAN_PARTS[l.loanPart!],
+      Сумма: l.amount,
+      СуммаРегл: l.amount,
+      СуммаУпр: l.amount,
+    })),
+  };
+  return {
+    payload,
+    notes: [
+      ...repeatNote("Остаток по договору и виду суммы из строк", a.allowRepeat, repeats),
+      "Документ создаётся непроведённым; провести — write.document.post_document (сверяет движения по расчётам).",
+      "Бухгалтерских проводок при проведении в КА и ERP нет: их делает отражение документов в регламентированном учёте.",
+    ],
+  };
+}
+
 async function unfPayload(conn: Connection, a: OpeningSettlementsInput, org: string) {
   await requireEntity(conn, [UNF_OPENING], "Документ «Ввод начальных остатков»");
   if (a.lines.some((l) => l.dueDate || l.documentNumber || l.documentDate))
@@ -356,7 +445,7 @@ async function unfPayload(conn: Connection, a: OpeningSettlementsInput, org: str
 
 export async function createOpeningSettlements(
   conn: Connection,
-  a: OpeningSettlementsInput,
+  a: OpeningSettlementsInput<Balance | LoanBalance>,
   confirm: boolean,
 ): Promise<CallToolResult> {
   const unf = await unfRetail(conn);
@@ -365,7 +454,21 @@ export async function createOpeningSettlements(
       "Ввод остатков расчётов поддержан в УТ 11, КА 2, ERP 2, Рознице и УНФ. В Бухгалтерии остатки вводит «Помощник ввода остатков»: он заводит к каждой строке документ расчётов, без которого долг остаётся неполным.",
     );
   const org = await resolveOrgRef(conn, a.organization);
-  const { payload, notes } = unf ? await unfPayload(conn, a, org) : await tradePayload(conn, a, org);
+  const { balance } = a;
+  if (isLoan(balance)) {
+    if (unf)
+      refuse(
+        "Остатки по кредитам и займам в Рознице и УНФ коннектор не вводит: оформите «Ввод остатков» в 1С.",
+      );
+    const loan = await loanPayload(conn, { ...a, balance }, org);
+    return createCore(conn, TRADE_OPENING, loan.payload, confirm, loan.notes, () => undefined);
+  }
+  if (a.lines.some((l) => l.loanPart))
+    refuse("loanPart — только для остатков по кредитам, займам и депозитам.");
+  const partners = { ...a, balance };
+  const { payload, notes } = unf
+    ? await unfPayload(conn, partners, org)
+    : await tradePayload(conn, partners, org);
   return createCore(conn, unf ? UNF_OPENING : TRADE_OPENING, payload, confirm, notes, () => undefined);
 }
 
@@ -379,14 +482,17 @@ export function registerOpeningSettlementsTools(server: McpServer, ctx: ServerCo
         "Начальные остатки расчётов с контрагентами по договорам на дату — при старте новой базы. balance: " +
         "customer_debt — долг покупателя, customer_advance — его аванс, supplier_debt — наш долг поставщику, " +
         "supplier_advance — наш аванс; один вид — один документ. УТ, КА 2, ERP 2 — «Ввод остатков», только договоры с " +
-        "расчётами по договорам; Розница и УНФ — «Ввод начальных остатков», документы расчётов 1С создаёт сама. " +
+        "расчётами по договорам; там же loan_debt — наш долг по кредиту или займу, loan_issued — выданный заём, deposit — " +
+        "депозит (договор кредита, loanPart в строке). Розница и УНФ — «Ввод начальных остатков», документы расчётов 1С создаёт сама. " +
         "Чужой, помеченный или валютный договор и повторный ввод по тому же договору — отказ. Бухгалтерия не " +
         "поддержана. Обычный зачёт или перенос долга — create_debt_adjustment. Документ НЕПРОВЕДЁННЫЙ; провести — " +
         "post_document (сверка движений по расчётам). dry-run/confirm.",
       inputSchema: z.object({
         database: databaseField,
         organization: organizationField,
-        balance: z.enum(BALANCES).describe("Вид остатка: долг или аванс покупателя или поставщика"),
+        balance: z
+          .enum(BALANCES)
+          .describe("Вид остатка: долг или аванс покупателя или поставщика, кредит, заём, депозит"),
         date: day("Дата остатка YYYY-MM-DD, обычно последний день перед началом учёта"),
         lines: z.array(lineSchema).min(1).max(100).describe("Остатки по договорам"),
         allowRepeat: z

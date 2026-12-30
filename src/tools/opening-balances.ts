@@ -1,3 +1,4 @@
+import { LOAN_ROWS } from "./loans.js";
 import { traits } from "./traits.js";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -447,6 +448,7 @@ function checksOf(entitySet: string, operation: string): Check[] {
       "РасчетыСПартнерами",
       operation.endsWith("Поставщикам") ? "РасчетыСПоставщиками" : "РасчетыСКлиентами",
     ),
+    settlement(LOAN_ROWS, LOAN_ROWS),
     ...(operation === OWN_GOODS
       ? [
           {

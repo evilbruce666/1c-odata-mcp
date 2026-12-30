@@ -1,3 +1,4 @@
+import { LOAN_CONTRACTS } from "../tools/loans.js";
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { traitsOf, type ToolTraits } from "../tools/traits.js";
 import { collectGaps } from "../odata/gaps.js";
@@ -517,6 +518,7 @@ const TRADE_CATALOGS = new Set([
   "Catalog_ДоговорыКонтрагентов",
   "Catalog_СоглашенияСКлиентами",
   "Catalog_СоглашенияСПоставщиками",
+  LOAN_CONTRACTS,
   "Catalog_Номенклатура",
   "Catalog_ХарактеристикиНоменклатуры",
   DEALS,

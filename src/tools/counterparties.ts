@@ -1,3 +1,4 @@
+import { loanContractsOf } from "./loans.js";
 import { noteUnknownRef } from "../odata/known-ref.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -130,6 +131,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         "с Ref_Key (используйте его в get_counterparty и истории взаиморасчётов), полным наименованием " +
         "и ролями по видам договоров (roles: покупатель, поставщик, комитент…; contracts — число договоров) — " +
         "помогает выбрать из однофамильцев. " +
+        "Своё юрлицо здесь не ищите: оно задаётся параметром organization (read.system.list_organizations). " +
         "Пример: «найди контрагента Ромашка» или «контрагент с ИНН 7701234567».",
       inputSchema: z.object({
         database: databaseField,
@@ -215,6 +217,7 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
         "Договоры контрагента: номер, дата, вид (с покупателем, с поставщиком…), организация, валюта " +
         "взаиморасчётов, срок действия, закрыт ли. Ref_Key договора передавайте в contractRef инструментов записи. " +
         "Ref_Key контрагента — из find_counterparty. Помеченные на удаление — только с includeDeleted. " +
+        "Договоры кредитов, займов и депозитов УТ, КА и ERP — в loanContracts: это другой справочник. " +
         "Пример: «какие договоры у Ромашки», «договор поставки с ООО Вектор».",
       inputSchema: z.object({
         database: databaseField,
@@ -276,7 +279,8 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
           conn.behavior.pageSize,
           cap + 1,
         );
-        if (!fetched.length) await noteUnknownRef(conn, "counterparty", ref);
+        const loans = await loanContractsOf(conn, ref, { orgKey, includeDeleted });
+        if (!fetched.length && !loans.length) await noteUnknownRef(conn, "counterparty", ref);
         const truncated = fetched.length > cap;
         const rows = fetched.slice(0, cap);
         const refOf = (v: unknown) =>
@@ -328,7 +332,10 @@ export function registerCounterpartyTools(server: McpServer, ctx: ServerContext)
             deletionMark: r["DeletionMark"] === true ? true : undefined,
           };
         });
-        return ok(withTruncationNote(items, truncated, cap));
+        return ok({
+          ...withTruncationNote(items, truncated, cap),
+          ...(loans.length ? { loanContracts: loans } : {}),
+        });
       }),
   );
 
