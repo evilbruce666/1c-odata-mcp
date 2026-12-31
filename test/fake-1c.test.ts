@@ -129,7 +129,6 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
   "read.analytics.get_sales_report": {
     groupBy: ["department"],
     departments: [id],
-    includeSubdepartments: true,
   },
   "read.analytics.get_purchases_report": {
     groupBy: ["partner"],
@@ -137,6 +136,14 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     departments: [id],
     managers: [id],
     partners: [id],
+    // Одна ссылка в отборе и исключении — отказ, groups — вместо group, свёртка — только с itemGroup: sales-report.test.
+    excludeWarehouses: undefined,
+    excludeDepartments: undefined,
+    excludeManagers: undefined,
+    excludePartners: undefined,
+    group: undefined,
+    groups: undefined,
+    itemGroupLevel: undefined,
   },
   "read.catalog.list_items": { groups: undefined },
   // Механизм — явно: синтетические записи есть в обоих регистрах цен.

@@ -675,6 +675,18 @@ describe("get_purchases_report — закупки в разрезах (УТ)", (
     expect(fake.violations).toEqual([]);
   });
 
+  it("папка товаров и свёртка работают и в закупках", async () => {
+    // Синтетический справочник: одна папка в корне, товары закупок в ней не лежат — под отбор не подходит ничего.
+    const { call, fake } = await setup();
+    const all = await call({ groupBy: ["itemGroup"], itemGroupLevel: 1 });
+    expect(all.isError, all.text).toBeFalsy();
+    expect(all.structuredContent["amount"]).toBe(1000);
+    const folder = await call({ groupBy: ["item"], group: "Synthetic" });
+    expect(folder.isError, folder.text).toBeFalsy();
+    expect(folder.structuredContent).toMatchObject({ amount: 0, count: 0, itemGroup: { name: "Synthetic" } });
+    expect(fake.violations).toEqual([]);
+  });
+
   it("excludePartners — закупки, кроме поставщика; сумма исключённого — в метриках закупок", async () => {
     const { call } = await setup();
     const r = await call({ groupBy: ["item"], excludePartners: [S2] });
