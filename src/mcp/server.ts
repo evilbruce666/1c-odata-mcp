@@ -5,7 +5,9 @@ import { collectGaps } from "../odata/gaps.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerOrganizationWriteTools } from "../tools/organization-write.js";
+import { describeObject } from "../odata/publication.js";
 import { registerSetupCatalogTools } from "../tools/setup-catalogs.js";
+import { DELIVERY_POINTS, registerDeliveryTools } from "../tools/delivery.js";
 import { registerSupplierCatalogTools } from "../tools/supplier-catalogs.js";
 import { CORRECTION_SETS, registerCorrectionTools, tradeCorrectionSide } from "../tools/trade-correction.js";
 import { registerReconciliationActTools } from "../tools/reconciliation-act.js";
@@ -531,6 +533,7 @@ const TRADE_CATALOGS = new Set([
   "Catalog_Склады",
   "Catalog_Кассы",
   "Catalog_ВидыНоменклатуры",
+  DELIVERY_POINTS,
 ]);
 /** Справочники, у которых пометка и правка держатся на публикации самого справочника, без партнёров. */
 const SETUP_CATALOGS = new Set([
@@ -542,6 +545,7 @@ const SETUP_CATALOGS = new Set([
   "Catalog_Склады",
   "Catalog_Кассы",
   "Catalog_ВидыНоменклатуры",
+  DELIVERY_POINTS,
 ]);
 /** Общая правка справочника УТ. Сделки ведут свои инструменты: этапы и закрытие в них связаны. */
 const editableCatalog = (set: unknown): boolean => TRADE_CATALOGS.has(String(set)) && set !== DEALS;
@@ -715,6 +719,7 @@ const TRADE_WRITE: Record<string, TradeWrite> = {
   "write.catalog.create_warehouse": own("Catalog_Склады"),
   "write.catalog.create_cash_desk": own("Catalog_Кассы"),
   "write.catalog.create_nomenclature_kind": own("Catalog_ВидыНоменклатуры"),
+  "write.catalog.create_delivery_point": own(DELIVERY_POINTS),
   // Сделки (CRM): публикацию, вид сделки и этапы проверяет сам инструмент.
   // Отчёт комитенту: регистры и соглашение проверяет сам инструмент.
   "write.counterparty.create_reconciliation_act": { applies: () => true, ready: async () => true },
@@ -1041,7 +1046,7 @@ const TRADE_WRITE_HINT =
   "характеристики и номера ГТД (create_characteristic, create_customs_declaration), своя организация " +
   "(write.organization.create_organization, update_organization, create_bank_account, update_bank_account, " +
   "set_responsible_person), физлица, склады, кассы и виды номенклатуры (write.catalog.create_person, update_person, " +
-  "create_warehouse, create_cash_desk, create_nomenclature_kind), поля этих справочников (update_entity), взаимозачёт " +
+  "create_warehouse, create_cash_desk, create_nomenclature_kind, create_delivery_point), поля этих справочников (update_entity), взаимозачёт " +
   "(write.money.create_debt_adjustment), начальные остатки (create_opening_settlements, create_opening_stock, create_opening_cash), сделки CRM (write.crm.create_deal, update_deal, move_deal), " +
   "складские документы (write.warehouse.create_transfer, create_surplus, create_writeoff, create_inventory, create_assembly, create_requisition — внутреннее потребление), " +
   "деньги (write.money.create_cash_receipt, create_cash_payment, create_payment, create_bank_writeoff, " +
@@ -1178,6 +1183,16 @@ function refuseWriteWithoutAccounting(
         return fail(
           "Этот инструмент записи в 1С:Розница и Управление нашей фирмой пока не поддержан: справочники и документы " +
             `там устроены иначе, чем в Бухгалтерии и Управлении торговлей. Ничего не записано. ${UNF_WRITE_HINT}`,
+          "refused",
+        );
+      // Общему инструменту назвали объект, которого нет в списке: «только для Бухгалтерии» читалось как ошибка публикации
+      // или режима (#77, точки доставки в УТ 11.6).
+      const asked = write && typeof args.entitySet === "string" ? args.entitySet : undefined;
+      if ((ka || trade) && asked)
+        return fail(
+          `Этот инструмент не поддержан для объекта ${describeObject(asked)} в Управлении торговлей, КА и ERP. ` +
+            "Настройками и составом OData это не исправить: сделайте это в самой 1С или другим инструментом. " +
+            `Ничего не записано. ${TRADE_WRITE_HINT}`,
           "refused",
         );
       if (ka)
@@ -1536,6 +1551,7 @@ export function createServer(ctx: ServerContext): McpServer {
   registerSupplierCatalogTools(server, ctx);
   registerOrganizationWriteTools(server, ctx);
   registerSetupCatalogTools(server, ctx);
+  registerDeliveryTools(server, ctx);
   registerDebtAdjustmentTools(server, ctx);
   registerOpeningSettlementsTools(server, ctx);
   registerOpeningBalancesTools(server, ctx);

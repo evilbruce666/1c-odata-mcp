@@ -71,6 +71,19 @@ function phoneRow(text: string): Row {
   };
 }
 
+/** Адрес свободной строкой: по классификатору его раскладывает 1С, если открыть и подтвердить. */
+export const freeAddress = (text: string): Row => ({
+  Страна: "РОССИЯ",
+  Значение: JSON.stringify({
+    version: 4,
+    value: text,
+    type: "Адрес",
+    country: "РОССИЯ",
+    addressType: "ВСвободнойФорме",
+    countryCode: "643",
+  }),
+});
+
 function valueOf(type: ContactType, text: string): Row {
   if (type === "Телефон") return phoneRow(text);
   if (type === "АдресЭлектроннойПочты")
@@ -79,18 +92,7 @@ function valueOf(type: ContactType, text: string): Row {
       ДоменноеИмяСервера: text.split("@")[1] ?? "",
       Значение: JSON.stringify({ version: 4, value: text, type }),
     };
-  // Адрес — свободной формой: по классификатору его раскладывает 1С, если открыть и подтвердить.
-  return {
-    Страна: "РОССИЯ",
-    Значение: JSON.stringify({
-      version: 4,
-      value: text,
-      type,
-      country: "РОССИЯ",
-      addressType: "ВСвободнойФорме",
-      countryCode: "643",
-    }),
-  };
+  return freeAddress(text);
 }
 
 function check(slot: ContactSlot, text: string): string | undefined {

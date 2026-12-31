@@ -1,3 +1,4 @@
+import { DELIVERY_POINTS, POINT_FIXED, POINT_FIXED_REFUSAL, deliveryField } from "./delivery.js";
 import {
   bpLoanFields,
   createLoanContract,
@@ -2088,6 +2089,7 @@ const OWN_CATALOGS = new Set([
   "Catalog_Склады",
   "Catalog_Кассы",
   "Catalog_ВидыНоменклатуры",
+  DELIVERY_POINTS,
 ]);
 /** После этих объектов инструмент пишет ещё и связанные: сам объект в 1С не значит, что операция закончена. */
 const WITH_LINKED_RECORDS = new Set([
@@ -2123,6 +2125,7 @@ async function ownCatalogRefusal(
     ("Owner_Key" in fields || "Predefined" in fields || "IsFolder" in fields)
   )
     return "Владельца, признак группы и предопределённого элемента у справочника не меняют: создайте новый элемент. Ничего не записано.";
+  if (entitySet === DELIVERY_POINTS && POINT_FIXED.some((f) => f in fields)) return POINT_FIXED_REFUSAL;
   const rule = CHECKED_FIELDS[entitySet];
   const hit = rule?.[0].filter((f) => f in fields) ?? [];
   return rule && hit.length
@@ -3179,6 +3182,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     const used = [
       ...Object.keys(tradeSalesFields),
       "dealRef",
+      "delivery",
       "status",
       "incomingNumber",
       "baseDocumentEntity",
@@ -3356,6 +3360,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       operationCode: s("operationCode"),
       date: s("date"),
       comment: s("comment"),
+      delivery: a["delivery"] as SalesInput["delivery"],
     };
     return createTradeSales(conn, kind, input, a.confirm);
   };
@@ -4764,7 +4769,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Документ НЕПРОВЕДЁННЫЙ; провести — вручную в 1С или post_document (тогда 1С сформирует проводки Дт 62 Кт 90, Дт 90 Кт 41 и др.; счёт расчётов — по настройке договора, источник виден в предпросмотре). " +
         "Позиции могут нести content (Содержание строки — печатается в УПД) и свои счета доходов/расходов. " +
         "По умолчанию dry-run; создание — при confirm=true. Контрагент — покупатель, договор — вида «СПокупателем».",
-      inputSchema: z.object(shipmentDocInput),
+      inputSchema: z.object({ ...shipmentDocInput, delivery: deliveryField }),
       outputSchema: createResultSchema,
     },
     ({
@@ -5022,6 +5027,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             .describe("Статус заказа (значение 1С, напр. КОбеспечению, НеСогласован)"),
           ...(kind === "customerOrder"
             ? {
+                delivery: deliveryField,
                 dealRef: z
                   .string()
                   .optional()

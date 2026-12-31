@@ -226,7 +226,7 @@ describe("create_nomenclature в Управлении торговлей", () =>
       "write.entity.create_folder",
     );
     expect(cp.isError).toBe(true);
-    expect(cp.text).toContain("только для Бухгалтерии");
+    expect(cp.text).toContain("не поддержан для объекта");
     expect(s.posts).toEqual([]);
   });
 

@@ -240,7 +240,7 @@ describe("create_counterparty в Управлении торговлей", () =>
         "write.entity.mark_for_deletion",
       );
       expect(other.isError).toBe(true);
-      expect(other.text).toContain("только для Бухгалтерии");
+      expect(other.text).toContain("не поддержан для объекта");
       expect(s.fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
     },
   );

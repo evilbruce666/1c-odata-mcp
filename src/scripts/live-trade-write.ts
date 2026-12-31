@@ -606,6 +606,41 @@ async function main(): Promise<number> {
         "write.warehouse.create_return_from_customer",
         { ...party, ...vat, contractRef: ctrClient, warehouse, basisRef: shipment, lines: L(1, 100) },
       );
+    // Доставка 2.5: только если точки доставки опубликованы. Зону заводят в 1С; нет её — планирование отдельным документом.
+    if ((await conn.available()).has("Catalog_ТочкиДоставки")) {
+      const zone = await find("Catalog_ЗоныДоставки", "ZZ-TEST зона").catch(() => undefined);
+      const place = (name: string, owner: Json) =>
+        ensure(name, "Catalog_ТочкиДоставки", name, "write.catalog.create_delivery_point", {
+          ...owner,
+          name,
+          address: `г. Тестовый, ${name}`,
+          ...(zone ? { zone } : {}),
+        });
+      const point = await place("ZZ-TEST live точка клиента", { counterpartyRef: cp });
+      const depot = await place("ZZ-TEST live точка склада", { warehouse });
+      if (point && depot)
+        for (const [label, set, tool] of [
+          ["заказ с доставкой", "Document_ЗаказКлиента", "write.sales.create_customer_order"],
+          ["реализация с доставкой", "Document_РеализацияТоваровУслуг", "write.sales.create_shipment"],
+        ] as const) {
+          // Точку склада задаёт основная или единственная: у склада с несколькими без основной 1С документ не проведёт.
+          const ref = await doc(label, set, tool, {
+            ...party,
+            ...vat,
+            contractRef: ctrClient,
+            warehouse,
+            lines: L(1, 100),
+            delivery: { pointRef: point, planning: zone ? "document" : "separate" },
+          });
+          if (!ref) continue;
+          const saved = await conn.client.getEntity(`${set}(guid'${ref}')?$format=json`);
+          check(
+            `${label}: точка и адрес записаны`,
+            saved["ТочкаДоставки_Key"] === point && !!saved["АдресДоставки"],
+            String(saved["СпособДоставки25"]),
+          );
+        }
+    }
     if (arg("expense-item"))
       await doc("списание недостач", "Document_СписаниеНедостачТоваров", "write.warehouse.create_writeoff", {
         organization: orgName,

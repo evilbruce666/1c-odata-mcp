@@ -708,7 +708,7 @@ describe("складские документы в Управлении торг
       post: true,
     });
     expect(other.isError).toBe(true);
-    expect(other.text).toContain("только для Бухгалтерии");
+    expect(other.text).toContain("не поддержан для объекта");
   });
 });
 

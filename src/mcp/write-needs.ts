@@ -10,6 +10,7 @@ import {
   UNF_PRICES,
   type MechanismSchema,
 } from "../odata/pricing.js";
+import { DELIVERY_OFF, DELIVERY_POINTS } from "../tools/delivery.js";
 import { TRADE_REPORT } from "../tools/commission.js";
 import { TRADE_ADVANCE } from "../tools/trade-advance.js";
 import { CORRECTION_SETS } from "../tools/trade-correction.js";
@@ -176,7 +177,9 @@ export async function gapRefusal(
       kind: "not_published",
       text:
         `${publicationHelp(missing)}\nЕсли объекта нет в списке «Состава», включите его функцию в настройках 1С и ` +
-        "откройте «Состав» заново. Ничего не записано.",
+        "откройте «Состав» заново. " +
+        (gaps.missing.some((n) => n.sets.includes(DELIVERY_POINTS)) ? `${DELIVERY_OFF} ` : "") +
+        "Ничего не записано.",
     };
   }
   if (!gaps.fields.length) return undefined;

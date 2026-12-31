@@ -12,6 +12,7 @@ import { tradeWriting } from "../odata/configuration.js";
 import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 import { dealForDocument } from "./deals.js";
+import { deliveryHead, type DeliveryInput } from "./delivery.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
 import {
@@ -256,6 +257,8 @@ export interface SalesInput {
   operationCode?: string | undefined;
   date?: string | undefined;
   comment?: string | undefined;
+  /** Заказ клиента и реализация: доставка (delivery.ts). */
+  delivery?: DeliveryInput | undefined;
 }
 
 const AGREEMENTS: Record<"client" | "supplier", string> = {
@@ -314,6 +317,8 @@ interface OrderToShip {
   deal: string | undefined;
   /** «Заказ как счёт»: 1С не требует, чтобы строки были «к отгрузке». */
   asInvoice: boolean;
+  /** В заказе указана доставка: в реализацию её переносит пользователь. */
+  delivery?: boolean;
   rows: Row[];
 }
 
@@ -346,6 +351,7 @@ const orderOf = (orderRef: string, doc: Row): OrderToShip => {
     settlement: String(doc["ПорядокРасчетов"] ?? "") || undefined,
     deal: refOrEmpty(doc["Сделка_Key"]) || undefined,
     asInvoice: doc["ЭтоЗаказКакСчет"] === true,
+    delivery: doc["ТребуетсяДоставка"] === true,
     rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
   };
 };
@@ -729,6 +735,19 @@ export async function createTradeSales(
         "Дата отгрузки (shipDate) не указана: строки заказа не «к отгрузке», и реализация по нему заказ не закроет.",
       );
   }
+  if (input.delivery && (kind === "customerOrder" || kind === "shipment")) {
+    if (!goods) refuse("delivery — только для товаров: услуги не доставляют.");
+    const delivery = await deliveryHead(conn, set, input.delivery, {
+      partner: partner!,
+      agreement: head["Соглашение_Key"] ? String(head["Соглашение_Key"]) : undefined,
+      warehouse: input.warehouse!,
+    });
+    Object.assign(head, delivery.head);
+    notes.push(...delivery.notes);
+  } else if (order?.delivery)
+    notes.push(
+      "В заказе клиента указана доставка, в реализацию она сама не переносится: передайте delivery.",
+    );
   if (kind === "supplierOrder") {
     head["Статус"] = input.status ?? "НеСогласован";
     if (input.arrivalDate) {

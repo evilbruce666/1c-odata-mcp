@@ -59,6 +59,7 @@
   "write.catalog.create_cash_desk": 0,
   "write.catalog.create_characteristic": 0,
   "write.catalog.create_contract": 2,
+  "write.catalog.create_delivery_point": 0,
   "write.catalog.create_customs_declaration": 1,
   "write.catalog.create_nomenclature": 0,
   "write.catalog.create_nomenclature_kind": 0,

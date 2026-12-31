@@ -138,7 +138,7 @@ describe("запись в КА", () => {
     const { fake, call } = base();
     const r = await call(name, args);
     expect(r.isError).toBe(true);
-    expect(r.text).toContain("Комплексная автоматизация 2 или ERP 2");
+    expect(r.text).toContain("не поддержан для объекта");
     expect(writes(fake)).toEqual([]);
   });
 

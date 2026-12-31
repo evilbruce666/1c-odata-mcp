@@ -237,6 +237,7 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
     bankDetails: undefined,
   },
   "write.catalog.create_cash_desk": { organization: id, name: "Тест" },
+  "write.catalog.create_delivery_point": { counterpartyRef: id, address: "Тест" },
   "write.organization.set_responsible_person": {
     organization: id,
     role: "director",
@@ -376,6 +377,7 @@ const EXPECTED_ERRORS: Record<string, string> = {
   "write.catalog.create_warehouse": "Здесь заведите элемент в 1С",
   "write.catalog.create_cash_desk": "Здесь заведите элемент в 1С",
   "write.catalog.create_nomenclature_kind": "Здесь заведите элемент в 1С",
+  "write.catalog.create_delivery_point": "Точки доставки есть только в Управлении торговлей",
   "write.catalog.create_person": "уже есть",
   "write.catalog.update_person": "уже есть",
   // Снимок Бухгалтерии: характеристик там нет — отказ с заменой.
@@ -590,6 +592,7 @@ const TRADE_WRITE_TOOLS = new Set([
   "write.catalog.create_warehouse",
   "write.catalog.create_cash_desk",
   "write.catalog.create_nomenclature_kind",
+  "write.catalog.create_delivery_point",
   "write.organization.create_organization",
   "write.organization.update_organization",
   "write.organization.create_bank_account",
@@ -679,7 +682,8 @@ describe("запись на снимке схемы УТ 11 отказывает
     const r = await registered.handler(args, {});
     const text = (r.content ?? []).map((c) => c.text ?? "").join("");
     expect(r.isError, `${name}: ${text.slice(0, 160)}`).toBe(true);
-    expect(text).toContain("только для Бухгалтерии");
+    // Инструмент в УТ есть, а объект не поддержан — отказ называет объект; остальным инструментам в УТ делать нечего.
+    expect(text).toMatch(/только для Бухгалтерии|не поддержан для объекта/);
     expect(fake.requests.filter((q) => q.method !== "GET")).toEqual([]);
   });
 });
@@ -714,7 +718,8 @@ describe("запись цен в УТ: допуск только для доку
     expect(allowed.text).not.toContain("только для Бухгалтерии");
     const other = await call(name, { ...args, entitySet: "Document_ОтчетОРозничныхПродажах" });
     expect(other.r.isError).toBe(true);
-    expect(other.text).toContain("только для Бухгалтерии");
+    expect(other.text).toContain("Document_ОтчетОРозничныхПродажах");
+    expect(other.text).toContain("не поддержан для объекта");
     expect(other.text).toContain("write.pricing.create_price_setting");
     expect([...allowed.fake.requests, ...other.fake.requests].filter((q) => q.method !== "GET")).toEqual([]);
   });

@@ -38,6 +38,7 @@ const ARGS: Record<string, Record<string, unknown>> = {
   "write.catalog.create_warehouse": { name: "Synthetic" },
   "write.catalog.create_cash_desk": { organization: id, name: "Synthetic" },
   "write.catalog.create_nomenclature_kind": { name: "Synthetic", type: "goods" },
+  "write.catalog.create_delivery_point": { counterpartyRef: id, address: "Synthetic" },
   "write.organization.create_organization": { type: "legal", name: "Synthetic", inn: "0000000019" },
   "write.organization.create_bank_account": { organization: id, accountNumber: "1", bik: "1" },
   "write.organization.set_responsible_person": {
@@ -190,6 +191,8 @@ const OWN_RECONCILE = new Set([
   "write.catalog.create_warehouse",
   "write.catalog.create_cash_desk",
   "write.catalog.create_nomenclature_kind",
+  // Повтор подтверждения — test/delivery.test.ts.
+  "write.catalog.create_delivery_point",
   "write.organization.create_organization",
   "write.organization.create_bank_account",
   "write.organization.set_responsible_person",
