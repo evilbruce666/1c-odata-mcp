@@ -108,8 +108,9 @@ function data(counter: { balance: number; turnovers: number; wholeCatalog: numbe
       return balance;
     }
     if (q.fn === "Turnovers") {
-      // Свёрнутая проба себестоимости (без $expand) — не построчное чтение.
-      if (q.params.has("$expand")) counter.turnovers++;
+      // Свёрнутая проба себестоимости (без $expand) — не построчное чтение; чтения за один день — проверка себестоимости.
+      const day = (k: string) => String(q.args[k]).slice(9, 19);
+      if (q.params.has("$expand") && day("StartPeriod") !== day("EndPeriod")) counter.turnovers++;
       return SALES;
     }
     if (q.base === "Document_ОтчетОРозничныхПродажах") return [];

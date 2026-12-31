@@ -96,7 +96,14 @@ interface ItemSalesRead {
   withManager?: boolean;
   /** Подразделение строки (измерение регистра) — так же. */
   withDepartment?: boolean;
+  /** Есть ли в базе труд и накладные, если это уже видно по прошлому чтению (productionIn): без вопроса к 1С. */
+  production?: boolean;
 }
+
+/** Строки прочитаны с трудом и накладными — значит, они в базе есть. */
+export const productionIn = (rows: readonly ODataEntity[]): boolean =>
+  rows.some((r) => allCostFields(["withVat", "exVat"], "Turnover").some((f) => f in r && !BASE_COST.has(f)));
+const BASE_COST = new Set([...baseCostFields("withVat", "Turnover"), ...baseCostFields("exVat", "Turnover")]);
 
 /**
  * Розница 3.0 и УНФ: продажи — регистр «Продажи» (отчёты о розничных продажах после закрытия смены, расходные
@@ -175,7 +182,8 @@ async function readUnfSales(
   }));
 }
 
-async function readItemSalesFresh(
+/** Чтение мимо кэша страниц: он держит всего несколько выборок, и дни проверки вытеснили бы из него сам отчёт. */
+export async function readItemSalesFresh(
   conn: Connection,
   {
     from,
@@ -185,18 +193,21 @@ async function readItemSalesFresh(
     withBuyer = false,
     withManager = false,
     withDepartment = false,
+    production,
   }: ItemSalesRead,
 ): Promise<ODataEntity[]> {
   if (await unfRetail(conn))
     return readUnfSales(conn, { from, to, warehouses, withBuyer, withManager, withDepartment });
   const register = await requireEntity(conn, [SALES_REGISTER], SALES_LABEL);
-  const whole = await hasProductionCost(
-    conn,
-    register,
-    turnoversPath(register, from, to, undefined, ["ХозяйственнаяОперация"]),
-    ["withVat", "exVat"],
-    "Turnover",
-  );
+  const whole =
+    production ??
+    (await hasProductionCost(
+      conn,
+      register,
+      turnoversPath(register, from, to, undefined, ["ХозяйственнаяОперация"]),
+      ["withVat", "exVat"],
+      "Turnover",
+    ));
   const extra = [
     ...(withBuyer ? PARTNER_SELECT : []),
     ...(withManager ? ["Менеджер_Key"] : []),

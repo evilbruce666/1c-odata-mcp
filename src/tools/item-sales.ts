@@ -5,6 +5,7 @@ import type { Connection } from "../context.js";
 import { unfRetail } from "../odata/configuration.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { USERS } from "../odata/users.js";
+import { uncostedForAnswer } from "../odata/uncosted-sales.js";
 import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
 /** Подразделение строки продаж: в УТ — структура предприятия. */
 const DEPARTMENT_SETS = [
@@ -39,6 +40,8 @@ import {
   lastRetailReports,
   unfEmployeeUsers,
   ownBuyers,
+  productionIn,
+  readItemSalesFresh,
   readItemSales,
   toSalesRows,
   type SalesLine,
@@ -85,7 +88,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         "один вызов (итоги каждой в byGroup, у позиции matchedGroupRef), query — часть названия или " +
         "артикул. managers — только продажи этих менеджеров (Ref_Key пользователей 1С, read.catalog.list_users); byManager=true — итоги по менеджерам в byManager; departments и byDepartment — то же по подразделениям. groupBy=warehouse — по складам. excludeOwnOrganizations=true — без продаж своим организациям: в УТ это " +
         "обычная продажа клиенту, и покупатель узнаётся по ИНН, совпавшему с ИНН организации базы; исключённые штуки и " +
-        "выручка и все контрагенты, признанные своими по ИНН, — в excludedOwnOrganizations (организация без ИНН так не узнаётся, их число там же). cost и margin — себестоимость и валовая прибыль (выручка минус себестоимость), marginExVat — без НДС (в Рознице нет: поле регистра заполнено не везде); у позиции и во всех итогах; до расчёта себестоимости за месяц — предварительная, дату расчёта называет note. revenue и revenueExVat — выручка с НДС и без НДС, нетто (возвраты и сторно " +
+        "выручка и все контрагенты, признанные своими по ИНН, — в excludedOwnOrganizations (организация без ИНН так не узнаётся, их число там же). cost и margin — себестоимость и валовая прибыль (выручка минус себестоимость), marginExVat — без НДС (в Рознице нет: поле регистра заполнено не везде); у позиции и во всех итогах; до расчёта себестоимости за месяц — предварительная, дату расчёта называет note. uncostedSales — в УТ, КА и ERP: с какого дня у проданных товаров ещё нет себестоимости и какая выручка из-за этого целиком попала в маржу. revenue и revenueExVat — выручка с НДС и без НДС, нетто (возвраты и сторно " +
         "вычитаются), в валюте управленческого учёта базы (обычно рубли): розница с комиссионным товаром сверена с отчётами " +
         "о розничных продажах до рубля. count — всего позиций; длинный список " +
         "читайте с offset=nextOffset, пока он есть: следующие страницы в течение минуты берут строки первой, регистр " +
@@ -204,15 +207,14 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
           return rest;
         };
         const warehouseSet = resolveEntity(SALES_WAREHOUSE_SETS, await conn.available());
-        const raw = await readItemSales(conn, {
-          from,
-          to,
+        const scopeOfRead = {
           warehouses: filter?.map((w) => w.ref),
           warehouseSet,
           withBuyer: excludeOwnOrganizations,
           withManager: byManager || !!managers?.length,
           withDepartment: byDepartment || !!departments?.length,
-        });
+        };
+        const raw = await readItemSales(conn, { from, to, ...scopeOfRead });
         const nomSet = await nomenclatureSet(conn);
         // Отбор по товару — по строкам до свёртки: из них же считаются итоги по операциям.
         const wanted = managers?.length
@@ -233,11 +235,10 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
         if (staff)
           for (const r of converted)
             if (r.managerRef) r.managerRef = staff.users.get(r.managerRef.toLowerCase()) ?? r.managerRef;
-        const salesRows = converted.filter(
-          (r) =>
-            (!wanted || (!!r.managerRef && wanted.has(r.managerRef.toLowerCase()))) &&
-            (!wantedDeps || (!!r.departmentRef && wantedDeps.has(r.departmentRef.toLowerCase()))),
-        );
+        const inScope = (r: SalesRow) =>
+          (!wanted || (!!r.managerRef && wanted.has(r.managerRef.toLowerCase()))) &&
+          (!wantedDeps || (!!r.departmentRef && wantedDeps.has(r.departmentRef.toLowerCase())));
+        const salesRows = converted.filter(inScope);
         const sel = await selectByItem(conn, nomSet, salesRows, {
           group,
           groups: groupList,
@@ -395,6 +396,34 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
           );
         const preliminary = first && !unf ? await preliminaryCloseNote(conn, from, to) : undefined;
         if (preliminary) notes.push(preliminary);
+        // Продажи последних дней без себестоимости — та же проверка, что в get_sales_report, со всеми отборами вызова.
+        let uncosted: Record<string, unknown> | undefined;
+        if (first && !unf && kept.some((r) => r.revenueCents > 0)) {
+          // Товары отбора уже найдены за весь период: справочник ради каждого дня не перечитывается.
+          const selected = new Set(kept.flatMap((r) => r.itemRef ?? []));
+          const production = productionIn(raw);
+          const check = await uncostedForAnswer(conn, {
+            from,
+            to,
+            wholeCents: kept.reduce((t, r) => t + r.revenueCents, 0),
+            spentMs: Date.now() - t0,
+            readDay: async (day) =>
+              toSalesRows(
+                await readItemSalesFresh(conn, { from: day, to: day, ...scopeOfRead, production }),
+                SALES_WAREHOUSE_SETS,
+              )
+                .filter(
+                  (r) =>
+                    inScope(r) &&
+                    !!r.itemRef &&
+                    selected.has(r.itemRef) &&
+                    !(own && isOwnBuyer(r, own, orgSet)),
+                )
+                .map((r) => ({ ...r, item: r.itemRef })),
+          });
+          uncosted = check.field;
+          notes.push(...check.notes);
+        }
         if (!charSet && page.some((l) => l.characteristicRef)) {
           notes.push(
             "Справочник характеристик не опубликован в OData: у строк с характеристикой только characteristicRef.",
@@ -645,6 +674,7 @@ export function registerItemSalesTools(server: McpServer, ctx: ServerContext): v
                 },
               }
             : {}),
+          ...(uncosted ? { uncostedSales: uncosted } : {}),
           totalQuantity: total(kept, (q) => q),
           sold: total(kept, (q) => Math.max(q, 0)),
           returns: total(kept, (q) => Math.max(-q, 0)),

@@ -117,6 +117,8 @@ function data(seen: FakeQuery[], reports = REPORTS, sales = SALES) {
     }
     if (q.base === "Catalog_Номенклатура") {
       if (filter.includes("IsFolder eq true")) return GROUPS;
+      // Услуги справочника: «Настройка телефона».
+      if (filter.includes("ТипНоменклатуры")) return ITEMS.filter((i) => i.Ref_Key === I(4));
       const refs = new Set(guidsIn(filter));
       if (filter.includes("Parent_Key eq")) return ITEMS.filter((i) => refs.has(i.Parent_Key.toLowerCase()));
       if (filter.includes("Ref_Key eq"))
@@ -444,6 +446,14 @@ describe("get_sales_register: без продаж своим организац�
       organizationsWithoutInn: 1,
     });
     expect(s.revenue + s.excludedOwnOrganizations.revenue).toBeCloseTo(base.revenue, 2);
+    // Проверка себестоимости — без тех же покупателей: у строк её нет, и сумма меньше ровно на исключённое.
+    const uncosted = async (excludeOwnOrganizations: boolean) =>
+      (
+        (await call({ from: "2026-10-31", excludeOwnOrganizations })).structuredContent as Sales & {
+          uncostedSales: { revenue: number };
+        }
+      ).uncostedSales.revenue;
+    expect((await uncosted(false)) - (await uncosted(true))).toBeCloseTo(300.3, 2);
     const ex = s.excludedOwnOrganizations;
     expect((s as unknown as { revenueExVat: number }).revenueExVat + ex.revenueExVat).toBeCloseTo(
       (base as unknown as { revenueExVat: number }).revenueExVat,
@@ -671,5 +681,79 @@ describe("1.1: маржа — себестоимость и валовая пр�
     expect(
       seen.find((q) => q.fn === "Turnovers" && q.params.has("$expand"))!.params.get("$select"),
     ).toContain("СтоимостьБезНДСTurnover");
+  });
+});
+
+describe("продажи без себестоимости в конце периода — как в get_sales_report", () => {
+  const cost = (r: ReturnType<typeof sale>, c: number) => ({ ...r, СтоимостьTurnover: c });
+  const M = uuid("7", 1);
+  // 30-е рассчитано, 31-е — нет. Услуга I(4) без себестоимости всегда.
+  const DAY30 = [
+    cost(sale(I(1), W(1), "РеализацияВРозницу", 5), 300),
+    sale(I(4), null, "РеализацияКлиенту", 1),
+  ];
+  const DAY31 = [
+    { ...sale(I(1), W(1), "РеализацияВРозницу", 2), Менеджер_Key: M },
+    sale(I(3), W(4), "РеализацияКлиенту", 1),
+    sale(I(4), null, "РеализацияКлиенту", 1),
+  ];
+  async function run(args: object, fail = false) {
+    const seen: FakeQuery[] = [];
+    const base = data(seen);
+    const fake = fake1C(
+      { READ_ONLY: "true" },
+      {
+        schema: "ut11",
+        data: (q) => {
+          if (
+            q.base === "Catalog_Номенклатура" &&
+            String(q.params.get("$filter")).includes("ТипНоменклатуры")
+          ) {
+            if (fail) throw new Error("сбой справочника");
+            return [{ Ref_Key: I(4) }];
+          }
+          if (q.fn !== "Turnovers") return base(q);
+          seen.push(q);
+          const day = (k: string) => String(q.args[k]).slice(9, 19);
+          const rows = [
+            ...(day("StartPeriod") <= "2026-10-30" ? DAY30 : []),
+            ...(day("EndPeriod") >= "2026-10-31" ? DAY31 : []),
+          ];
+          const allowed = q.args["Condition"] ? new Set(guidsIn(q.args["Condition"])) : undefined;
+          return allowed ? rows.filter((r) => allowed.has(String(r.Склад).toLowerCase())) : rows;
+        },
+      },
+    );
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const r = (await client.callTool({
+      name: "read.analytics.get_sales_register",
+      arguments: { from: "2026-10-01", to: "2026-10-31", ...args },
+    })) as { isError?: boolean; structuredContent: Record<string, unknown>; content: { text: string }[] };
+    expect(r.isError, r.content[0]?.text).toBeFalsy();
+    expect(fake.violations).toEqual([]);
+    return { u: r.structuredContent["uncostedSales"], note: String(r.structuredContent["note"]), seen };
+  }
+
+  it("день, сумма и доля; склад, менеджер, папка и поиск действуют и на проверку", async () => {
+    const all = await run({});
+    expect(all.u).toMatchObject({ from: "2026-10-31", revenue: 300.3, sharePercent: 100, complete: true });
+    expect(all.note).toContain("маржа завышена. С 2026-10-31");
+    expect((await run({ warehouses: [W(4)] })).u).toMatchObject({ revenue: 100.1 });
+    expect((await run({ managers: [M] })).u).toMatchObject({ revenue: 200.2 });
+    expect((await run({ group: "Аксессуары" })).u).toMatchObject({ revenue: 100.1 });
+    expect((await run({ query: "Тест 11" })).u).toMatchObject({ revenue: 200.2 });
+  });
+
+  it("рассчитанный период и отбор из одних услуг — без предупреждения; сбой проверки назван", async () => {
+    expect((await run({ to: "2026-10-30" })).u).toBeUndefined();
+    const services = await run({ query: "Настройка", from: "2026-10-30" });
+    expect(services.u).toBeUndefined();
+    expect(services.note).not.toContain("завышена");
+    const failed = await run({}, true);
+    expect(failed.u).toBeUndefined();
+    expect(failed.note).toContain("Не удалось проверить");
   });
 });

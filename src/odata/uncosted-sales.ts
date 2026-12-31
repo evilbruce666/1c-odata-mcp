@@ -3,7 +3,6 @@ import { fetchAllForAggregation } from "./aggregate.js";
 import { callAbortError, callResponseLimit, callSignal, withToolCall } from "./call-context.js";
 import { nomenclatureSet } from "./inventory.js";
 import { and, cmp, or } from "./query.js";
-import { readTradeReport, type TradeFilter } from "./sales-report.js";
 import { localToday } from "./settlements-aging.js";
 
 /**
@@ -74,6 +73,15 @@ async function serviceRefs(conn: Connection): Promise<Set<string>> {
   return new Set(rows.map((r) => String(r["Ref_Key"]).toLowerCase()));
 }
 
+/** Продажи одного дня с отборами вызвавшего инструмента: товар, выручка и себестоимость. */
+export type ReadDay = (day: string) => Promise<
+  ReadonlyArray<{
+    item?: string | undefined;
+    revenueCents: number;
+    costCents?: number | undefined;
+  }>
+>;
+
 /** found — хвост без себестоимости; stopped — почему проверка не дошла до рассчитанного дня или начала периода. */
 export interface UncostedCheck {
   found?: UncostedSales | undefined;
@@ -87,8 +95,7 @@ export interface UncostedCheck {
 export async function findUncostedSales(
   conn: Connection,
   period: { from: string; to: string },
-  filter: TradeFilter,
-  production: boolean,
+  readDay: ReadDay,
   budgetMs: number,
 ): Promise<UncostedCheck> {
   const state: UncostedCheck = {};
@@ -97,7 +104,7 @@ export async function findUncostedSales(
     { signal: callSignal(), deadlineMs: Math.ceil(budgetMs), maxResponseChars: callResponseLimit() },
     async () => {
       try {
-        await walkBack(conn, period, filter, production, state);
+        await walkBack(conn, period, readDay, state);
       } catch (e) {
         if (!callAbortError()) throw e;
         state.stopped = "time";
@@ -111,12 +118,11 @@ export async function findUncostedSales(
   return state;
 }
 
-/** По дню с конца периода, пока последний прочитанный день не окажется рассчитанным. Отборы — как у отчёта. */
+/** По дню с конца периода, пока последний прочитанный день не окажется рассчитанным. */
 async function walkBack(
   conn: Connection,
   { from, to }: { from: string; to: string },
-  filter: TradeFilter,
-  production: boolean,
+  readDay: ReadDay,
   state: UncostedCheck,
 ): Promise<void> {
   const today = localToday();
@@ -127,22 +133,14 @@ async function walkBack(
       state.stopped = "days";
       return;
     }
-    const { rows } = await readTradeReport(
-      conn,
-      ["item"],
-      [{ label: day, from: day, to: day }],
-      filter,
-      undefined,
-      production,
-    );
     // Решает товар за день целиком: отборы добавляют в строки склад, менеджера и клиента.
     const items = new Map<string, { revenue: number; cost: number }>();
-    for (const r of rows) {
-      if (!r.dims.item) continue;
-      const t = items.get(r.dims.item) ?? { revenue: 0, cost: 0 };
+    for (const r of await readDay(day)) {
+      if (!r.item) continue;
+      const t = items.get(r.item) ?? { revenue: 0, cost: 0 };
       t.revenue += r.revenueCents;
       t.cost += r.costCents ?? 0;
-      items.set(r.dims.item, t);
+      items.set(r.item, t);
     }
     const sold = [...items].filter(([, t]) => t.revenue > 0);
     if (!sold.length) continue;
@@ -164,4 +162,62 @@ async function walkBack(
       complete: true,
     };
   }
+}
+
+/**
+ * Проверка для ответа инструмента: поле uncostedSales и фразы для note. Сбой и нехватка времени ответ не отменяют, но
+ * названы; отмена самого вызова — ошибка, как обычно. wholeCents — выручка всего ответа.
+ */
+export async function uncostedForAnswer(
+  conn: Connection,
+  o: { from: string; to: string; wholeCents: number; spentMs: number; readDay: ReadDay },
+): Promise<{ field?: Record<string, unknown>; notes: string[] }> {
+  let check: UncostedCheck;
+  try {
+    check = await findUncostedSales(
+      conn,
+      o,
+      o.readDay,
+      uncostedBudget(o.spentMs, conn.behavior.toolDeadlineMs),
+    );
+  } catch (e) {
+    if (callAbortError()) throw e;
+    return {
+      notes: [
+        `Не удалось проверить, есть ли себестоимость у последних продаж (${e instanceof Error ? e.message : String(e)}): если её нет, маржа завышена.`,
+      ],
+    };
+  }
+  const { found: u, stopped } = check;
+  if (!u)
+    return {
+      notes: !stopped
+        ? []
+        : [
+            stopped === "time"
+              ? "Есть ли себестоимость у последних продаж, проверить не успели: 1С отвечает долго. Если её нет, маржа завышена; проверьте отчётом за последние дни."
+              : `Себестоимость проверена за последние ${UNCOSTED_MAX_DAYS} дня периода: продаж товаров в них нет, более ранние дни не проверялись.`,
+          ],
+    };
+  const percent = (part: number, whole: number) => Math.round((part / whole) * 1000) / 10;
+  const share = percent(u.revenueCents, u.goodsCents);
+  // При крупных возвратах выручка отчёта меньше выручки без себестоимости: доля больше 100 % ни о чём не говорит.
+  const reportShare = o.wholeCents >= u.revenueCents ? percent(u.revenueCents, o.wholeCents) : undefined;
+  return {
+    field: {
+      from: u.from,
+      to: u.to,
+      revenue: u.revenueCents / 100,
+      sharePercent: share,
+      ...(reportShare !== undefined ? { reportSharePercent: reportShare } : {}),
+      complete: u.complete,
+    },
+    notes: [
+      `ВНИМАНИЕ: маржа завышена. С ${u.from} у проданных товаров на ${u.revenueCents / 100} нет себестоимости ` +
+        `(${share} % выручки товаров за эти дни${reportShare !== undefined ? `, ${reportShare} % выручки отчёта` : ""}): эта выручка целиком вошла в margin.` +
+        (u.complete
+          ? ""
+          : ` Рассчитанный день не найден: проверка идёт с конца периода не дальше ${UNCOSTED_MAX_DAYS} дней и ограничена по времени, продажи без себестоимости могут быть и раньше ${u.from}.`),
+    ],
+  };
 }

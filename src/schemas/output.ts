@@ -616,6 +616,19 @@ export const getPricesResultSchema = z
   })
   .passthrough();
 
+/** Хвост периода без себестоимости: get_sales_report и get_sales_register. */
+const uncostedSalesSchema = z
+  .object({
+    from: z.string(),
+    to: z.string(),
+    revenue: z.number(),
+    sharePercent: z.number(),
+    reportSharePercent: z.number().optional(),
+    complete: z.boolean(),
+  })
+  .passthrough()
+  .optional();
+
 const salesReportMetrics = {
   quantity: z.number(),
   revenue: z.number(),
@@ -658,17 +671,7 @@ export const salesReportResultSchema = z
       })
       .passthrough()
       .optional(),
-    uncostedSales: z
-      .object({
-        from: z.string(),
-        to: z.string(),
-        revenue: z.number(),
-        sharePercent: z.number(),
-        reportSharePercent: z.number().optional(),
-        complete: z.boolean(),
-      })
-      .passthrough()
-      .optional(),
+    uncostedSales: uncostedSalesSchema,
     count: z.number(),
     note: z.string().optional(),
     items: z.array(
@@ -891,6 +894,7 @@ const itemGroupsSchema = z
 export const getItemSalesResultSchema = z
   .object({
     database: z.string(),
+    uncostedSales: uncostedSalesSchema,
     from: z.string(),
     to: z.string(),
     groupBy: z.string().optional(),

@@ -8,7 +8,7 @@ import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { resolveNames } from "../odata/accounting.js";
-import { callAbortError, callPageStart } from "../odata/call-context.js";
+import { callPageStart } from "../odata/call-context.js";
 import {
   folderAtLevel,
   groupPath,
@@ -48,7 +48,7 @@ import {
 } from "../odata/sales-report.js";
 import { describeWarehouses } from "../odata/stock.js";
 import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
-import { findUncostedSales, UNCOSTED_MAX_DAYS, uncostedBudget } from "../odata/uncosted-sales.js";
+import { uncostedForAnswer } from "../odata/uncosted-sales.js";
 import { USERS } from "../odata/users.js";
 import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -691,51 +691,29 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ? await preliminaryCloseNote(conn, a.from, a.to, org?.ref)
             : undefined;
         if (preliminary) notes.push(preliminary);
-        // Продажи последних дней без себестоимости: вся их выручка попала в маржу. Сбой проверки отчёт не отменяет.
+        // Продажи последних дней без себестоимости: вся их выручка попала в маржу.
         let uncosted: Record<string, unknown> | undefined;
-        if (kind === "sales" && trade && !unf && callPageStart() === 0 && rows.length) {
-          try {
-            const { found: u, stopped } = await findUncostedSales(
-              conn,
-              { from: a.from, to: a.to },
-              tradeFilter,
-              "production" in cur && cur.production,
-              uncostedBudget(Date.now() - t0, conn.behavior.toolDeadlineMs),
-            );
-            if (!u && stopped)
-              notes.push(
-                stopped === "time"
-                  ? "Есть ли себестоимость у последних продаж, проверить не успели: 1С отвечает долго. Если её нет, маржа завышена; проверьте отчётом за последние дни."
-                  : `Себестоимость проверена за последние ${UNCOSTED_MAX_DAYS} дня периода: продаж товаров в них нет, более ранние дни не проверялись.`,
-              );
-            if (u) {
-              const percent = (part: number, whole: number) => Math.round((part / whole) * 1000) / 10;
-              const whole = total(rows).revenueCents;
-              const share = percent(u.revenueCents, u.goodsCents);
-              // При крупных возвратах выручка отчёта меньше выручки без себестоимости: доля больше 100 % ни о чём не говорит.
-              const reportShare = whole >= u.revenueCents ? percent(u.revenueCents, whole) : undefined;
-              uncosted = {
-                from: u.from,
-                to: u.to,
-                revenue: u.revenueCents / 100,
-                sharePercent: share,
-                ...(reportShare !== undefined ? { reportSharePercent: reportShare } : {}),
-                complete: u.complete,
-              };
-              notes.push(
-                `ВНИМАНИЕ: маржа завышена. С ${u.from} у проданных товаров на ${u.revenueCents / 100} нет себестоимости ` +
-                  `(${share} % выручки товаров за эти дни${reportShare !== undefined ? `, ${reportShare} % выручки отчёта` : ""}): эта выручка целиком вошла в margin.` +
-                  (u.complete
-                    ? ""
-                    : ` Рассчитанный день не найден: проверка идёт с конца периода не дальше ${UNCOSTED_MAX_DAYS} дней и ограничена по времени, продажи без себестоимости могут быть и раньше ${u.from}.`),
-              );
-            }
-          } catch (e) {
-            if (callAbortError()) throw e;
-            notes.push(
-              `Не удалось проверить, есть ли себестоимость у последних продаж (${e instanceof Error ? e.message : String(e)}): если её нет, маржа завышена.`,
-            );
-          }
+        if (
+          kind === "sales" &&
+          trade &&
+          !unf &&
+          callPageStart() === 0 &&
+          cur.rows.some((r) => r.revenueCents > 0)
+        ) {
+          const production = "production" in cur && cur.production;
+          const check = await uncostedForAnswer(conn, {
+            from: a.from,
+            to: a.to,
+            wholeCents: total(rows).revenueCents,
+            spentMs: Date.now() - t0,
+            readDay: async (day) => {
+              const part = [{ label: day, from: day, to: day }];
+              const read = await readTradeReport(conn, ["item"], part, tradeFilter, SALES_SPEC, production);
+              return read.rows.map((r) => ({ ...r, item: r.dims.item }));
+            },
+          });
+          uncosted = check.field;
+          notes.push(...check.notes);
         }
         if (a.compareWith)
           notes.push(

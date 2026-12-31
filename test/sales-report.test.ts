@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
-import { aggregate, buckets, minusYear, previousPeriod } from "../src/odata/sales-report.js";
+import { aggregate, buckets, minusYear, previousPeriod, readTradeReport } from "../src/odata/sales-report.js";
 import { withToolCall } from "../src/odata/call-context.js";
 import { findUncostedSales, uncostedBudget } from "../src/odata/uncosted-sales.js";
 import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
@@ -468,8 +468,11 @@ describe("продажи без себестоимости в конце пер�
     const { fake } = await days(DECEMBER_LIKE);
     slowCheck(60_000);
     const cancel = new AbortController();
+    const conn = fake.ctx.db();
+    const readDay = async (day: string) =>
+      (await readTradeReport(conn, ["item"], [{ label: day, from: day, to: day }], {})).rows;
     const pending = withToolCall({ signal: cancel.signal, deadlineMs: 0 }, () =>
-      findUncostedSales(fake.ctx.db(), { from: "2026-10-01", to: "2026-10-31" }, {}, false, 30_000),
+      findUncostedSales(fake.ctx.db(), { from: "2026-10-01", to: "2026-10-31" }, readDay, 30_000),
     );
     setTimeout(() => cancel.abort(), 300);
     await expect(pending).rejects.toThrow(/отменён клиентом/);
