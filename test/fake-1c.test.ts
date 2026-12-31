@@ -126,7 +126,11 @@ const OVERRIDES: Record<string, Record<string, unknown>> = {
   // Массивы ссылок с минимумом одного элемента — подобрать по имени нельзя.
   "read.catalog.list_users": { refs: [id] },
   // Отборы warehouses/managers/partners — только для УТ (в Бухгалтерии отказ): здесь схема Бухгалтерии.
-  "read.analytics.get_sales_report": { groupBy: ["department"], departments: [id] },
+  "read.analytics.get_sales_report": {
+    groupBy: ["department"],
+    departments: [id],
+    includeSubdepartments: true,
+  },
   "read.analytics.get_purchases_report": {
     groupBy: ["partner"],
     warehouses: [id],

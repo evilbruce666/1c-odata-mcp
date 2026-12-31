@@ -479,7 +479,7 @@ const BP_ROWS = [
     СуммаTurnoverCr: 0,
   },
 ];
-async function bpSetup(rows: object[] = BP_ROWS) {
+async function bpSetup(rows: object[] = BP_ROWS, departments: object[] = []) {
   const fake = fake1C(
     { READ_ONLY: "true" },
     {
@@ -511,7 +511,9 @@ async function bpSetup(rows: object[] = BP_ROWS) {
               }))
             : q.base === "Catalog_НоменклатурныеГруппы"
               ? [{ Ref_Key: NG, Description: "Товары" }]
-              : undefined,
+              : q.base === "Catalog_ПодразделенияОрганизаций" && departments.length
+                ? (departments as Record<string, unknown>[])
+                : undefined,
     },
   );
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -839,6 +841,16 @@ describe("исключения в отборах", () => {
       margin: 500,
       excluded: { revenue: 100, cost: 60, margin: 40 },
     });
+    // Подчинённые — по «Подразделениям организаций»: D2 подчинено D1.
+    const tree = await bpSetup(
+      [row(D2, { Account_Key: A.r, СуммаTurnoverCr: 100, СуммаTurnoverDr: 0, КоличествоTurnoverCr: 1 })],
+      [
+        { Ref_Key: D1, Description: "Цех", Parent_Key: "00000000-0000-0000-0000-000000000000" },
+        { Ref_Key: D2, Description: "Участок", Parent_Key: D1 },
+      ],
+    );
+    const deep = await tree({ groupBy: ["itemGroup"], departments: [D1], includeSubdepartments: true });
+    expect(deep.structuredContent, deep.text).toMatchObject({ revenue: 100 });
     const p = await call({ groupBy: ["itemGroup"], excludePartners: [P1] });
     expect(p.isError).toBe(true);
     expect(p.text).toContain("для Управления торговлей");
@@ -993,6 +1005,96 @@ describe("папки товаров: отбор с подпапками и св�
       expect(x.isError).toBe(true);
       expect(x.text).toContain("номенклатурная группа");
     }
+  });
+});
+
+describe("подразделения вместе с подчинёнными", () => {
+  const NONE = "00000000-0000-0000-0000-000000000000";
+  const Z = (n: number) => g("d", n);
+  // Розница 10 ─ Город 11 ─ точки 12 и 13 (помечена); Опт 14 отдельно. Плюс 60 точек под 15 — больше предела входа.
+  const TREE = [
+    { Ref_Key: Z(10), Description: "Розница", Parent_Key: NONE },
+    { Ref_Key: Z(11), Description: "Город", Parent_Key: Z(10) },
+    { Ref_Key: Z(12), Description: "Точка 1", Parent_Key: Z(11) },
+    { Ref_Key: Z(13), Description: "Точка 2", Parent_Key: Z(11), DeletionMark: true },
+    { Ref_Key: Z(14), Description: "Опт", Parent_Key: NONE },
+    { Ref_Key: Z(15), Description: "Сеть", Parent_Key: NONE },
+    ...Array.from({ length: 60 }, (_, n) => ({
+      Ref_Key: Z(100 + n),
+      Description: `Точка сети ${n}`,
+      Parent_Key: Z(15),
+    })),
+  ];
+  const rows = [
+    [10, 1],
+    [11, 10],
+    [12, 100],
+    [13, 1000],
+    [14, 10000],
+    ...Array.from({ length: 60 }, (_, n) => [100 + n, 100000]),
+  ].map(([d, rev]) => sale({ dep: Z(d!), item: I1, q: 1, rev: rev!, cost: 1 }));
+  async function setup(hidden: string[] = []) {
+    const fake = fake1C(
+      { READ_ONLY: "true" },
+      {
+        schema: "ut11",
+        hidden,
+        data: (q) =>
+          q.fn === "Turnovers"
+            ? rows
+            : q.base === "Catalog_СтруктураПредприятия" && !q.params.get("$filter")
+              ? TREE
+              : undefined,
+      },
+    );
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const call = async (args: object) => {
+      const r = (await client.callTool({
+        name: "read.analytics.get_sales_report",
+        arguments: { from: "2026-10-01", to: "2026-10-31", groupBy: ["department"], ...args },
+      })) as { isError?: boolean; structuredContent: Record<string, unknown>; content: { text: string }[] };
+      return { ...r, text: r.content.map((c) => c.text).join("") };
+    };
+    return { call, fake };
+  }
+  const deep = { includeSubdepartments: true };
+
+  it("папка = она сама и все подчинённые, в том числе помеченные; без признака — только она", async () => {
+    const { call, fake } = await setup();
+    const r = await call({ departments: [`{${Z(10).toUpperCase()}}`], ...deep });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent["revenue"]).toBe(1111);
+    expect(String(r.structuredContent["note"])).toContain("в отборе 4 (из них помечены на удаление 1)");
+    expect((await call({ departments: [Z(10)] })).structuredContent["revenue"]).toBe(1);
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("папка, кроме одной точки; исключение ветки; предел 50 — на вход, а не на раскрытый список", async () => {
+    const { call } = await setup();
+    const but = await call({ departments: [Z(10)], excludeDepartments: [Z(12)], ...deep });
+    expect(but.structuredContent).toMatchObject({ revenue: 1011, excluded: { revenue: 100 } });
+    const branch = await call({ departments: [Z(10)], excludeDepartments: [Z(11)], ...deep });
+    expect(branch.structuredContent).toMatchObject({ revenue: 1, excluded: { revenue: 1110 } });
+    const net = await call({ departments: [Z(15)], ...deep });
+    expect(net.structuredContent).toMatchObject({ revenue: 6000000, count: 60 });
+  });
+
+  it("чужая ссылка, признак без отбора, неопубликованный справочник — отказ с причиной", async () => {
+    const { call } = await setup();
+    const alien = await call({ departments: [Z(999)], ...deep });
+    expect(alien.isError).toBe(true);
+    expect(alien.text).toContain("не найдено в справочнике");
+    const bare = await call(deep);
+    expect(bare.isError).toBe(true);
+    expect(bare.text).toContain("укажите подразделение");
+    const closed = await (
+      await setup(["Catalog_СтруктураПредприятия"])
+    ).call({ departments: [Z(10)], ...deep });
+    expect(closed.isError).toBe(true);
+    expect(closed.text).toContain("не опубликован");
   });
 });
 

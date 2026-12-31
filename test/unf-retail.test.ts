@@ -586,6 +586,7 @@ describe("Розница: продажи и закупки — итог, раз�
                   Номенклатура_Key: id,
                   Склад_Key: id,
                   Контрагент_Key: id,
+                  Подразделение_Key: id,
                   Организация_Key: id,
                   КоличествоTurnover: 1,
                   СуммаTurnover: 120,
@@ -665,6 +666,19 @@ describe("Розница: продажи и закупки — итог, раз�
     });
     expect(r.r.isError, r.text).toBeFalsy();
     expect(JSON.parse(r.text)).toMatchObject({ revenue: 120, count: 1 });
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("подразделения с подчинёнными — по «Структурным единицам»", async () => {
+    const { call, fake } = setupReports();
+    const r = await call("read.analytics.get_sales_report", {
+      ...period,
+      groupBy: ["department"],
+      departments: [id],
+      includeSubdepartments: true,
+    });
+    expect(r.r.isError, r.text).toBeFalsy();
+    expect(JSON.parse(r.text)).toMatchObject({ revenue: 120 });
     expect(fake.violations).toEqual([]);
   });
 

@@ -20,6 +20,7 @@ import {
   selectByItem,
   type ItemGroup,
 } from "../odata/inventory.js";
+import { departmentTree } from "../odata/departments.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { PARTNERS_CATALOG } from "../odata/partner-settlements.js";
 import {
@@ -62,6 +63,8 @@ const refs = (label: string) =>
     .max(50)
     .optional();
 const DEPARTMENT_SETS = ["Catalog_СтруктураПредприятия", "Catalog_ПодразделенияОрганизаций"] as const;
+/** В Бухгалтерии измерение проводок — подразделение организации. */
+const ACCOUNTING_DEPARTMENT_SETS = ["Catalog_ПодразделенияОрганизаций"] as const;
 /** Розница и УНФ: склады и подразделения — «Структурные единицы». */
 const UNF_UNITS = "Catalog_СтруктурныеЕдиницы";
 const ITEM_GROUP_SETS_BP = ["Catalog_НоменклатурныеГруппы"] as const;
@@ -225,7 +228,7 @@ const PURCHASES_DESCRIPTION =
   "умолчанию), quarter. У строки: quantity, amount и amountExVat (сумма закупки с НДС и без), discount (скидка поставщика). " +
   "compareWith — previousPeriod или previousYear: у строки prev и growth (рост суммы в %), итог сравнения — в compare. " +
   "sortBy — amount (по умолчанию), amountExVat, quantity, discount; abc=true — класс A/B/C по накопленной доле. Отборы: " +
-  "organization, warehouses, departments, managers, partners (Ref_Key поставщиков); exclude… — всё, кроме них (сумма — в excluded); group или groups — папка товаров с подпапками, itemGroupLevel — свёртка папок до уровня дерева. count — всего строк; длинный список — " +
+  "organization, warehouses, departments, managers, partners (Ref_Key поставщиков); exclude… — всё, кроме них (сумма — в excluded); includeSubdepartments — подразделения вместе с подчинёнными; group или groups — папка товаров с подпапками, itemGroupLevel — свёртка папок до уровня дерева. count — всего строк; длинный список — " +
   "с offset=nextOffset.";
 
 function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void {
@@ -257,7 +260,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "класс A/B/C по накопленной доле этой метрики (80 % / 95 %). Отборы: organization, а в УТ ещё warehouses, " +
             "departments, managers, partners (Ref_Key); excludeWarehouses, excludeDepartments, excludeManagers, excludePartners — " +
             "всё, кроме них (сумма исключённого — в excluded); group или groups — папка товаров с подпапками; в Бухгалтерии — только " +
-            "подразделения. itemGroupLevel — свернуть itemGroup до уровня дерева (1 — корневые папки), itemGroupPath — путь папки. count — всего строк; длинный список — с offset=nextOffset." +
+            "подразделения. includeSubdepartments — подразделения вместе с подчинёнными. itemGroupLevel — свернуть itemGroup до уровня дерева (1 — корневые папки), itemGroupPath — путь папки. count — всего строк; длинный список — с offset=nextOffset." +
             " Штуки с розницей и возвратами по регистру УТ — read.analytics.get_sales_register.",
       inputSchema: z.object({
         database: databaseField,
@@ -308,6 +311,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         partners: refs("партнёра").describe(
           kind === "sales" ? "УТ: только эти клиенты (партнёры)" : "Только эти поставщики (партнёры)",
         ),
+        includeSubdepartments: z
+          .boolean()
+          .default(false)
+          .describe("departments и excludeDepartments — вместе с подчинёнными подразделениями"),
         group: z
           .string()
           .trim()
@@ -398,6 +405,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           );
         if (a.itemGroupLevel && !dims.includes("itemGroup"))
           throw new InputError("itemGroupLevel сворачивает папки: добавьте itemGroup в groupBy.");
+        if (a.includeSubdepartments && !uses("departments"))
+          throw new InputError(
+            "includeSubdepartments действует на departments и excludeDepartments: укажите подразделение.",
+          );
         const granularity: Granularity | undefined = dims.includes("period")
           ? (a.period ?? "month")
           : undefined;
@@ -408,6 +419,32 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "Себестоимость без НДС в регистре «Продажи» Розницы заполнена не во всех строках, поэтому costExVat и marginExVat не показываются.",
           );
 
+        // Подчинённые добавляются после сверки отбора с исключением: «папка, кроме одной точки» — законный отбор.
+        const tree = a.includeSubdepartments
+          ? await departmentTree(
+              conn,
+              unf ? [UNF_UNITS] : trade ? DEPARTMENT_SETS : ACCOUNTING_DEPARTMENT_SETS,
+            )
+          : undefined;
+        const departments = tree ? tree.expand(a.departments) : a.departments;
+        const excludeDepartments = tree ? tree.expand(a.excludeDepartments) : a.excludeDepartments;
+        if (tree)
+          notes.push(
+            `Подразделения — вместе с подчинёнными: ${(
+              [
+                ["в отборе", departments],
+                ["в исключении", excludeDepartments],
+              ] as const
+            )
+              .flatMap(([label, refs]) => {
+                if (!refs) return [];
+                const deleted = tree.deleted(refs);
+                return [
+                  `${label} ${refs.length}${deleted ? ` (из них помечены на удаление ${deleted})` : ""}`,
+                ];
+              })
+              .join(", ")}.`,
+          );
         // Папки с подпапками — тем же выбором, что в get_sales_register.
         const nomSet = byFolder || dims.includes("itemGroup") ? await nomenclatureSet(conn) : undefined;
         const folders = byFolder
@@ -415,11 +452,11 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           : undefined;
         const tradeFilter = {
           warehouses: a.warehouses,
-          departments: a.departments,
+          departments,
           managers: a.managers,
           partners: a.partners,
           excludeWarehouses: a.excludeWarehouses,
-          excludeDepartments: a.excludeDepartments,
+          excludeDepartments,
           excludeManagers: a.excludeManagers,
           excludePartners: a.excludePartners,
           orgKey: org?.ref,
@@ -451,8 +488,8 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             parts,
             ...(await readAccountingReport(conn, dims, parts, {
               orgKey: org?.ref,
-              departments: a.departments,
-              excludeDepartments: a.excludeDepartments,
+              departments,
+              excludeDepartments,
             })),
           };
         };
