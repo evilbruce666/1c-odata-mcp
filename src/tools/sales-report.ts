@@ -43,6 +43,8 @@ import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas
 import { databaseField, dateField, guard, ok } from "./_shared.js";
 
 const GUID = /^\{?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}?$/;
+/** Ref_Key без скобок и регистра букв — для сравнения. */
+const bare = (ref: string) => ref.replace(/[{}]/g, "").toLowerCase();
 const refs = (label: string) =>
   z
     .array(z.string().trim().regex(GUID, `Ref_Key (${label}, GUID)`))
@@ -213,7 +215,7 @@ const PURCHASES_DESCRIPTION =
   "умолчанию), quarter. У строки: quantity, amount и amountExVat (сумма закупки с НДС и без), discount (скидка поставщика). " +
   "compareWith — previousPeriod или previousYear: у строки prev и growth (рост суммы в %), итог сравнения — в compare. " +
   "sortBy — amount (по умолчанию), amountExVat, quantity, discount; abc=true — класс A/B/C по накопленной доле. Отборы: " +
-  "organization, warehouses, departments, managers, partners (Ref_Key поставщиков). count — всего строк; длинный список — " +
+  "organization, warehouses, departments, managers, partners (Ref_Key поставщиков); exclude… — всё, кроме них (сумма — в excluded). count — всего строк; длинный список — " +
   "с offset=nextOffset.";
 
 function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void {
@@ -243,7 +245,8 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "сказано в note. compareWith — previousPeriod (такой же период перед этим; целые месяцы — столько же месяцев назад, месяц «по сегодня» — те же числа прошлого месяца) или previousYear: у строки prev и " +
             "growth (рост выручки в %), итог сравнения — в compare. sortBy — по чему сортировать (по умолчанию revenue); abc=true — " +
             "класс A/B/C по накопленной доле этой метрики (80 % / 95 %). Отборы: organization, а в УТ ещё warehouses, " +
-            "departments, managers, partners (Ref_Key). count — всего строк; длинный список — с offset=nextOffset." +
+            "departments, managers, partners (Ref_Key); excludeWarehouses, excludeDepartments, excludeManagers, excludePartners — " +
+            "всё, кроме них (сумма исключённого — в excluded); в Бухгалтерии — только подразделения. count — всего строк; длинный список — с offset=nextOffset." +
             " Штуки с розницей и возвратами по регистру УТ — read.analytics.get_sales_register.",
       inputSchema: z.object({
         database: databaseField,
@@ -294,6 +297,12 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         partners: refs("партнёра").describe(
           kind === "sales" ? "УТ: только эти клиенты (партнёры)" : "Только эти поставщики (партнёры)",
         ),
+        excludeWarehouses: refs("склада").describe("Кроме этих складов"),
+        excludeDepartments: refs("подразделения").describe("Кроме этих подразделений"),
+        excludeManagers: refs("пользователя").describe("Кроме этих менеджеров"),
+        excludePartners: refs("партнёра").describe(
+          "Кроме этих партнёров; строки без партнёра остаются. Исключённая сумма — в excluded",
+        ),
         limit: z.number().int().positive().max(1000).default(100).describe("Сколько строк вернуть"),
       }),
       outputSchema: kind === "sales" ? salesReportResultSchema : purchasesReportResultSchema,
@@ -318,10 +327,25 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ? TRADE_DIMS
             : ACCOUNTING_DIMS;
         const bad = dims.filter((d) => !allowed.includes(d));
-        if (unf && kind === "purchases" && (a.warehouses || a.departments || a.managers))
+        const excludes = {
+          warehouses: a.excludeWarehouses,
+          departments: a.excludeDepartments,
+          managers: a.excludeManagers,
+          partners: a.excludePartners,
+        };
+        const uses = (f: keyof typeof excludes) => !!(a[f] ?? excludes[f]);
+        if (unf && kind === "purchases" && (uses("warehouses") || uses("departments") || uses("managers")))
           throw new InputError(
-            "Закупки в Рознице и УНФ: в регистре «Закупки» нет склада, подразделения и менеджера — отборы warehouses, departments, managers недоступны.",
+            "Закупки в Рознице и УНФ: в регистре «Закупки» нет склада, подразделения и менеджера — отборы warehouses, departments, managers и их исключения недоступны.",
           );
+        for (const f of ["warehouses", "departments", "managers", "partners"] as const) {
+          const only = new Set(a[f]?.map(bare));
+          const both = (excludes[f] ?? []).map(bare).filter((r) => only.has(r));
+          if (both.length)
+            throw new InputError(
+              `Одна и та же ссылка и в отборе ${f}, и в исключении: ${[...new Set(both)].join(", ")}. Оставьте её в одном из них.`,
+            );
+        }
         if (bad.length)
           throw new InputError(
             unf
@@ -330,8 +354,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
                 ? `Разрезы ${bad.join(", ")} в Управлении торговлей не поддержаны.`
                 : `Разрезы ${bad.join(", ")} в Бухгалтерии недоступны: у счёта 90 есть только номенклатурная группа, номенклатура, подразделение и организация. По контрагенту и договору — read.analytics.get_sales_breakdown.`,
           );
-        if (!trade && (a.warehouses || a.managers || a.partners))
-          throw new InputError("Отборы warehouses, managers и partners — для Управления торговлей.");
+        if (!trade && (uses("warehouses") || uses("managers") || uses("partners")))
+          throw new InputError(
+            "Отборы warehouses, managers и partners и их исключения — для Управления торговлей.",
+          );
         const granularity: Granularity | undefined = dims.includes("period")
           ? (a.period ?? "month")
           : undefined;
@@ -347,6 +373,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           departments: a.departments,
           managers: a.managers,
           partners: a.partners,
+          excludeWarehouses: a.excludeWarehouses,
+          excludeDepartments: a.excludeDepartments,
+          excludeManagers: a.excludeManagers,
+          excludePartners: a.excludePartners,
           orgKey: org?.ref,
         };
         const read = async (from: string, to: string) => {
@@ -376,6 +406,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ...(await readAccountingReport(conn, dims, parts, {
               orgKey: org?.ref,
               departments: a.departments,
+              excludeDepartments: a.excludeDepartments,
             })),
           };
         };
@@ -404,6 +435,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ...(noCostExVat ? { costExVatCents: undefined } : {}),
           };
         };
+        // Исключённое названо и в ответе, и в сравнении: иначе итог не сверить с отчётом без исключений.
+        const excluding = Object.values(excludes).some(Boolean);
+        const excludedOf = (rs: readonly ReportRow[]) =>
+          excluding ? { excluded: metrics(totalOf(aggregate(rs, [])), kind) } : {};
         // Метрики, которой в этом разрезе нет (Бухгалтерия: себестоимость и НДС без субконто разреза), сортировать нечем:
         // раньше все строки шли нулями — порядок по ключу и класс C у всех. Отказ, как на неподдерживаемый разрез.
         const wanted = (
@@ -470,7 +505,12 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             notes.push(
               `${gone.length} строк разреза были только в прошлом периоде (${kind === "sales" ? "выручка" : "сумма"} ${total(gone).revenueCents / 100}): в items их нет, в compare они учтены.`,
             );
-          compare = { from: range.from, to: range.to, ...metrics(totalOf(prevRows), kind) };
+          compare = {
+            from: range.from,
+            to: range.to,
+            ...metrics(totalOf(prevRows), kind),
+            ...excludedOf(prev.excluded),
+          };
         }
 
         const sortBy = (
@@ -606,6 +646,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           ...(granularity ? { period: granularity } : {}),
           ...(org ? { organization: org.name } : {}),
           ...metrics(totalOf(rows), kind),
+          ...excludedOf(cur.excluded),
           ...(compare ? { compare } : {}),
           ...(uncosted ? { uncostedSales: uncosted } : {}),
           count: sorted.length,

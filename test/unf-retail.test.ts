@@ -656,6 +656,22 @@ describe("Розница: продажи и закупки — итог, раз�
     expect(fake.violations).toEqual([]);
   });
 
+  it("исключения: склад и покупатель в продажах; у закупок склада нет — отказ, поставщик — можно", async () => {
+    const { call } = setupReports();
+    const other = "99999999-0000-4000-8000-000000000001";
+    const rep = "read.analytics.get_sales_report";
+    const all = await call(rep, { ...period, groupBy: ["item"], excludePartners: [other] });
+    expect(JSON.parse(all.text)).toMatchObject({ revenue: 120, excluded: { revenue: 0 } });
+    const none = await call(rep, { ...period, groupBy: ["item"], excludeWarehouses: [id] });
+    expect(JSON.parse(none.text)).toMatchObject({ revenue: 0, count: 0, excluded: { revenue: 120 } });
+    const buy = "read.analytics.get_purchases_report";
+    const refused = await call(buy, { ...period, groupBy: ["item"], excludeWarehouses: [id] });
+    expect(refused.r.isError).toBe(true);
+    expect(refused.text).toContain("исключения недоступны");
+    const sup = await call(buy, { ...period, groupBy: ["item"], excludePartners: [SUP] });
+    expect(JSON.parse(sup.text)).toMatchObject({ amount: 0, excluded: { amount: 300 } });
+  });
+
   it("get_sales_report — пустой период: себестоимости без НДС нет и в итоге, не ноль (ревью Розницы 1.1, раунд 2)", async () => {
     const { fake, call } = setupReports();
     const empty = await call("read.analytics.get_sales_report", {

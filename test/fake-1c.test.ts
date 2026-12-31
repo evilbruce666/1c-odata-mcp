@@ -942,7 +942,11 @@ const OPTIONAL_OMIT: Record<string, string[]> = {
   // Строки по нескольким договорам и суммы строк — свои тесты на схеме БП 3.0 (bp-other-operations,
   // existing-bank-settlement): синтетический массив здесь не проходит схему аргументов.
   "write.document.align_bank_payment_amounts": ["lineAmounts"],
-  "read.analytics.get_sales_report": ["warehouses", "managers", "partners"],
+  "read.analytics.get_sales_report": [
+    ...["warehouses", "managers", "partners"],
+    // Исключения: в Бухгалтерии — только подразделения, а одна ссылка в отборе и исключении — отказ (sales-report.test).
+    ...["excludeWarehouses", "excludeDepartments", "excludeManagers", "excludePartners"],
+  ],
   // Поля денежных документов Управления торговлей: в Бухгалтерии — отказ, здесь проверяется схема Бухгалтерии.
   ...Object.fromEntries(
     [

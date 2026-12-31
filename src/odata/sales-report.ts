@@ -253,7 +253,41 @@ export interface TradeFilter {
   departments?: readonly string[] | undefined;
   managers?: readonly string[] | undefined;
   partners?: readonly string[] | undefined;
+  excludeWarehouses?: readonly string[] | undefined;
+  excludeDepartments?: readonly string[] | undefined;
+  excludeManagers?: readonly string[] | undefined;
+  excludePartners?: readonly string[] | undefined;
   orgKey?: string | undefined;
+}
+
+type RowDims = Partial<Record<Dim, string>>;
+
+/**
+ * Отборы строк: общие для УТ, Розницы и Бухгалтерии. dims — какие разрезы нужны отборам сверх заказанных. Строка без
+ * значения (продажа без клиента) под включающий отбор не подходит, а при исключении остаётся: исключают названное.
+ */
+function rowFilter(filter: TradeFilter): { dims: Dim[]; pick: (v: RowDims) => "keep" | "excluded" | "drop" } {
+  const lower = (xs?: readonly string[]) =>
+    xs?.length ? new Set(xs.map((x) => x.replace(/[{}]/g, "").toLowerCase())) : undefined;
+  const rules = (
+    [
+      ["warehouse", filter.warehouses, filter.excludeWarehouses],
+      ["department", filter.departments, filter.excludeDepartments],
+      ["manager", filter.managers, filter.excludeManagers],
+      ["partner", filter.partners, filter.excludePartners],
+      ["organization", filter.orgKey ? [filter.orgKey] : undefined, undefined],
+    ] as const
+  )
+    .map(([dim, only, except]) => ({ dim, only: lower(only), except: lower(except) }))
+    .filter((r) => r.only || r.except);
+  return {
+    dims: rules.map((r) => r.dim),
+    pick: (v) => {
+      const value = (d: Dim) => v[d]?.toLowerCase();
+      if (rules.some(({ dim, only }) => only && !only.has(value(dim) ?? ""))) return "drop";
+      return rules.some(({ dim, except }) => except?.has(value(dim) ?? "")) ? "excluded" : "keep";
+    },
+  };
 }
 
 export async function readTradeReport(
@@ -264,14 +298,13 @@ export async function readTradeReport(
   spec: TradeRegisterSpec = SALES_SPEC,
   /** Есть ли в базе труд и накладные, если это уже выяснено прошлым чтением: без повторного вопроса к 1С. */
   production?: boolean,
-): Promise<{ rows: ReportRow[]; scanned: number; production: boolean }> {
+): Promise<{ rows: ReportRow[]; excluded: ReportRow[]; scanned: number; production: boolean }> {
   const register = await requireEntity(conn, [spec.set], spec.label);
   const need = new Set(dims);
-  if (filter.warehouses?.length) need.add("warehouse");
-  if (filter.departments?.length) need.add("department");
-  if (filter.managers?.length) need.add("manager");
-  if (filter.partners?.length) need.add("partner");
-  if (filter.orgKey) need.add("organization");
+  const where = rowFilter(filter);
+  // Разрезы, которых в отчёте нет: их добавляют отборы, и строк из 1С становится больше.
+  const added = where.dims.filter((d) => !need.has(d));
+  for (const d of added) need.add(d);
   const registerDims = new Set<string>();
   const select: string[] = [];
   const expand = new Set<string>();
@@ -328,16 +361,10 @@ export async function readTradeReport(
         ["withVat", "exVat"],
         "Turnover",
       )));
-  const lower = (xs?: readonly string[]) =>
-    xs?.length ? new Set(xs.map((x) => x.replace(/[{}]/g, "").toLowerCase())) : undefined;
-  const fw = lower(filter.warehouses);
-  const fd = lower(filter.departments);
-  const fm = lower(filter.managers);
-  const fp = lower(filter.partners);
-  const ok = (v: string | undefined, f: Set<string> | undefined) => !f || (!!v && f.has(v.toLowerCase()));
   const sum = (r: ODataEntity, fs: readonly string[] | undefined) =>
     fs ? Math.round(fs.reduce((t, f) => t + num(r[f]), 0) * 100) : undefined;
   const rows: ReportRow[] = [];
+  const excluded: ReportRow[] = [];
   let scanned = 0;
   for (const b of parts) {
     const params = [
@@ -362,7 +389,10 @@ export async function readTradeReport(
           e.entitySet,
           e.cap,
           e.period,
-          "Строк — сочетаний значений разрезов за часть периода: возьмите шаг period мельче или период короче, уберите самый дробный разрез (товар, клиент) или замените его группой (itemGroup); отборы отчёта число строк из 1С не уменьшают",
+          "Строк — сочетаний значений разрезов за часть периода: возьмите шаг period мельче или период короче, уберите самый дробный разрез (товар, клиент) или замените его группой (itemGroup); отборы отчёта число строк из 1С не уменьшают" +
+            (added.length
+              ? `, а отборы и исключения по ${added.join(", ")} добавили эти разрезы и число строк увеличили`
+              : ""),
         );
       throw e;
     });
@@ -385,14 +415,14 @@ export async function readTradeReport(
           : {}),
         ...(need.has("period") ? { period: b.label } : {}),
       };
-      if (!ok(v.warehouse, fw) || !ok(v.department, fd) || !ok(v.manager, fm) || !ok(v.partner, fp)) continue;
-      if (filter.orgKey && v.organization?.toLowerCase() !== filter.orgKey.toLowerCase()) continue;
+      const picked = where.pick(v);
+      if (picked === "drop") continue;
       const back = spec.returns?.get(String(r["ХозяйственнаяОперация"] ?? ""));
       const amountSign = !back ? 1 : back.amount ? -1 : 0;
       // «+ 0» убирает минус ноль из ответа.
       const signed = (cents: number | undefined) =>
         cents === undefined ? undefined : cents * amountSign + 0;
-      rows.push({
+      (picked === "excluded" ? excluded : rows).push({
         dims: v,
         quantity: num(r[spec.quantity]) * (back ? -1 : 1) + 0,
         revenueCents: signed(Math.round(num(r[spec.amount]) * 100))!,
@@ -403,7 +433,7 @@ export async function readTradeReport(
       });
     }
   }
-  return { rows, scanned, production: whole };
+  return { rows, excluded, scanned, production: whole };
 }
 
 // ─── Бухгалтерия ───
@@ -420,6 +450,7 @@ function subconto(r: ODataEntity, type: string): string | undefined {
 export interface AccountingFilter {
   orgKey?: string | undefined;
   departments?: readonly string[] | undefined;
+  excludeDepartments?: readonly string[] | undefined;
 }
 
 /**
@@ -434,6 +465,7 @@ export async function readAccountingReport(
   filter: AccountingFilter,
 ): Promise<{
   rows: ReportRow[];
+  excluded: ReportRow[];
   scanned: number;
   missing: Array<"vat" | "cost">;
   /** Части с выручкой без единого оборота Дт 90.02 — обычно месяц ещё не закрыт: маржа там равна выручке. */
@@ -451,11 +483,11 @@ export async function readAccountingReport(
     ...vat.map((a) => [a.key, "vat"] as const),
     ...cost.map((a) => [a.key, "cost"] as const),
   ]);
-  const fd = filter.departments?.length
-    ? new Set(filter.departments.map((d) => d.replace(/[{}]/g, "").toLowerCase()))
-    : undefined;
+  // Организацию отбирает сам запрос.
+  const where = rowFilter({ departments: filter.departments, excludeDepartments: filter.excludeDepartments });
   const missing = new Set<"vat" | "cost">();
   const rows: ReportRow[] = [];
+  const excluded: ReportRow[] = [];
   const uncosted: Bucket[] = [];
   let scanned = 0;
   for (const b of parts) {
@@ -466,14 +498,17 @@ export async function readAccountingReport(
       const k = kind.get(String(r["Account_Key"]));
       if (!k) continue;
       const department = refOf(r["Подразделение_Key"]);
-      if (fd && !(department && fd.has(department.toLowerCase()))) continue;
+      const picked = where.pick({ department });
+      if (picked === "drop") continue;
+      const target = picked === "excluded" ? excluded : rows;
       const item = subconto(r, TYPE_ITEM);
       const group = subconto(r, TYPE_ITEM_GROUP);
-      // Метрика без нужного субконто не делится по разрезу.
-      if (k !== "revenue" && dims.includes("item") && !item && num(r["СуммаTurnoverDr"]) !== 0)
-        missing.add(k);
-      if (k !== "revenue" && dims.includes("itemGroup") && !group && num(r["СуммаTurnoverDr"]) !== 0)
-        missing.add(k);
+      // Метрика без нужного субконто не делится по разрезу. Исключённые строки идут одним итогом: их это не касается.
+      const split = k !== "revenue" && picked === "keep";
+      if (split && dims.includes("item") && !item && num(r["СуммаTurnoverDr"]) !== 0)
+        missing.add(k as "vat" | "cost");
+      if (split && dims.includes("itemGroup") && !group && num(r["СуммаTurnoverDr"]) !== 0)
+        missing.add(k as "vat" | "cost");
       const v: Partial<Record<Dim, string>> = {
         ...(dims.includes("item") ? { item } : {}),
         ...(dims.includes("itemGroup") ? { itemGroup: group } : {}),
@@ -483,7 +518,7 @@ export async function readAccountingReport(
       };
       const cents = (f: string) => Math.round(num(r[f]) * 100);
       if (k === "revenue")
-        rows.push({
+        target.push({
           dims: v,
           // Только Кт 90.01: возвраты текущего года 1С проводит сторно (отрицательным Кт), а Дт 90.01 — это и
           // реформация баланса в конце года (Дт 90.01 Кт 90.09): вычитание обнулило бы выручку декабря.
@@ -495,7 +530,7 @@ export async function readAccountingReport(
         });
       else if (k === "vat")
         // НДС — Дт 90.03 (Кт — реформация).
-        rows.push({
+        target.push({
           dims: v,
           quantity: 0,
           revenueCents: 0,
@@ -506,7 +541,7 @@ export async function readAccountingReport(
       else {
         // Себестоимость — Дт 90.02 (Кт — реформация).
         const c = cents("СуммаTurnoverDr");
-        rows.push({
+        target.push({
           dims: v,
           quantity: 0,
           revenueCents: 0,
@@ -529,7 +564,7 @@ export async function readAccountingReport(
         r.costExVatCents = undefined;
       }
     }
-  return { rows, scanned, missing: [...missing], uncosted };
+  return { rows, excluded, scanned, missing: [...missing], uncosted };
 }
 
 // ─── Свёртка ───
@@ -606,7 +641,7 @@ export async function readUnfReport(
   parts: readonly Bucket[],
   filter: TradeFilter,
   kind: "sales" | "purchases",
-): Promise<{ rows: ReportRow[]; scanned: number }> {
+): Promise<{ rows: ReportRow[]; excluded: ReportRow[]; scanned: number }> {
   const sales = kind === "sales";
   const register = await requireEntity(
     conn,
@@ -614,11 +649,8 @@ export async function readUnfReport(
     sales ? "Регистр накопления «Продажи»" : "Регистр накопления «Закупки»",
   );
   const need = new Set(dims);
-  if (filter.warehouses?.length) need.add("warehouse");
-  if (filter.departments?.length) need.add("department");
-  if (filter.managers?.length) need.add("manager");
-  if (filter.partners?.length) need.add("partner");
-  if (filter.orgKey) need.add("organization");
+  const where = rowFilter(filter);
+  for (const d of where.dims) need.add(d);
   const map: Array<[Dim, string, string]> = [
     ["item", "Номенклатура", "Номенклатура_Key"],
     ["itemGroup", "Номенклатура", "Номенклатура_Key"],
@@ -688,14 +720,8 @@ export async function readUnfReport(
         if (refOf(doc["Контрагент_Key"])) supplierOf.set(ref.toLowerCase(), refOf(doc["Контрагент_Key"])!);
     }
   }
-  const lower = (xs?: readonly string[]) =>
-    xs?.length ? new Set(xs.map((x) => x.replace(/[{}]/g, "").toLowerCase())) : undefined;
-  const fw = lower(filter.warehouses);
-  const fd = lower(filter.departments);
-  const fm = lower(filter.managers);
-  const fp = lower(filter.partners);
-  const ok = (v: string | undefined, f: Set<string> | undefined) => !f || (!!v && f.has(v.toLowerCase()));
   const rows: ReportRow[] = [];
+  const excluded: ReportRow[] = [];
   for (const { r, b } of raw) {
     const employee = refOf(r["Ответственный_Key"]);
     const manager = employee ? (staff?.users.get(employee.toLowerCase()) ?? employee) : undefined;
@@ -712,10 +738,10 @@ export async function readUnfReport(
       ...(need.has("operation") ? { operation: sales ? "Продажи" : "Закупки" } : {}),
       ...(need.has("period") ? { period: b.label } : {}),
     };
-    if (!ok(v.warehouse, fw) || !ok(v.department, fd) || !ok(v.manager, fm) || !ok(v.partner, fp)) continue;
-    if (filter.orgKey && v.organization?.toLowerCase() !== filter.orgKey.toLowerCase()) continue;
+    const picked = where.pick(v);
+    if (picked === "drop") continue;
     const amount = num(r["СуммаTurnover"]);
-    rows.push({
+    (picked === "excluded" ? excluded : rows).push({
       dims: v,
       quantity: num(r["КоличествоTurnover"]),
       revenueCents: Math.round(amount * 100),
@@ -730,5 +756,5 @@ export async function readUnfReport(
         : {}),
     });
   }
-  return { rows, scanned: raw.length };
+  return { rows, excluded, scanned: raw.length };
 }

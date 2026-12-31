@@ -673,6 +673,14 @@ describe("get_purchases_report — закупки в разрезах (УТ)", (
     expect(fake.violations).toEqual([]);
   });
 
+  it("excludePartners — закупки, кроме поставщика; сумма исключённого — в метриках закупок", async () => {
+    const { call } = await setup();
+    const r = await call({ groupBy: ["item"], excludePartners: [S2] });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({ amount: 700, excluded: { amount: 300 } });
+    expect(r.structuredContent["excluded"]).not.toHaveProperty("revenue");
+  });
+
   it("sortBy amount и abc; в Бухгалтерии — отказ с подсказкой get_purchases_breakdown", async () => {
     const { call } = await setup();
     const r = await call({ groupBy: ["item"], sortBy: "amount", abc: true });
@@ -725,6 +733,115 @@ describe("скидки в разрезах продаж (УТ)", () => {
       [D1, 5],
       [D2, 4],
     ]);
+  });
+});
+
+describe("исключения в отборах", () => {
+  const P2 = g("b", 2);
+  const W2 = g("f", 2);
+  const M2 = g("e", 2);
+  const NONE = "00000000-0000-0000-0000-000000000000";
+  const ROWS = [
+    sale({ dep: D1, item: I1, q: 2, rev: 200.1, cost: 120 }),
+    sale({ dep: D1, item: I2, q: 1, rev: 100.2, cost: 70, partner: P2, mgr: M2 }),
+    sale({ dep: D2, item: I1, q: 1, rev: 50.3, cost: 40, partner: P2, wh: W2 }),
+    // Розница без клиента, менеджера и подразделения.
+    sale({ dep: NONE, item: I2, q: 1, rev: 10.4, cost: 5, partner: NONE, mgr: NONE }),
+  ];
+  type Items = Array<Record<string, unknown>>;
+  const cents = (v: unknown) => Math.round(Number(v ?? 0) * 100);
+
+  it.each([
+    ["partners", "excludePartners", P2],
+    ["warehouses", "excludeWarehouses", W2],
+    ["managers", "excludeManagers", M2],
+    ["departments", "excludeDepartments", D2],
+  ])("%s: исключение = всё минус включение, по итогу и по каждой строке", async (only, except, ref) => {
+    const { call, fake } = await tradeSetup("ut11", () => ROWS);
+    for (const groupBy of [["item"], ["department", "item"], ["partner"]]) {
+      const all = await call({ groupBy });
+      const inc = await call({ groupBy, [only]: [ref] });
+      const exc = await call({ groupBy, [except]: [`{${ref.toUpperCase()}}`] });
+      expect(exc.isError, exc.text).toBeFalsy();
+      const key = (r: Record<string, unknown>) => groupBy.map((d) => String(r[`${d}Ref`] ?? "")).join("|");
+      const by = (rows: Items) => new Map(rows.map((r) => [key(r), r]));
+      for (const m of ["quantity", "revenue", "revenueExVat", "cost", "margin"]) {
+        expect(cents(exc.structuredContent[m])).toBe(
+          cents(all.structuredContent[m]) - cents(inc.structuredContent[m]),
+        );
+        expect((exc.structuredContent["excluded"] as Record<string, unknown>)[m]).toBe(
+          inc.structuredContent[m],
+        );
+        for (const [k, r] of by(all.structuredContent.items))
+          expect(cents(by(exc.structuredContent.items).get(k)?.[m])).toBe(
+            cents(r[m]) - cents(by(inc.structuredContent.items).get(k)?.[m]),
+          );
+      }
+      expect(all.structuredContent).not.toHaveProperty("excluded");
+      expect(inc.structuredContent).not.toHaveProperty("excluded");
+    }
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("строка без клиента при исключении остаётся; действует и на прошлый период", async () => {
+    const { call } = await tradeSetup("ut11", () => ROWS);
+    const r = await call({ groupBy: ["partner"], excludePartners: [P2], compareWith: "previousPeriod" });
+    expect(r.structuredContent.items.map((i) => [i["partnerRef"] ?? null, i["revenue"]])).toEqual([
+      [P1, 200.1],
+      [null, 10.4],
+    ]);
+    expect(r.structuredContent["compare"]).toMatchObject({
+      revenue: 210.5,
+      excluded: { revenue: 150.5 },
+    });
+  });
+
+  it("включение и исключение вместе: подразделение D1, кроме клиента P2; исключённое — внутри отбора", async () => {
+    const { call } = await tradeSetup("ut11", () => ROWS);
+    const r = await call({ groupBy: ["item"], departments: [D1], excludePartners: [P2] });
+    expect(r.structuredContent).toMatchObject({ revenue: 200.1, excluded: { revenue: 100.2 } });
+  });
+
+  it("одна ссылка и в отборе, и в исключении — отказ с именем отбора", async () => {
+    const { call } = await tradeSetup();
+    const r = await call({ groupBy: ["item"], partners: [P1, P2], excludePartners: [P2.toUpperCase()] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("в отборе partners, и в исключении");
+  });
+
+  it("переполнение: назван отбор, который добавил разрез", async () => {
+    const many = Array.from({ length: 1001 }, () => sale({ dep: D1, item: I1, q: 1, rev: 1, cost: 0 }));
+    const { call } = await tradeSetup("ut11", () => many, { ODATA_ANALYTICS_MAX_ROWS: "1000" });
+    const r = await call({ groupBy: ["department"], excludePartners: [P2] });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("отборы и исключения по partner добавили эти разрезы");
+    expect((await call({ groupBy: ["department"] })).text).not.toContain("добавили эти разрезы");
+  });
+
+  it("Бухгалтерия: подразделения исключаются, клиент — отказ; чужая себестоимость не отнимает маржу", async () => {
+    const row = (dep: string, over: object) => ({
+      Подразделение_Key: dep,
+      ExtDimension1: NG,
+      ExtDimension1_Type: "StandardODATA.Catalog_НоменклатурныеГруппы",
+      ...over,
+    });
+    const call = await bpSetup([
+      row(D1, { Account_Key: A.r, СуммаTurnoverCr: 1200, СуммаTurnoverDr: 0, КоличествоTurnoverCr: 3 }),
+      row(D1, { Account_Key: A.c, СуммаTurnoverDr: 700, СуммаTurnoverCr: 0 }),
+      row(D2, { Account_Key: A.r, СуммаTurnoverCr: 100, СуммаTurnoverDr: 0, КоличествоTurnoverCr: 1 }),
+      // Себестоимость D2 без номенклатурной группы: в отчёте без D2 она не мешает делить маржу по группам.
+      { Подразделение_Key: D2, Account_Key: A.c, СуммаTurnoverDr: 60, СуммаTurnoverCr: 0 },
+    ]);
+    const r = await call({ groupBy: ["itemGroup"], excludeDepartments: [D2] });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({
+      revenue: 1200,
+      margin: 500,
+      excluded: { revenue: 100, cost: 60, margin: 40 },
+    });
+    const p = await call({ groupBy: ["itemGroup"], excludePartners: [P1] });
+    expect(p.isError).toBe(true);
+    expect(p.text).toContain("для Управления торговлей");
   });
 });
 

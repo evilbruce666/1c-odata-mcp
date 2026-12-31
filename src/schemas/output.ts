@@ -637,8 +637,14 @@ export const salesReportResultSchema = z
     period: z.string().optional(),
     organization: z.string().optional(),
     ...salesReportMetrics,
+    excluded: z.object(salesReportMetrics).passthrough().optional(),
     compare: z
-      .object({ from: z.string(), to: z.string(), ...salesReportMetrics })
+      .object({
+        from: z.string(),
+        to: z.string(),
+        ...salesReportMetrics,
+        excluded: z.object(salesReportMetrics).passthrough().optional(),
+      })
       .passthrough()
       .optional(),
     uncostedSales: z
@@ -685,8 +691,14 @@ export const purchasesReportResultSchema = z
     period: z.string().optional(),
     organization: z.string().optional(),
     ...purchasesReportMetrics,
+    excluded: z.object(purchasesReportMetrics).passthrough().optional(),
     compare: z
-      .object({ from: z.string(), to: z.string(), ...purchasesReportMetrics })
+      .object({
+        from: z.string(),
+        to: z.string(),
+        ...purchasesReportMetrics,
+        excluded: z.object(purchasesReportMetrics).passthrough().optional(),
+      })
       .passthrough()
       .optional(),
     count: z.number(),
