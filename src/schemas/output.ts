@@ -636,6 +636,17 @@ export const salesReportResultSchema = z
     groupBy: z.array(z.string()),
     period: z.string().optional(),
     organization: z.string().optional(),
+    itemGroup: z
+      .object({ name: z.string(), ref: z.string(), includesSubgroups: z.boolean() })
+      .passthrough()
+      .optional(),
+    itemGroups: z
+      .array(
+        z
+          .object({ name: z.string(), ref: z.string(), path: z.string(), includesSubgroups: z.boolean() })
+          .passthrough(),
+      )
+      .optional(),
     ...salesReportMetrics,
     excluded: z.object(salesReportMetrics).passthrough().optional(),
     compare: z
@@ -666,6 +677,7 @@ export const salesReportResultSchema = z
           ...salesReportMetrics,
           prev: z.object(salesReportMetrics).passthrough().nullable().optional(),
           growth: z.number().nullable().optional(),
+          itemGroupPath: z.string().optional(),
           abcClass: z.enum(["A", "B", "C"]).optional(),
         })
         .passthrough(),
@@ -690,6 +702,17 @@ export const purchasesReportResultSchema = z
     groupBy: z.array(z.string()),
     period: z.string().optional(),
     organization: z.string().optional(),
+    itemGroup: z
+      .object({ name: z.string(), ref: z.string(), includesSubgroups: z.boolean() })
+      .passthrough()
+      .optional(),
+    itemGroups: z
+      .array(
+        z
+          .object({ name: z.string(), ref: z.string(), path: z.string(), includesSubgroups: z.boolean() })
+          .passthrough(),
+      )
+      .optional(),
     ...purchasesReportMetrics,
     excluded: z.object(purchasesReportMetrics).passthrough().optional(),
     compare: z
@@ -709,6 +732,7 @@ export const purchasesReportResultSchema = z
           ...purchasesReportMetrics,
           prev: z.object(purchasesReportMetrics).passthrough().nullable().optional(),
           growth: z.number().nullable().optional(),
+          itemGroupPath: z.string().optional(),
           abcClass: z.enum(["A", "B", "C"]).optional(),
         })
         .passthrough(),

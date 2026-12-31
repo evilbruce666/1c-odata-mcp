@@ -258,6 +258,8 @@ export interface TradeFilter {
   excludeManagers?: readonly string[] | undefined;
   excludePartners?: readonly string[] | undefined;
   orgKey?: string | undefined;
+  /** Товары выбранных папок (Ref_Key, как в справочнике); строка без товара под отбор не подходит. */
+  items?: ReadonlySet<string> | undefined;
 }
 
 type RowDims = Partial<Record<Dim, string>>;
@@ -280,9 +282,11 @@ function rowFilter(filter: TradeFilter): { dims: Dim[]; pick: (v: RowDims) => "k
   )
     .map(([dim, only, except]) => ({ dim, only: lower(only), except: lower(except) }))
     .filter((r) => r.only || r.except);
+  const { items } = filter;
   return {
-    dims: rules.map((r) => r.dim),
+    dims: [...rules.map((r) => r.dim), ...(items ? (["item"] as const) : [])],
     pick: (v) => {
+      if (items && !(v.item && items.has(v.item))) return "drop";
       const value = (d: Dim) => v[d]?.toLowerCase();
       if (rules.some(({ dim, only }) => only && !only.has(value(dim) ?? ""))) return "drop";
       return rules.some(({ dim, except }) => except?.has(value(dim) ?? "")) ? "excluded" : "keep";
@@ -303,7 +307,7 @@ export async function readTradeReport(
   const need = new Set(dims);
   const where = rowFilter(filter);
   // Разрезы, которых в отчёте нет: их добавляют отборы, и строк из 1С становится больше.
-  const added = where.dims.filter((d) => !need.has(d));
+  const added = where.dims.filter((d) => !need.has(d) && !(d === "item" && need.has("itemGroup")));
   for (const d of added) need.add(d);
   const registerDims = new Set<string>();
   const select: string[] = [];

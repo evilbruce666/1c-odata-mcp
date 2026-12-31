@@ -946,6 +946,8 @@ const OPTIONAL_OMIT: Record<string, string[]> = {
     ...["warehouses", "managers", "partners"],
     // Исключения: в Бухгалтерии — только подразделения, а одна ссылка в отборе и исключении — отказ (sales-report.test).
     ...["excludeWarehouses", "excludeDepartments", "excludeManagers", "excludePartners"],
+    // Папки товаров: в Бухгалтерии их нет — отказ.
+    ...["group", "groups", "itemGroupLevel"],
   ],
   // Поля денежных документов Управления торговлей: в Бухгалтерии — отказ, здесь проверяется схема Бухгалтерии.
   ...Object.fromEntries(

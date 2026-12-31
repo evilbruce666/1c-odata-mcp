@@ -134,6 +134,25 @@ function ancestry(group: ItemGroup, byRef: ReadonlyMap<string, ItemGroup>): Item
   return chain;
 }
 
+/**
+ * Свёртка папок до уровня дерева: 1 — корневые, папка выше уровня остаётся собой. Папки нет в списке — остаётся её
+ * ссылка: товар из отчёта не пропадает.
+ */
+export function folderAtLevel(groups: readonly ItemGroup[], level: number): (ref: string) => string {
+  const index = new Map(groups.map((g) => [g.ref, g]));
+  const known = new Map<string, string>();
+  return (ref) => {
+    let out = known.get(ref);
+    if (out === undefined) {
+      const folder = index.get(ref);
+      const chain = folder ? ancestry(folder, index) : [];
+      out = chain[Math.min(level, chain.length) - 1]?.ref ?? ref;
+      known.set(ref, out);
+    }
+    return out;
+  };
+}
+
 /** Путь группы от корня: по нему различаются одноимённые группы в разных ветках. */
 export function groupPath(group: ItemGroup, groups: readonly ItemGroup[]): string {
   return pathIn(group, new Map(groups.map((g) => [g.ref, g])));

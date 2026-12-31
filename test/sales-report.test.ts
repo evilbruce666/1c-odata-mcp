@@ -845,6 +845,157 @@ describe("исключения в отборах", () => {
   });
 });
 
+describe("папки товаров: отбор с подпапками и свёртка по уровням", () => {
+  const F = (n: number) => g("7", n);
+  const NONE = "00000000-0000-0000-0000-000000000000";
+  // Техника ─ Телефоны ─ Смартфоны (помечена на удаление); Чехлы — корневая; Петля А ↔ Петля Б — цикл в данных.
+  const FOLDERS = [
+    { Ref_Key: F(1), Description: "Техника", Parent_Key: NONE },
+    { Ref_Key: F(2), Description: "Телефоны", Parent_Key: F(1) },
+    { Ref_Key: F(3), Description: "Смартфоны", Parent_Key: F(2), DeletionMark: true },
+    { Ref_Key: F(4), Description: "Чехлы", Parent_Key: NONE },
+    { Ref_Key: F(5), Description: "Петля А", Parent_Key: F(6) },
+    { Ref_Key: F(6), Description: "Петля Б", Parent_Key: F(5) },
+  ];
+  // Товар n лежит в папке PLACE[n]; седьмой — без папки.
+  const PLACE = [F(1), F(2), F(3), F(3), F(4), F(5), NONE];
+  const ITEMS = PLACE.map((parent, n) => ({
+    Ref_Key: g("a", n + 1),
+    Description: `Товар ${n + 1}`,
+    Parent_Key: parent,
+    IsFolder: false,
+  }));
+  const ROWS = PLACE.map((_, n) =>
+    sale({ dep: D1, item: g("a", n + 1), q: 1, rev: 10 ** n / 100, cost: 0.01 }),
+  );
+  async function setup() {
+    const fake = fake1C(
+      { READ_ONLY: "true" },
+      {
+        schema: "ut11",
+        data: (q) => {
+          if (q.base === "AccumulationRegister_ВыручкаИСебестоимостьПродаж" && q.fn === "Turnovers")
+            return ROWS;
+          if (q.base !== "Catalog_Номенклатура") return undefined;
+          const f = String(q.params.get("$filter"));
+          if (f.includes("ТипНоменклатуры")) return [];
+          if (f.includes("IsFolder eq true")) return FOLDERS;
+          const parents = [...f.matchAll(/Parent_Key eq guid'([^']+)'/g)].map((m) => m[1]);
+          return parents.length ? ITEMS.filter((x) => parents.includes(x.Parent_Key)) : ITEMS;
+        },
+      },
+    );
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const call = async (args: object) => {
+      const r = (await client.callTool({
+        name: "read.analytics.get_sales_report",
+        arguments: { from: "2026-10-01", to: "2026-10-31", ...args },
+      })) as {
+        isError?: boolean;
+        structuredContent: Record<string, unknown> & { items: Array<Record<string, unknown>> };
+        content: { text: string }[];
+      };
+      return { ...r, text: r.content.map((c) => c.text).join("") };
+    };
+    return { call, fake };
+  }
+  // Выручка товара n — 10^(n-1) копеек: цифры суммы показывают, какие товары в неё вошли.
+  const digits = (v: unknown) =>
+    Math.round(Number(v) * 100)
+      .toString()
+      .padStart(7, "0");
+
+  it("group — с подпапками любой глубины, вместе с помеченными; разрез может быть любым", async () => {
+    const { call, fake } = await setup();
+    const r = await call({ groupBy: ["department"], group: "Техника" });
+    expect(r.isError, r.text).toBeFalsy();
+    expect(digits(r.structuredContent["revenue"])).toBe("0001111");
+    expect(r.structuredContent["itemGroup"]).toEqual({ name: "Техника", ref: F(1), includesSubgroups: true });
+    const byPath = await call({ groupBy: ["item"], group: "Техника/Телефоны" });
+    expect(digits(byPath.structuredContent["revenue"])).toBe("0001110");
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("groups — пересекающиеся папки не задваивают итог; group и groups вместе — отказ", async () => {
+    const { call } = await setup();
+    const r = await call({ groupBy: ["item"], groups: ["Техника", F(3), "Чехлы"] });
+    expect(digits(r.structuredContent["revenue"])).toBe("0011111");
+    expect(r.structuredContent["itemGroups"]).toMatchObject([
+      { name: "Техника", path: "Техника" },
+      { name: "Смартфоны", path: "Техника/Телефоны/Смартфоны" },
+      { name: "Чехлы" },
+    ]);
+    const both = await call({ groupBy: ["item"], group: "Чехлы", groups: ["Техника"] });
+    expect(both.isError).toBe(true);
+  });
+
+  it("itemGroupLevel: корневые, второй уровень, глубже дерева; сумма всегда равна итогу, товар без папки остаётся", async () => {
+    const { call } = await setup();
+    const plain = await call({ groupBy: ["itemGroup"] });
+    const at = async (itemGroupLevel: number) => {
+      const r = await call({ groupBy: ["itemGroup"], itemGroupLevel });
+      expect(r.isError, r.text).toBeFalsy();
+      const sum = r.structuredContent.items.reduce((t, i) => t + Math.round(Number(i["revenue"]) * 100), 0);
+      expect(sum).toBe(1111111);
+      expect(r.structuredContent["revenue"]).toBe(plain.structuredContent["revenue"]);
+      return Object.fromEntries(
+        r.structuredContent.items.map((i) => [
+          String(i["itemGroupPath"] ?? i["itemGroup"]),
+          digits(i["revenue"]),
+        ]),
+      );
+    };
+    const one = await at(1);
+    expect(one).toMatchObject({ Техника: "0001111", Чехлы: "0010000", null: "1000000" });
+    expect(await at(2)).toMatchObject({
+      Техника: "0000001",
+      "Техника/Телефоны": "0001110",
+      Чехлы: "0010000",
+    });
+    expect(await at(20)).toMatchObject({
+      "Техника/Телефоны": "0000010",
+      "Техника/Телефоны/Смартфоны": "0001100",
+    });
+    // Цикл в дереве запрос не вешает, товар не теряется.
+    expect(Object.values(one)).toContain("0100000");
+    // Без новых параметров пути в ответе нет.
+    expect(plain.text).not.toContain("itemGroupPath");
+  });
+
+  it("свёртка вместе с отбором и сравнением: prev свёрнут так же", async () => {
+    const { call } = await setup();
+    const r = await call({
+      groupBy: ["itemGroup"],
+      group: "Техника",
+      itemGroupLevel: 1,
+      compareWith: "previousPeriod",
+    });
+    expect(r.structuredContent.items).toHaveLength(1);
+    expect(r.structuredContent.items[0]).toMatchObject({
+      itemGroupRef: F(1),
+      revenue: 11.11,
+      prev: { revenue: 11.11 },
+      growth: 0,
+    });
+  });
+
+  it("itemGroupLevel без itemGroup и папки в Бухгалтерии — отказ с объяснением", async () => {
+    const { call } = await setup();
+    const r = await call({ groupBy: ["item"], itemGroupLevel: 1 });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("добавьте itemGroup");
+    const bp = await bpSetup();
+    for (const args of [{ group: "Техника" }, { groups: ["Техника"] }, { itemGroupLevel: 1 }]) {
+      const x = await bp({ groupBy: ["itemGroup"], ...args });
+      expect(x.isError).toBe(true);
+      expect(x.text).toContain("номенклатурная группа");
+    }
+  });
+});
+
 // ─── Сценарий «Разбор продаж за месяц» (sales_review) ───
 
 describe("сценарий sales_review: его вызовы работают в обеих конфигурациях", () => {

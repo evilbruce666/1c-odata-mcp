@@ -656,6 +656,18 @@ describe("Розница: продажи и закупки — итог, раз�
     expect(fake.violations).toEqual([]);
   });
 
+  it("папки товаров работают и в Рознице: отбор и свёртка — по справочнику «Номенклатура»", async () => {
+    const { call, fake } = setupReports();
+    const r = await call("read.analytics.get_sales_report", {
+      ...period,
+      groupBy: ["itemGroup"],
+      itemGroupLevel: 1,
+    });
+    expect(r.r.isError, r.text).toBeFalsy();
+    expect(JSON.parse(r.text)).toMatchObject({ revenue: 120, count: 1 });
+    expect(fake.violations).toEqual([]);
+  });
+
   it("исключения: склад и покупатель в продажах; у закупок склада нет — отказ, поставщик — можно", async () => {
     const { call } = setupReports();
     const other = "99999999-0000-4000-8000-000000000001";

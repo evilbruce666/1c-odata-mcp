@@ -9,7 +9,17 @@ import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { resolveNames } from "../odata/accounting.js";
 import { callAbortError, callPageStart } from "../odata/call-context.js";
-import { loadItemGroups, nomenclatureSet, readAllItems, readItemAttributes } from "../odata/inventory.js";
+import {
+  folderAtLevel,
+  groupPath,
+  loadItemGroups,
+  MAX_ITEM_GROUPS,
+  nomenclatureSet,
+  readAllItems,
+  readItemAttributes,
+  selectByItem,
+  type ItemGroup,
+} from "../odata/inventory.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { PARTNERS_CATALOG } from "../odata/partner-settlements.js";
 import {
@@ -215,7 +225,7 @@ const PURCHASES_DESCRIPTION =
   "умолчанию), quarter. У строки: quantity, amount и amountExVat (сумма закупки с НДС и без), discount (скидка поставщика). " +
   "compareWith — previousPeriod или previousYear: у строки prev и growth (рост суммы в %), итог сравнения — в compare. " +
   "sortBy — amount (по умолчанию), amountExVat, quantity, discount; abc=true — класс A/B/C по накопленной доле. Отборы: " +
-  "organization, warehouses, departments, managers, partners (Ref_Key поставщиков); exclude… — всё, кроме них (сумма — в excluded). count — всего строк; длинный список — " +
+  "organization, warehouses, departments, managers, partners (Ref_Key поставщиков); exclude… — всё, кроме них (сумма — в excluded); group или groups — папка товаров с подпапками, itemGroupLevel — свёртка папок до уровня дерева. count — всего строк; длинный список — " +
   "с offset=nextOffset.";
 
 function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void {
@@ -246,7 +256,8 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "growth (рост выручки в %), итог сравнения — в compare. sortBy — по чему сортировать (по умолчанию revenue); abc=true — " +
             "класс A/B/C по накопленной доле этой метрики (80 % / 95 %). Отборы: organization, а в УТ ещё warehouses, " +
             "departments, managers, partners (Ref_Key); excludeWarehouses, excludeDepartments, excludeManagers, excludePartners — " +
-            "всё, кроме них (сумма исключённого — в excluded); в Бухгалтерии — только подразделения. count — всего строк; длинный список — с offset=nextOffset." +
+            "всё, кроме них (сумма исключённого — в excluded); group или groups — папка товаров с подпапками; в Бухгалтерии — только " +
+            "подразделения. itemGroupLevel — свернуть itemGroup до уровня дерева (1 — корневые папки), itemGroupPath — путь папки. count — всего строк; длинный список — с offset=nextOffset." +
             " Штуки с розницей и возвратами по регистру УТ — read.analytics.get_sales_register.",
       inputSchema: z.object({
         database: databaseField,
@@ -297,6 +308,28 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         partners: refs("партнёра").describe(
           kind === "sales" ? "УТ: только эти клиенты (партнёры)" : "Только эти поставщики (партнёры)",
         ),
+        group: z
+          .string()
+          .trim()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe("Папка товаров с подпапками: Ref_Key, название или путь «Телефоны/Смартфоны»"),
+        groups: z
+          .array(z.string().trim().min(1).max(500))
+          .min(1)
+          .max(MAX_ITEM_GROUPS)
+          .optional()
+          .describe(`Несколько папок (до ${MAX_ITEM_GROUPS}) вместо group; товар входит один раз`),
+        itemGroupLevel: z
+          .number()
+          .int()
+          .min(1)
+          .max(20)
+          .optional()
+          .describe(
+            "Свернуть itemGroup до уровня дерева папок: 1 — корневые; папка выше уровня остаётся собой",
+          ),
         excludeWarehouses: refs("склада").describe("Кроме этих складов"),
         excludeDepartments: refs("подразделения").describe("Кроме этих подразделений"),
         excludeManagers: refs("пользователя").describe("Кроме этих менеджеров"),
@@ -358,6 +391,13 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           throw new InputError(
             "Отборы warehouses, managers и partners и их исключения — для Управления торговлей.",
           );
+        const byFolder = !!(a.group ?? a.groups);
+        if (!trade && (byFolder || a.itemGroupLevel))
+          throw new InputError(
+            "group, groups и itemGroupLevel — папки справочника товаров; в Бухгалтерии itemGroup — номенклатурная группа счёта 90, вложенности и папок у неё нет. Без них отчёт работает.",
+          );
+        if (a.itemGroupLevel && !dims.includes("itemGroup"))
+          throw new InputError("itemGroupLevel сворачивает папки: добавьте itemGroup в groupBy.");
         const granularity: Granularity | undefined = dims.includes("period")
           ? (a.period ?? "month")
           : undefined;
@@ -368,6 +408,11 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "Себестоимость без НДС в регистре «Продажи» Розницы заполнена не во всех строках, поэтому costExVat и marginExVat не показываются.",
           );
 
+        // Папки с подпапками — тем же выбором, что в get_sales_register.
+        const nomSet = byFolder || dims.includes("itemGroup") ? await nomenclatureSet(conn) : undefined;
+        const folders = byFolder
+          ? await selectByItem(conn, nomSet, [], { group: a.group, groups: a.groups })
+          : undefined;
         const tradeFilter = {
           warehouses: a.warehouses,
           departments: a.departments,
@@ -378,6 +423,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           excludeManagers: a.excludeManagers,
           excludePartners: a.excludePartners,
           orgKey: org?.ref,
+          items: folders && new Set(folders.attributes.keys()),
         };
         const read = async (from: string, to: string) => {
           const parts = buckets(from, to, granularity);
@@ -413,15 +459,17 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         const cur = await read(a.from, a.to);
         // Группа товара в УТ — папка номенклатуры (справочник читается один раз и кэшируется).
         let groupOf: ((item: string | undefined) => string | undefined) | undefined;
-        let groupNames = new Map<string, string>();
-        if (trade && dims.includes("itemGroup")) {
-          const set = await nomenclatureSet(conn);
-          if (set) {
-            const items = await readAllItems(conn, set);
-            groupOf = (i) => (i ? items.get(i)?.groupRef : undefined);
-            groupNames = new Map((await loadItemGroups(conn, set)).map((g) => [g.ref, g.name]));
-          }
+        let allGroups: readonly ItemGroup[] = folders?.groups ?? [];
+        if (trade && dims.includes("itemGroup") && nomSet) {
+          const items = folders?.attributes ?? (await readAllItems(conn, nomSet));
+          if (!folders) allGroups = await loadItemGroups(conn, nomSet);
+          const roll = a.itemGroupLevel ? folderAtLevel(allGroups, a.itemGroupLevel) : (ref: string) => ref;
+          groupOf = (i) => {
+            const folder = i ? items.get(i)?.groupRef : undefined;
+            return folder && roll(folder);
+          };
         }
+        const groupNames = new Map(allGroups.map((g) => [g.ref, g.name]));
         const rows = aggregate(cur.rows as ReportRow[], dims, groupOf);
         // Итог для ответа: метрик, которых у регистра нет вовсе, нет и при пустом результате — не «0». В Бухгалтерии нет
         // скидок (ревью 1.1), в продажах Розницы — себестоимости без НДС (ревью Розницы 1.1, второй раунд).
@@ -537,6 +585,14 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         const growth = (now: number, was: number) =>
           was === 0 ? null : Math.round(((now - was) / Math.abs(was)) * 1000) / 10;
 
+        // Путь папки — вместе с новыми параметрами: прежний ответ без них не меняется.
+        const withPath = dims.includes("itemGroup") && (byFolder || !!a.itemGroupLevel);
+        const pathOf = new Map(
+          (withPath ? [...new Set(page.flatMap((r) => r.dims.itemGroup ?? []))] : []).flatMap((ref) => {
+            const g = allGroups.find((x) => x.ref === ref);
+            return g ? [[ref, groupPath(g, allGroups)] as const] : [];
+          }),
+        );
         const items = shown.map((r) => {
           const out: Record<string, unknown> = {};
           for (const d of dims) {
@@ -545,6 +601,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             else {
               out[d] = v ? (names.get(d)?.get(v) ?? v) : null;
               if (v) out[`${d}Ref`] = v;
+              if (d === "itemGroup" && v && pathOf.has(v)) out["itemGroupPath"] = pathOf.get(v);
             }
           }
           const p = prevByKey?.get(r.key);
@@ -645,6 +702,25 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           groupBy: dims,
           ...(granularity ? { period: granularity } : {}),
           ...(org ? { organization: org.name } : {}),
+          ...(folders?.selectedGroup
+            ? {
+                itemGroup: {
+                  name: folders.selectedGroup.name,
+                  ref: folders.selectedGroup.ref,
+                  includesSubgroups: true,
+                },
+              }
+            : {}),
+          ...(folders?.selectedGroups
+            ? {
+                itemGroups: folders.selectedGroups.map((g) => ({
+                  name: g.name,
+                  ref: g.ref,
+                  path: groupPath(g, allGroups),
+                  includesSubgroups: true,
+                })),
+              }
+            : {}),
           ...metrics(totalOf(rows), kind),
           ...excludedOf(cur.excluded),
           ...(compare ? { compare } : {}),
