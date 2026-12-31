@@ -672,6 +672,27 @@ export const salesReportResultSchema = z
       .passthrough()
       .optional(),
     uncostedSales: uncostedSalesSchema,
+    costReadiness: z
+      .object({
+        running: z.boolean().optional(),
+        failed: z
+          .array(
+            z
+              .object({
+                month: z.string(),
+                organization: z.string().optional(),
+                organizationRef: z.string().optional(),
+                finishedAt: z.string().optional(),
+              })
+              .passthrough(),
+          )
+          .optional(),
+        pendingDocuments: z.number().optional(),
+        pendingFrom: z.string().optional(),
+        pendingMonths: z.array(z.string()).optional(),
+      })
+      .passthrough()
+      .optional(),
     count: z.number(),
     note: z.string().optional(),
     items: z.array(

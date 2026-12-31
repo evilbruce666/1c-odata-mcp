@@ -266,6 +266,8 @@ export interface FakeOptions {
   data?: (q: FakeQuery) => Record<string, unknown>[] | undefined;
   /** Объекты, не включённые в «Состав OData»: нет в $metadata, запрос к ним — 404. */
   hidden?: readonly string[];
+  /** Объекты, которых в снимке схемы нет: имя → поля и типы Edm. */
+  extra?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
 /** Параметры функции «Имя=значение,…»: запятая и скобка внутри кавычек — часть значения, '' — кавычка. */
@@ -285,6 +287,21 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     hidden.size
       ? xml.replace(/<EntitySet Name="([^"]+)"[^>]*\/>/g, (m, name: string) => (hidden.has(name) ? "" : m))
       : xml;
+  const extra = options.extra ?? {};
+  const withExtra = (xml: string) => {
+    const names = Object.entries(extra);
+    if (!names.length) return xml;
+    const types = names.map(
+      ([set, fields]) =>
+        `<EntityType Name="${set}">${Object.entries(fields)
+          .map(([n, t]) => `<Property Name="${n}" Type="${t}" Nullable="true"/>`)
+          .join("")}</EntityType>`,
+    );
+    const sets = names.map(([set]) => `<EntitySet Name="${set}" EntityType="StandardODATA.${set}"/>`);
+    return xml
+      .replace("<EntityType ", () => `${types.join("")}<EntityType `)
+      .replace("<EntitySet ", () => `${sets.join("")}<EntitySet `);
+  };
   const requests: FakeRequest[] = [];
   const violations: string[] = [];
   const kinds = operationKinds();
@@ -299,7 +316,7 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     const path = decodeURIComponent(pathPart);
     const params = new URLSearchParams(query);
     if (path === "$metadata")
-      return new Response(hide(SCHEMAS[schema].xml), {
+      return new Response(withExtra(hide(SCHEMAS[schema].xml)), {
         status: 200,
         headers: { "Content-Type": "application/xml" },
       });
@@ -308,7 +325,11 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     requests.push({ method, resource: base });
     if (process.env.FAKE_1C_TRACE)
       process.stderr.write(`[fake-1c] ${method} ${path}?${decodeURIComponent(query)}\n`);
-    const fields = hidden.has(base) ? undefined : entityFields(base, schema);
+    const fields = hidden.has(base)
+      ? undefined
+      : extra[base]
+        ? new Map(Object.entries(extra[base]))
+        : entityFields(base, schema);
     if (!fields) return odataError(404, `Сущность '${base}' не найдена`);
 
     // Виртуальная таблица регистра: поля — из её типа; действие документа — без полей.

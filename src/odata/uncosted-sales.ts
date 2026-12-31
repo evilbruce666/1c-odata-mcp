@@ -89,9 +89,29 @@ export interface UncostedCheck {
 }
 
 /**
- * Проверка с пределом времени: по его истечении прерывается и идущий запрос, а найденное к этому моменту остаётся. Отмена
- * клиента и лимит вызова прерывают её, как любое чтение.
+ * Дополнительная проверка с пределом времени: по его истечении прерывается и идущий запрос. true — не успела. Отмена
+ * клиента и лимит самого вызова остаются ошибкой, как у любого чтения.
  */
+export async function underTimeLimit(budgetMs: number, work: () => Promise<void>): Promise<boolean> {
+  if (budgetMs < 1) return true;
+  const timedOut = await withToolCall(
+    { signal: callSignal(), deadlineMs: Math.ceil(budgetMs), maxResponseChars: callResponseLimit() },
+    async () => {
+      try {
+        await work();
+        return false;
+      } catch (e) {
+        if (!callAbortError()) throw e;
+        return true;
+      }
+    },
+  );
+  const aborted = callAbortError();
+  if (aborted) throw aborted;
+  return timedOut;
+}
+
+/** Проверка с пределом времени: найденное к его истечению остаётся. */
 export async function findUncostedSales(
   conn: Connection,
   period: { from: string; to: string },
@@ -99,21 +119,7 @@ export async function findUncostedSales(
   budgetMs: number,
 ): Promise<UncostedCheck> {
   const state: UncostedCheck = {};
-  if (budgetMs < 1) return { stopped: "time" };
-  await withToolCall(
-    { signal: callSignal(), deadlineMs: Math.ceil(budgetMs), maxResponseChars: callResponseLimit() },
-    async () => {
-      try {
-        await walkBack(conn, period, readDay, state);
-      } catch (e) {
-        if (!callAbortError()) throw e;
-        state.stopped = "time";
-      }
-    },
-  );
-  // Прервана не проверка, а сам вызов.
-  const aborted = callAbortError();
-  if (aborted) throw aborted;
+  if (await underTimeLimit(budgetMs, () => walkBack(conn, period, readDay, state))) state.stopped = "time";
   if (state.found && state.stopped) state.found.complete = false;
   return state;
 }

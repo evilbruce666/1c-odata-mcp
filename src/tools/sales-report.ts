@@ -48,7 +48,8 @@ import {
 } from "../odata/sales-report.js";
 import { describeWarehouses } from "../odata/stock.js";
 import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
-import { uncostedForAnswer } from "../odata/uncosted-sales.js";
+import { costReadiness } from "../odata/cost-readiness.js";
+import { uncostedBudget, uncostedForAnswer } from "../odata/uncosted-sales.js";
 import { USERS } from "../odata/users.js";
 import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -255,7 +256,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "счёта нет: разрез по контрагенту и договору — get_sales_breakdown). period — day, week, month (по умолчанию), quarter. " +
             "У строки: quantity, revenue и revenueExVat (выручка с НДС и без), cost, costExVat, margin, marginExVat " +
             "(себестоимость и валовая прибыль; до расчёта себестоимости за месяц — предварительные, дату называет note). uncostedSales — в УТ, КА и ERP: с какого дня у проданных товаров ещё нет себестоимости и какая " +
-            "выручка из-за этого целиком попала в маржу. " +
+            "выручка из-за этого целиком попала в маржу; costReadiness — в УТ: расчёт идёт, прошёл с ошибками или документы ждут пересчёта. " +
             "Метрика, которую нельзя разделить по разрезу (в Бухгалтерии себестоимость и НДС без номенклатуры), не выводится — " +
             "сказано в note. compareWith — previousPeriod (такой же период перед этим; целые месяцы — столько же месяцев назад, месяц «по сегодня» — те же числа прошлого месяца) или previousYear: у строки prev и " +
             "growth (рост выручки в %), итог сравнения — в compare. sortBy — по чему сортировать (по умолчанию revenue); abc=true — " +
@@ -691,6 +692,17 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ? await preliminaryCloseNote(conn, a.from, a.to, org?.ref)
             : undefined;
         if (preliminary) notes.push(preliminary);
+        // Идёт ли расчёт себестоимости, были ли ошибки, что ждёт пересчёта (УТ).
+        const readiness =
+          kind === "sales" && trade && !unf && callPageStart() === 0
+            ? await costReadiness(conn, {
+                from: a.from,
+                to: a.to,
+                orgKey: org?.ref,
+                budgetMs: uncostedBudget(Date.now() - t0, conn.behavior.toolDeadlineMs),
+              })
+            : {};
+        if (readiness.note) notes.push(readiness.note);
         // Продажи последних дней без себестоимости: вся их выручка попала в маржу.
         let uncosted: Record<string, unknown> | undefined;
         if (
@@ -753,6 +765,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           ...excludedOf(cur.excluded),
           ...(compare ? { compare } : {}),
           ...(uncosted ? { uncostedSales: uncosted } : {}),
+          ...(readiness.field ? { costReadiness: readiness.field } : {}),
           count: sorted.length,
           note: notes.join(" "),
           items,
