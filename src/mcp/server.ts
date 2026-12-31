@@ -988,6 +988,9 @@ const NO_DEALS_UNF =
   "Сделки с клиентами (CRM) есть в Комплексной автоматизации, Управлении торговлей и ERP; в Рознице и УНФ таких " +
   "справочников нет. Ничего не записано.";
 const UNF_BY_DESIGN: Record<string, string> = {
+  "write.catalog.create_delivery_point":
+    "В Рознице и УНФ справочника «Точки доставки» нет: адрес доставки заведите в карточке контрагента в 1С. " +
+    "Ничего не записано.",
   "write.crm.create_deal": NO_DEALS_UNF,
   "write.crm.move_deal": NO_DEALS_UNF,
   "write.crm.update_deal": NO_DEALS_UNF,

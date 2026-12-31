@@ -163,6 +163,43 @@ describe("создание точки доставки", () => {
     expect(m.db[POINTS]).toHaveLength(4);
   });
 
+  it("ответ на создание потерян: повтор находит точку, второй нет", async () => {
+    const m = base();
+    const p = await m.call(CREATE, NEW);
+    const confirm = { ...NEW, confirm: true, operationId: p.sc["operationId"] };
+    const inner = globalThis.fetch;
+    let lost = false;
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      const res = await inner(input, init);
+      if (init?.method === "POST" && !lost) {
+        lost = true;
+        throw new TypeError("обрыв связи");
+      }
+      return res;
+    });
+    expect((await m.call(CREATE, confirm)).isError).toBe(true);
+    expect(lost).toBe(true);
+    const r = await m.call(CREATE, confirm);
+    expect(r.isError, r.text).toBe(false);
+    expect(m.db[POINTS]).toHaveLength(4);
+  });
+
+  it("дубль отключённой точки: отказ говорит, как её вернуть", async () => {
+    const m = base((db) => (db[POINTS]![0]!["НеИспользуется"] = true));
+    const again = { counterpartyRef: CP, address: "г. Тестовый, д. 1" };
+    expect((await m.call(CREATE, again)).text).toContain("Она отключена");
+    m.db[POINTS]![0]!["НеИспользуется"] = false;
+    expect((await m.call(CREATE, again)).text).not.toContain("отключена");
+  });
+
+  it("контрагент без партнёра — не «не найден»", async () => {
+    const m = base((db) => (db["Catalog_Контрагенты"]![0]!["Партнер_Key"] = EMPTY));
+    const r = await m.call(CREATE, NEW);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain("не указан партнёр");
+    expect(r.text).not.toContain("не найден");
+  });
+
   it("вторая основная — предупреждение с именем первой", async () => {
     const m = base((db) => (db[POINTS]![0]!["ОсновнаяТочка"] = true));
     expect((await m.call(CREATE, { ...NEW, main: true })).notes).toContain(HOME);
@@ -194,7 +231,12 @@ describe("создание точки доставки", () => {
     expect((await edit({ Description: "Дом", НеИспользуется: true, ЗонаДоставки_Key: ZONE2 })).isError).toBe(
       false,
     );
-    for (const fields of [{ Адрес: "д. 5" }, { АдресЗначение: "{}" }, { Owner: OTHER }]) {
+    for (const fields of [
+      { Адрес: "д. 5" },
+      { АдресЗначение: "{}" },
+      { Owner: OTHER },
+      { "Owner@odata.bind": `Catalog_Партнеры(guid'${OTHER}')` },
+    ]) {
       const r = await edit(fields);
       expect(r.isError).toBe(true);
       expect(r.text).toContain("create_delivery_point");
@@ -270,7 +312,9 @@ describe.each([
     const r = await m.call(tool, sale({ pointRef: HOME }));
     expect(r.isError, r.text).toBe(false);
     expect(r.notes).toContain("без зоны доставки");
-    expect(r.notes).toContain("без точки отправки склада");
+    expect(r.notes).toContain("отметьте одну");
+    expect(r.notes).toContain(DEPOT2);
+    expect(r.notes).not.toContain("create_delivery_point");
     expect(r.payload["СкладыСведенияДоставки"]).toBeUndefined();
     m.db[POINTS]!.at(-1)!["ОсновнаяТочка"] = true;
     const main = await m.call(tool, sale({ pointRef: HOME }));
@@ -394,4 +438,67 @@ it("справочник, который коннектор в УТ не пиш�
   expect(r.text).toContain("не поддержан для объекта");
   expect(r.text).toContain("Catalog_ЗоныДоставки");
   expect(r.text).not.toContain("только для Бухгалтерии");
+});
+
+it("склад без точек — совет создать её, а не отметить основную", async () => {
+  const m = base((db) => (db[POINTS] = db[POINTS]!.filter((p) => p["Owner"] !== WH)));
+  const r = await m.call(SHIP, sale({ pointRef: HOME }));
+  expect(r.notes).toContain("create_delivery_point");
+  expect(r.notes).not.toContain("отметьте одну");
+});
+
+it("реализация по заказу: расхождение доставки с заказом названо, совпадение — нет", async () => {
+  const ref = g("d", 2);
+  const m = base((db) => {
+    db["Document_ЗаказКлиента"] = [
+      {
+        Ref_Key: ref,
+        Number: "2",
+        Posted: true,
+        DeletionMark: false,
+        Статус: "КОбеспечению",
+        ТребуетсяДоставка: true,
+        ВариантПланированияДоставки: "ОтдельнымДокументом",
+        СпособДоставки25: "СиламиПеревозчика",
+        ПеревозчикПартнер_Key: CARRIER,
+        ТочкаДоставки_Key: HOME,
+        ЗонаДоставки_Key: EMPTY,
+        Партнер_Key: PARTNER,
+        Контрагент_Key: CP,
+        Организация_Key: ORG,
+        Соглашение_Key: AGR,
+        Товары: [
+          {
+            LineNumber: "1",
+            КодСтроки: "1",
+            Номенклатура_Key: ITEM,
+            Количество: 1,
+            ВариантОбеспечения: "Отгрузить",
+          },
+        ],
+      },
+    ];
+  });
+  const notes = async (d: Row) => (await m.call(SHIP, { ...sale(d), orderRef: ref })).notes;
+  const other = await notes({ pointRef: HOME });
+  expect(other).toContain("расходится с заказом");
+  for (const word of ["СиламиПеревозчика", "ОтдельнымДокументом", CARRIER]) expect(other).toContain(word);
+  expect(other).not.toContain("точка —");
+  expect(other).not.toContain("зона —");
+  const same = { pointRef: HOME, method: "carrier", carrierRef: CARRIER, planning: "separate" };
+  expect(await notes(same)).not.toContain("расходится");
+});
+
+it("Розница: точек доставки нет — отказ по замыслу", async () => {
+  const r = await mini1C("rtl30", {}).call(CREATE, { counterpartyRef: CP, address: "д. 1" });
+  expect(r.isError).toBe(true);
+  expect(r.text).toContain("В Рознице и УНФ справочника «Точки доставки» нет");
+});
+
+it("договор кредита в УТ без опубликованных партнёров: отказ называет «Состав OData»", async () => {
+  const { tradeNeeds } = await import("../src/mcp/write-needs.js");
+  const needs = await tradeNeeds(base().fake.conn, "Catalog_ДоговорыКредитовИДепозитов");
+  expect(needs.flatMap((n) => n.sets)).toEqual(
+    expect.arrayContaining(["Catalog_ДоговорыКредитовИДепозитов", "Catalog_Контрагенты", "Catalog_Партнеры"]),
+  );
 });

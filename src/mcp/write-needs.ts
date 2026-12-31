@@ -11,6 +11,7 @@ import {
   type MechanismSchema,
 } from "../odata/pricing.js";
 import { DELIVERY_OFF, DELIVERY_POINTS } from "../tools/delivery.js";
+import { LOAN_CONTRACTS } from "../tools/loans.js";
 import { TRADE_REPORT } from "../tools/commission.js";
 import { TRADE_ADVANCE } from "../tools/trade-advance.js";
 import { CORRECTION_SETS } from "../tools/trade-correction.js";
@@ -117,6 +118,7 @@ export async function tradeNeeds(conn: Connection, set: string): Promise<readonl
     "Catalog_СоглашенияСПоставщиками",
     "Catalog_БанковскиеСчетаКонтрагентов",
     "Catalog_КонтактныеЛицаПартнеров",
+    LOAN_CONTRACTS,
   ].includes(set)
     ? partnerOwned(set)
     : [one(set)];

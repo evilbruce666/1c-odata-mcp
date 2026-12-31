@@ -2120,14 +2120,13 @@ async function ownCatalogRefusal(
   fields: Record<string, unknown>,
 ): Promise<string | undefined> {
   if (!(await tradeBase(conn))) return undefined;
-  if (
-    entitySet.startsWith("Catalog_") &&
-    ("Owner_Key" in fields || "Predefined" in fields || "IsFolder" in fields)
-  )
+  // «Owner@odata.bind» меняет то же поле, что и «Owner».
+  const names = new Set(Object.keys(fields).map((k) => k.split("@")[0]!.trim()));
+  if (entitySet.startsWith("Catalog_") && ["Owner_Key", "Predefined", "IsFolder"].some((f) => names.has(f)))
     return "Владельца, признак группы и предопределённого элемента у справочника не меняют: создайте новый элемент. Ничего не записано.";
-  if (entitySet === DELIVERY_POINTS && POINT_FIXED.some((f) => f in fields)) return POINT_FIXED_REFUSAL;
+  if (entitySet === DELIVERY_POINTS && POINT_FIXED.some((f) => names.has(f))) return POINT_FIXED_REFUSAL;
   const rule = CHECKED_FIELDS[entitySet];
-  const hit = rule?.[0].filter((f) => f in fields) ?? [];
+  const hit = rule?.[0].filter((f) => names.has(f)) ?? [];
   return rule && hit.length
     ? `Не отправлено: ${hit.join(", ")} — меняет ${rule[1]}, там проверяются контрольные разряды и повторы.`
     : undefined;

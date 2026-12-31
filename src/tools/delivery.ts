@@ -89,6 +89,17 @@ async function pointsOf(conn: Connection, ownerSet: string, owner: string): Prom
   return rows.filter((r) => r["DeletionMark"] !== true);
 }
 
+/** Партнёр по ссылке на него или на контрагента. Контрагент без партнёра и неизвестная ссылка — разные отказы. */
+async function livePartner(conn: Connection, ref: string, what: string): Promise<string> {
+  const partner = await partnerOf(conn, ref);
+  if (partner) return partner;
+  return refuse(
+    (await readRow(conn, "Catalog_Контрагенты", ref))
+      ? `${what} ${ref}: у контрагента не указан партнёр, а доставка ведётся по партнёрам. Укажите его в карточке контрагента`
+      : `${what} ${ref} не найден`,
+  );
+}
+
 interface PointInput {
   counterpartyRef?: string | undefined;
   warehouse?: string | undefined;
@@ -106,20 +117,18 @@ async function createPoint(conn: Connection, a: PointInput): Promise<CallToolRes
   const ownerSet = a.warehouse ? WAREHOUSES : PARTNERS;
   const owner = a.warehouse
     ? await resolveWarehouse(conn, a.warehouse)
-    : await partnerOf(conn, a.counterpartyRef!);
-  if (!owner)
-    refuse(
-      a.warehouse
-        ? `Склад «${a.warehouse}» не найден`
-        : `Контрагент или партнёр ${a.counterpartyRef} не найден`,
-    );
+    : await livePartner(conn, a.counterpartyRef!, "Контрагент или партнёр");
+  if (!owner) refuse(`Склад «${a.warehouse}» не найден`);
   const address = a.address.replace(/\s+/g, " ");
   const own = await ownRef(conn, a.confirm);
   const others = (await pointsOf(conn, ownerSet, owner)).filter((p) => low(p["Ref_Key"]) !== own);
   const twin = others.find((p) => plain(p["Адрес"]) === plain(address));
   if (twin)
     refuse(
-      `Точка с этим адресом у владельца уже есть: «${String(twin["Description"])}» (${String(twin["Ref_Key"])})`,
+      `Точка с этим адресом у владельца уже есть: «${String(twin["Description"])}» (${String(twin["Ref_Key"])})` +
+        (twin["НеИспользуется"] === true
+          ? '. Она отключена: чтобы вернуть, write.entity.update_entity, fields {"НеИспользуется": false}'
+          : ""),
     );
   const zone = a.zone ? await resolveCatalogItem(conn, [ZONES], "Зона доставки", a.zone) : undefined;
   const notes: string[] = ["Адрес записан свободной строкой: по классификатору его раскладывает 1С."];
@@ -223,10 +232,33 @@ async function planningOf(
   return PLANNING.document;
 }
 
-/** Точка отправки склада: основная, иначе единственная. Несколько без основной — выбирает пользователь в 1С. */
-async function warehousePoint(conn: Connection, warehouse: string): Promise<ODataEntity | undefined> {
+/** Точка отправки склада: основная, иначе единственная. Несколько без основной — выбирает пользователь. */
+async function warehousePoint(
+  conn: Connection,
+  warehouse: string,
+): Promise<{ point: ODataEntity | undefined; several: ODataEntity[] }> {
   const points = (await pointsOf(conn, WAREHOUSES, warehouse)).filter((p) => p["НеИспользуется"] !== true);
-  return points.find((p) => p["ОсновнаяТочка"] === true) ?? (points.length === 1 ? points[0] : undefined);
+  const point =
+    points.find((p) => p["ОсновнаяТочка"] === true) ?? (points.length === 1 ? points[0] : undefined);
+  return { point, several: point ? [] : points };
+}
+
+/** Что в доставке реализации не так, как в заказе: пустое в заказе не сравнивается (доставка по строкам). */
+export function orderDeliveryNote(order: Row, head: Row): string | undefined {
+  const differs = (
+    [
+      ["способ", "СпособДоставки25"],
+      ["планирование", PLANNING_FIELDS.find((f) => f in head) ?? PLANNING_FIELDS[0]],
+      ["точка", "ТочкаДоставки_Key"],
+      ["зона", "ЗонаДоставки_Key"],
+      ["перевозчик", "ПеревозчикПартнер_Key"],
+    ] as const
+  ).filter(([, f]) => key(order[f]) && low(key(order[f])) !== low(key(head[f])));
+  return differs.length
+    ? `ВНИМАНИЕ: доставка расходится с заказом клиента: ${differs
+        .map(([label, f]) => `${label} — в заказе ${String(order[f])}, здесь ${key(head[f]) || "не указано"}`)
+        .join("; ")}. Если это не намеренно, задайте в delivery то же, что в заказе.`
+    : undefined;
 }
 
 /** Поля доставки шапки документа и заметки о том, чего 1С не хватит для проведения. */
@@ -260,12 +292,11 @@ export async function deliveryHead(
     if (low(point["Owner"]) !== low(doc.partner))
       refuse(`delivery: точка доставки ${d.pointRef} — другого клиента`);
   }
-  const carrier = d.carrierRef ? await partnerOf(conn, d.carrierRef) : undefined;
-  if (d.carrierRef && !carrier) refuse(`delivery: перевозчик ${d.carrierRef} не найден`);
+  const carrier = d.carrierRef ? await livePartner(conn, d.carrierRef, "delivery: перевозчик") : undefined;
   const zone = d.zone
     ? (await resolveCatalogItem(conn, [ZONES], "Зона доставки", d.zone)).ref
     : key(point?.["ЗонаДоставки_Key"]);
-  const from = await warehousePoint(conn, doc.warehouse);
+  const { point: from, several } = await warehousePoint(conn, doc.warehouse);
   const fromZone = key(from?.["ЗонаДоставки_Key"]);
 
   const notes: string[] = [];
@@ -275,7 +306,15 @@ export async function deliveryHead(
       ? fromZone
         ? []
         : [`зоны у точки склада «${String(from["Description"])}»`]
-      : ["точки отправки склада (write.catalog.create_delivery_point с warehouse и main=true)"]),
+      : several.length
+        ? [
+            "основной точки отправки склада: точек несколько, отметьте одну — write.entity.update_entity, " +
+              `${DELIVERY_POINTS}, fields {"ОсновнаяТочка": true}: ${several
+                .slice(0, 5)
+                .map((p) => `«${String(p["Description"])}» (${String(p["Ref_Key"])})`)
+                .join(", ")}`,
+          ]
+        : ["точки отправки склада (write.catalog.create_delivery_point с warehouse и main=true)"]),
   ];
   if (inDocument && lacks.length)
     notes.push(`ВНИМАНИЕ: 1С не проведёт документ с доставкой без ${lacks.join(" и без ")}.`);

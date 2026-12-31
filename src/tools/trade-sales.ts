@@ -12,7 +12,7 @@ import { tradeWriting } from "../odata/configuration.js";
 import { ok } from "./_shared.js";
 import { InputError } from "../errors.js";
 import { dealForDocument } from "./deals.js";
-import { deliveryHead, type DeliveryInput } from "./delivery.js";
+import { deliveryHead, orderDeliveryNote, type DeliveryInput } from "./delivery.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
 import {
@@ -317,8 +317,8 @@ interface OrderToShip {
   deal: string | undefined;
   /** «Заказ как счёт»: 1С не требует, чтобы строки были «к отгрузке». */
   asInvoice: boolean;
-  /** В заказе указана доставка: в реализацию её переносит пользователь. */
-  delivery?: boolean;
+  /** Заказ с доставкой: в реализацию её переносит пользователь, расхождение называем. */
+  delivery?: Row | undefined;
   rows: Row[];
 }
 
@@ -351,7 +351,7 @@ const orderOf = (orderRef: string, doc: Row): OrderToShip => {
     settlement: String(doc["ПорядокРасчетов"] ?? "") || undefined,
     deal: refOrEmpty(doc["Сделка_Key"]) || undefined,
     asInvoice: doc["ЭтоЗаказКакСчет"] === true,
-    delivery: doc["ТребуетсяДоставка"] === true,
+    delivery: doc["ТребуетсяДоставка"] === true ? doc : undefined,
     rows: rowsOf(doc, "Товары").filter((r) => r["Отменено"] !== true),
   };
 };
@@ -744,6 +744,8 @@ export async function createTradeSales(
     });
     Object.assign(head, delivery.head);
     notes.push(...delivery.notes);
+    const differs = order?.delivery && orderDeliveryNote(order.delivery, delivery.head);
+    if (differs) notes.push(differs);
   } else if (order?.delivery)
     notes.push(
       "В заказе клиента указана доставка, в реализацию она сама не переносится: передайте delivery.",
