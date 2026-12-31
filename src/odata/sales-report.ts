@@ -262,7 +262,9 @@ export async function readTradeReport(
   parts: readonly Bucket[],
   filter: TradeFilter,
   spec: TradeRegisterSpec = SALES_SPEC,
-): Promise<{ rows: ReportRow[]; scanned: number }> {
+  /** Есть ли в базе труд и накладные, если это уже выяснено прошлым чтением: без повторного вопроса к 1С. */
+  production?: boolean,
+): Promise<{ rows: ReportRow[]; scanned: number; production: boolean }> {
   const register = await requireEntity(conn, [spec.set], spec.label);
   const need = new Set(dims);
   if (filter.warehouses?.length) need.add("warehouse");
@@ -316,15 +318,16 @@ export async function readTradeReport(
   ];
   const days = parts.flatMap((b) => [b.from, b.to]).sort();
   const whole =
-    !!spec.cost &&
-    !!days.length &&
-    (await hasProductionCost(
-      conn,
-      register,
-      turnoversPath(register, days[0]!, days.at(-1)!, undefined, ["ХозяйственнаяОперация"]),
-      ["withVat", "exVat"],
-      "Turnover",
-    ));
+    production ??
+    (!!spec.cost &&
+      !!days.length &&
+      (await hasProductionCost(
+        conn,
+        register,
+        turnoversPath(register, days[0]!, days.at(-1)!, undefined, ["ХозяйственнаяОперация"]),
+        ["withVat", "exVat"],
+        "Turnover",
+      )));
   const lower = (xs?: readonly string[]) =>
     xs?.length ? new Set(xs.map((x) => x.replace(/[{}]/g, "").toLowerCase())) : undefined;
   const fw = lower(filter.warehouses);
@@ -400,7 +403,7 @@ export async function readTradeReport(
       });
     }
   }
-  return { rows, scanned };
+  return { rows, scanned, production: whole };
 }
 
 // ─── Бухгалтерия ───

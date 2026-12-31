@@ -641,6 +641,17 @@ export const salesReportResultSchema = z
       .object({ from: z.string(), to: z.string(), ...salesReportMetrics })
       .passthrough()
       .optional(),
+    uncostedSales: z
+      .object({
+        from: z.string(),
+        to: z.string(),
+        revenue: z.number(),
+        sharePercent: z.number(),
+        reportSharePercent: z.number().optional(),
+        complete: z.boolean(),
+      })
+      .passthrough()
+      .optional(),
     count: z.number(),
     note: z.string().optional(),
     items: z.array(

@@ -182,7 +182,9 @@ describe("get_sales_report в Управлении торговлей", () => {
     ]);
     // Первым идёт свёрнутый вопрос, есть ли в базе труд и накладные.
     const dims = seen.filter((x) => x.fn === "Turnovers").map((x) => x.args["Dimensions"]);
-    expect(dims).toEqual(["ХозяйственнаяОперация", "Подразделение"]);
+    // Последним — товары последнего дня: есть ли у них себестоимость (uncostedSales).
+    expect(dims).toEqual(["ХозяйственнаяОперация", "Подразделение", "АналитикаУчетаНоменклатуры"]);
+    expect(s["uncostedSales"]).toBeUndefined();
     expect(fake.violations).toEqual([]);
   });
 
@@ -280,6 +282,162 @@ describe("get_sales_report в Управлении торговлей", () => {
     expect(r.text).toContain("отборы отчёта число строк из 1С не уменьшают");
     expect(r.text).not.toContain("добавьте фильтр");
     expect(JSON.stringify((r as { _meta?: unknown })._meta)).toContain("overflow");
+  });
+});
+
+describe("продажи без себестоимости в конце периода (УТ)", () => {
+  const SERVICE = g("a", 9);
+  /** Продажи по дням; справочник отдаёт услуги; остальное — синтетика. */
+  async function days(
+    byDay: Record<string, Array<ReturnType<typeof sale>>>,
+    o: { services?: () => Record<string, unknown>[]; hidden?: string[] } = {},
+  ) {
+    const seen: FakeQuery[] = [];
+    const fake = fake1C(
+      { READ_ONLY: "true" },
+      {
+        schema: "ut11",
+        ...(o.hidden ? { hidden: o.hidden } : {}),
+        data: (q) => {
+          seen.push(q);
+          if (
+            q.base === "Catalog_Номенклатура" &&
+            String(q.params.get("$filter")).includes("ТипНоменклатуры")
+          )
+            return o.services ? o.services() : [{ Ref_Key: SERVICE }];
+          if (q.base !== "AccumulationRegister_ВыручкаИСебестоимостьПродаж" || q.fn !== "Turnovers")
+            return undefined;
+          const day = (k: string) => /\d{4}-\d{2}-\d{2}/.exec(String(q.args[k]))![0];
+          const [from, to] = [day("StartPeriod"), day("EndPeriod")];
+          return Object.entries(byDay)
+            .filter(([d]) => d >= from && d <= to)
+            .flatMap(([, r]) => r);
+        },
+      },
+    );
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await createServer(fake.ctx).connect(a);
+    const client = new Client({ name: "t", version: "1" });
+    await client.connect(b);
+    const call = async (args: object = {}) => {
+      const r = (await client.callTool({
+        name: "read.analytics.get_sales_report",
+        arguments: { from: "2026-10-01", to: "2026-10-31", groupBy: ["department"], ...args },
+      })) as { isError?: boolean; structuredContent: Record<string, unknown>; content: { text: string }[] };
+      return { ...r, text: r.content.map((c) => c.text).join("") };
+    };
+    return { call, fake, seen };
+  }
+  const costed = sale({ dep: D1, item: I1, q: 1, rev: 1000, cost: 700 });
+  const bare = (rev: number, over: Partial<Parameters<typeof sale>[0]> = {}) =>
+    sale({ dep: D1, item: I2, q: 1, rev, cost: 0, ...over });
+
+  it("хвост 30–31: первый день, сумма и доли; рассчитанные дни раньше не входят", async () => {
+    const { call, fake } = await days({
+      "2026-10-28": [bare(500)], // пробел раньше рассчитанного дня — не хвост
+      "2026-10-29": [costed, bare(20)], // 2 % — одиночный товар рассчитанного дня
+      "2026-10-30": [sale({ dep: D1, item: I1, q: 1, rev: 300, cost: 200 }), bare(100)], // посчитан частично
+      "2026-10-31": [bare(400)],
+    });
+    const r = await call();
+    expect(r.isError, r.text).toBeFalsy();
+    // 500 из 800 выручки товаров за два дня; выручка отчёта 500+1020+400+400 = 2320.
+    expect(r.structuredContent["uncostedSales"]).toEqual({
+      from: "2026-10-30",
+      to: "2026-10-31",
+      revenue: 500,
+      sharePercent: 62.5,
+      reportSharePercent: 21.6,
+      complete: true,
+    });
+    expect(String(r.structuredContent["note"])).toContain("маржа завышена. С 2026-10-30");
+    expect(fake.violations).toEqual([]);
+  });
+
+  it("рассчитанный период: предупреждения нет — ни из-за услуг, ни из-за возвратов, ни из-за мелочи", async () => {
+    const { call } = await days({
+      "2026-10-31": [costed, bare(900, { item: SERVICE }), bare(-500, { item: g("a", 3) }), bare(30)],
+    });
+    const r = await call();
+    expect(r.structuredContent["uncostedSales"]).toBeUndefined();
+    expect(r.text).not.toContain("завышена");
+  });
+
+  it("дни без продаж товаров пропускаются: в последний день только услуги, хвост виден", async () => {
+    const { call } = await days({
+      "2026-10-25": [costed],
+      "2026-10-28": [bare(400)],
+      "2026-10-31": [bare(900, { item: SERVICE })],
+    });
+    expect((await call()).structuredContent["uncostedSales"]).toMatchObject({
+      from: "2026-10-28",
+      revenue: 400,
+      sharePercent: 100,
+    });
+  });
+
+  it("отборы отчёта действуют и на проверку; товар за день складывается по складам и клиентам", async () => {
+    const rows = {
+      "2026-10-31": [
+        bare(400, { dep: D2 }),
+        // Один товар, два склада: себестоимость есть у одной строки — у товара она есть.
+        sale({ dep: D1, item: I1, q: 1, rev: 300, cost: 0 }),
+        sale({ dep: D1, item: I1, q: 1, rev: 300, cost: 500, wh: g("f", 2) }),
+      ],
+    };
+    const { call } = await days(rows);
+    expect((await call({ departments: [D1] })).structuredContent["uncostedSales"]).toBeUndefined();
+    expect((await call({ departments: [D2] })).structuredContent["uncostedSales"]).toMatchObject({
+      revenue: 400,
+      sharePercent: 100,
+    });
+  });
+
+  it("глубина ограничена 32 днями: рассчитанного дня нет — сказано, complete=false", async () => {
+    const all: Record<string, Array<ReturnType<typeof sale>>> = {};
+    for (let i = 0; i < 61; i++)
+      all[new Date(Date.UTC(2026, 8, 1 + i)).toISOString().slice(0, 10)] = [bare(10)];
+    const { call, seen } = await days(all);
+    const r = await call({ from: "2026-09-01" });
+    expect(r.structuredContent["uncostedSales"]).toMatchObject({
+      from: "2026-09-30",
+      revenue: 320,
+      complete: false,
+    });
+    expect(String(r.structuredContent["note"])).toContain("могут быть и раньше 2026-09-30");
+    expect(seen.filter((q) => q.args["Dimensions"] === "АналитикаУчетаНоменклатуры")).toHaveLength(32);
+  });
+
+  it("период по будущую дату: проверка начинается с сегодняшнего дня", async () => {
+    const now = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+    const { call, seen } = await days({ [today]: [costed] });
+    const r = await call({ from: today, to: `${now.getFullYear() + 1}-12-31` });
+    expect(r.isError, r.text).toBeFalsy();
+    const checks = seen.filter((q) => q.args["Dimensions"] === "АналитикаУчетаНоменклатуры");
+    expect(checks.map((q) => q.args["StartPeriod"])).toEqual([`datetime'${today}T00:00:00'`]);
+  });
+
+  it("сбой проверки отчёт не отменяет, но назван; справочник не опубликован — тоже", async () => {
+    const broken = await days(
+      { "2026-10-31": [bare(400)] },
+      {
+        services: () => {
+          throw new Error("сбой справочника");
+        },
+      },
+    );
+    for (const { call } of [
+      broken,
+      await days({ "2026-10-31": [bare(400)] }, { hidden: ["Catalog_Номенклатура"] }),
+    ]) {
+      const r = await call();
+      expect(r.isError, r.text).toBeFalsy();
+      expect(r.structuredContent["revenue"]).toBe(400);
+      expect(r.structuredContent["uncostedSales"]).toBeUndefined();
+      expect(String(r.structuredContent["note"])).toContain("Не удалось проверить");
+    }
   });
 });
 

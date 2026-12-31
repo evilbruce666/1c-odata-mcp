@@ -8,7 +8,7 @@ import type { Connection, ServerContext } from "../context.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { InputError } from "../errors.js";
 import { resolveNames } from "../odata/accounting.js";
-import { callPageStart } from "../odata/call-context.js";
+import { callAbortError, callPageStart } from "../odata/call-context.js";
 import { loadItemGroups, nomenclatureSet, readAllItems, readItemAttributes } from "../odata/inventory.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import { PARTNERS_CATALOG } from "../odata/partner-settlements.js";
@@ -37,6 +37,7 @@ import {
 } from "../odata/sales-report.js";
 import { describeWarehouses } from "../odata/stock.js";
 import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
+import { findUncostedSales, UNCOSTED_MAX_DAYS } from "../odata/uncosted-sales.js";
 import { USERS } from "../odata/users.js";
 import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -236,7 +237,8 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "в Бухгалтерии item, itemGroup (номенклатурная группа), department, organization, period — по счёту 90 (покупателя у " +
             "счёта нет: разрез по контрагенту и договору — get_sales_breakdown). period — day, week, month (по умолчанию), quarter. " +
             "У строки: quantity, revenue и revenueExVat (выручка с НДС и без), cost, costExVat, margin, marginExVat " +
-            "(себестоимость и валовая прибыль; до расчёта себестоимости за месяц — предварительные, дату называет note). " +
+            "(себестоимость и валовая прибыль; до расчёта себестоимости за месяц — предварительные, дату называет note). uncostedSales — в УТ, КА и ERP: с какого дня у проданных товаров ещё нет себестоимости и какая " +
+            "выручка из-за этого целиком попала в маржу. " +
             "Метрика, которую нельзя разделить по разрезу (в Бухгалтерии себестоимость и НДС без номенклатуры), не выводится — " +
             "сказано в note. compareWith — previousPeriod (такой же период перед этим; целые месяцы — столько же месяцев назад, месяц «по сегодня» — те же числа прошлого месяца) или previousYear: у строки prev и " +
             "growth (рост выручки в %), итог сравнения — в compare. sortBy — по чему сортировать (по умолчанию revenue); abc=true — " +
@@ -340,24 +342,19 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             "Себестоимость без НДС в регистре «Продажи» Розницы заполнена не во всех строках, поэтому costExVat и marginExVat не показываются.",
           );
 
+        const tradeFilter = {
+          warehouses: a.warehouses,
+          departments: a.departments,
+          managers: a.managers,
+          partners: a.partners,
+          orgKey: org?.ref,
+        };
         const read = async (from: string, to: string) => {
           const parts = buckets(from, to, granularity);
           if (unf)
             return {
               parts,
-              ...(await readUnfReport(
-                conn,
-                dims,
-                parts,
-                {
-                  warehouses: a.warehouses,
-                  departments: a.departments,
-                  managers: a.managers,
-                  partners: a.partners,
-                  orgKey: org?.ref,
-                },
-                kind,
-              )),
+              ...(await readUnfReport(conn, dims, parts, tradeFilter, kind)),
               missing: [] as string[],
               uncosted: [] as { from: string; to: string }[],
             };
@@ -368,13 +365,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
                 conn,
                 dims,
                 parts,
-                {
-                  warehouses: a.warehouses,
-                  departments: a.departments,
-                  managers: a.managers,
-                  partners: a.partners,
-                  orgKey: org?.ref,
-                },
+                tradeFilter,
                 kind === "sales" ? SALES_SPEC : PURCHASES_SPEC,
               )),
               missing: [] as string[],
@@ -560,6 +551,45 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ? await preliminaryCloseNote(conn, a.from, a.to, org?.ref)
             : undefined;
         if (preliminary) notes.push(preliminary);
+        // Продажи последних дней без себестоимости: вся их выручка попала в маржу. Сбой проверки отчёт не отменяет.
+        let uncosted: Record<string, unknown> | undefined;
+        if (kind === "sales" && trade && !unf && callPageStart() === 0 && rows.length) {
+          try {
+            const u = await findUncostedSales(
+              conn,
+              a.from,
+              a.to,
+              tradeFilter,
+              "production" in cur && cur.production,
+            );
+            if (u) {
+              const percent = (part: number, whole: number) => Math.round((part / whole) * 1000) / 10;
+              const whole = total(rows).revenueCents;
+              const share = percent(u.revenueCents, u.goodsCents);
+              const reportShare = whole > 0 ? percent(u.revenueCents, whole) : undefined;
+              uncosted = {
+                from: u.from,
+                to: u.to,
+                revenue: u.revenueCents / 100,
+                sharePercent: share,
+                ...(reportShare !== undefined ? { reportSharePercent: reportShare } : {}),
+                complete: u.complete,
+              };
+              notes.push(
+                `ВНИМАНИЕ: маржа завышена. С ${u.from} у проданных товаров на ${u.revenueCents / 100} нет себестоимости ` +
+                  `(${share} % выручки товаров за эти дни${reportShare !== undefined ? `, ${reportShare} % выручки отчёта` : ""}): эта выручка целиком вошла в margin.` +
+                  (u.complete
+                    ? ""
+                    : ` Рассчитанный день не найден: проверка идёт с конца периода не дальше ${UNCOSTED_MAX_DAYS} дней и ограничена по времени, продажи без себестоимости могут быть и раньше ${u.from}.`),
+              );
+            }
+          } catch (e) {
+            if (callAbortError()) throw e;
+            notes.push(
+              `Не удалось проверить, есть ли себестоимость у последних продаж (${e instanceof Error ? e.message : String(e)}): если её нет, маржа завышена.`,
+            );
+          }
+        }
         if (a.compareWith)
           notes.push(
             kind === "sales"
@@ -577,6 +607,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           ...(org ? { organization: org.name } : {}),
           ...metrics(totalOf(rows), kind),
           ...(compare ? { compare } : {}),
+          ...(uncosted ? { uncostedSales: uncosted } : {}),
           count: sorted.length,
           note: notes.join(" "),
           items,
