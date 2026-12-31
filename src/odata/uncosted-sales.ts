@@ -1,5 +1,6 @@
 import type { Connection } from "../context.js";
 import { fetchAllForAggregation } from "./aggregate.js";
+import { callAbortError, callResponseLimit, callSignal, withToolCall } from "./call-context.js";
 import { nomenclatureSet } from "./inventory.js";
 import { and, cmp, or } from "./query.js";
 import { readTradeReport, type TradeFilter } from "./sales-report.js";
@@ -29,8 +30,21 @@ export interface UncostedSales {
 const UNCOSTED_SHARE = 0.05;
 /** Глубина проверки: месяц и день — обычный срок между расчётами. На каждый день — один запрос. */
 export const UNCOSTED_MAX_DAYS = 32;
-/** Дольше проверка отчёт не задерживает. */
-const UNCOSTED_MAX_MS = 20_000;
+/** Проверка — дополнение к отчёту: дольше она его не задерживает. */
+const UNCOSTED_MAX_MS = 10_000;
+/** К этому времени от начала вызова проверка обязана закончиться: клиенты обычно ждут ответ минуту. */
+const CALL_MAX_MS = 45_000;
+
+/**
+ * Сколько времени есть у проверки: остаток до предела вызова, а при ODATA_TOOL_DEADLINE_MS — до 70 % лимита. Готовый
+ * отчёт не должен пропасть из-за проверки (ревью 31.12.2026: на облачной 1С с секундой на запрос отчёт обрывался).
+ */
+export const uncostedBudget = (spentMs: number, toolDeadlineMs: number): number =>
+  Math.min(
+    UNCOSTED_MAX_MS,
+    CALL_MAX_MS - spentMs,
+    toolDeadlineMs > 0 ? toolDeadlineMs * 0.7 - spentMs : Infinity,
+  );
 /** У услуг и работ нулевая себестоимость нормальна. */
 const SERVICE_TYPES = ["Услуга", "Работа"];
 const TYPE_FIELD = "ТипНоменклатуры";
@@ -60,22 +74,59 @@ async function serviceRefs(conn: Connection): Promise<Set<string>> {
   return new Set(rows.map((r) => String(r["Ref_Key"]).toLowerCase()));
 }
 
-/** Хвост периода без себестоимости; undefined — последний день с продажами товаров рассчитан. Отборы — как у отчёта. */
+/** found — хвост без себестоимости; stopped — почему проверка не дошла до рассчитанного дня или начала периода. */
+export interface UncostedCheck {
+  found?: UncostedSales | undefined;
+  stopped?: "time" | "days";
+}
+
+/**
+ * Проверка с пределом времени: по его истечении прерывается и идущий запрос, а найденное к этому моменту остаётся. Отмена
+ * клиента и лимит вызова прерывают её, как любое чтение.
+ */
 export async function findUncostedSales(
   conn: Connection,
-  from: string,
-  to: string,
+  period: { from: string; to: string },
   filter: TradeFilter,
   production: boolean,
-): Promise<UncostedSales | undefined> {
-  const started = Date.now();
+  budgetMs: number,
+): Promise<UncostedCheck> {
+  const state: UncostedCheck = {};
+  if (budgetMs < 1) return { stopped: "time" };
+  await withToolCall(
+    { signal: callSignal(), deadlineMs: Math.ceil(budgetMs), maxResponseChars: callResponseLimit() },
+    async () => {
+      try {
+        await walkBack(conn, period, filter, production, state);
+      } catch (e) {
+        if (!callAbortError()) throw e;
+        state.stopped = "time";
+      }
+    },
+  );
+  // Прервана не проверка, а сам вызов.
+  const aborted = callAbortError();
+  if (aborted) throw aborted;
+  if (state.found && state.stopped) state.found.complete = false;
+  return state;
+}
+
+/** По дню с конца периода, пока последний прочитанный день не окажется рассчитанным. Отборы — как у отчёта. */
+async function walkBack(
+  conn: Connection,
+  { from, to }: { from: string; to: string },
+  filter: TradeFilter,
+  production: boolean,
+  state: UncostedCheck,
+): Promise<void> {
   const today = localToday();
-  let found: UncostedSales | undefined;
+  const last = to < today ? to : today;
   let services: Set<string> | undefined;
-  let day = to < today ? to : today;
-  for (let n = 0; day >= from; n++, day = dayBefore(day)) {
-    if (n >= UNCOSTED_MAX_DAYS || Date.now() - started > UNCOSTED_MAX_MS)
-      return found && { ...found, complete: false };
+  for (let n = 0, day = last; day >= from; n++, day = dayBefore(day)) {
+    if (n >= UNCOSTED_MAX_DAYS) {
+      state.stopped = "days";
+      return;
+    }
     const { rows } = await readTradeReport(
       conn,
       ["item"],
@@ -104,14 +155,13 @@ export async function findUncostedSales(
       if (t.cost === 0) missing += t.revenue;
     }
     if (!goods) continue;
-    if (missing < goods * UNCOSTED_SHARE) return found;
-    found = {
+    if (missing < goods * UNCOSTED_SHARE) return;
+    state.found = {
       from: day,
-      to,
-      revenueCents: missing + (found?.revenueCents ?? 0),
-      goodsCents: goods + (found?.goodsCents ?? 0),
+      to: last,
+      revenueCents: missing + (state.found?.revenueCents ?? 0),
+      goodsCents: goods + (state.found?.goodsCents ?? 0),
       complete: true,
     };
   }
-  return found;
 }

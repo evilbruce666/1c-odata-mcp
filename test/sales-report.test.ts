@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer } from "../src/mcp/server.js";
 import { aggregate, buckets, minusYear, previousPeriod } from "../src/odata/sales-report.js";
+import { withToolCall } from "../src/odata/call-context.js";
+import { findUncostedSales, uncostedBudget } from "../src/odata/uncosted-sales.js";
 import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
 import { PROMPTS } from "../src/mcp/prompts.js";
 
@@ -290,11 +292,11 @@ describe("продажи без себестоимости в конце пер�
   /** Продажи по дням; справочник отдаёт услуги; остальное — синтетика. */
   async function days(
     byDay: Record<string, Array<ReturnType<typeof sale>>>,
-    o: { services?: () => Record<string, unknown>[]; hidden?: string[] } = {},
+    o: { services?: () => Record<string, unknown>[]; hidden?: string[]; env?: Record<string, string> } = {},
   ) {
     const seen: FakeQuery[] = [];
     const fake = fake1C(
-      { READ_ONLY: "true" },
+      { READ_ONLY: "true", ...o.env },
       {
         schema: "ut11",
         ...(o.hidden ? { hidden: o.hidden } : {}),
@@ -417,6 +419,81 @@ describe("продажи без себестоимости в конце пер�
     expect(r.isError, r.text).toBeFalsy();
     const checks = seen.filter((q) => q.args["Dimensions"] === "АналитикаУчетаНоменклатуры");
     expect(checks.map((q) => q.args["StartPeriod"])).toEqual([`datetime'${today}T00:00:00'`]);
+  });
+
+  /** Запросы проверки (товары за день) отвечают с задержкой и прерываются, как настоящие. */
+  function slowCheck(ms: number) {
+    const fast = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if (decodeURIComponent(String(input)).includes("Dimensions='АналитикаУчетаНоменклатуры'"))
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, ms);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(t);
+            reject(init.signal!.reason as Error);
+          });
+        });
+      return fast(input, init);
+    });
+  }
+  const DECEMBER_LIKE = Object.fromEntries(
+    Array.from({ length: 31 }, (_, i) => [`2026-10-${String(i + 1).padStart(2, "0")}`, [bare(10)]]),
+  );
+
+  // Ревью 31.12.2026: до 32 запросов проверки не укладывались в лимит, и готовый отчёт пропадал. Прежние тесты
+  // отвечали мгновенно и времени не видели.
+  it("медленная 1С: проверка укладывается в остаток лимита вызова, отчёт приходит с найденным", async () => {
+    const { call } = await days(DECEMBER_LIKE, { env: { ODATA_TOOL_DEADLINE_MS: "4000" } });
+    await call({ to: "2026-10-01" }); // схема уже прочитана
+    slowCheck(300);
+    const r = await call();
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent["revenue"]).toBe(310);
+    expect(r.structuredContent["uncostedSales"]).toMatchObject({ to: "2026-10-31", complete: false });
+    expect(String(r.structuredContent["note"])).toContain("Рассчитанный день не найден");
+  });
+
+  it("один долгий запрос проверки прерывается сам, отчёт цел и пробел назван", async () => {
+    const { call } = await days(DECEMBER_LIKE, { env: { ODATA_TOOL_DEADLINE_MS: "3000" } });
+    await call({ to: "2026-10-01" });
+    slowCheck(60_000);
+    const r = await call();
+    expect(r.isError, r.text).toBeFalsy();
+    expect(r.structuredContent["revenue"]).toBe(310);
+    expect(r.structuredContent["uncostedSales"]).toBeUndefined();
+    expect(String(r.structuredContent["note"])).toContain("проверить не успели");
+  });
+
+  it("отмена самого вызова — отмена, а не «проверить не удалось»", async () => {
+    const { fake } = await days(DECEMBER_LIKE);
+    slowCheck(60_000);
+    const cancel = new AbortController();
+    const pending = withToolCall({ signal: cancel.signal, deadlineMs: 0 }, () =>
+      findUncostedSales(fake.ctx.db(), { from: "2026-10-01", to: "2026-10-31" }, {}, false, 30_000),
+    );
+    setTimeout(() => cancel.abort(), 300);
+    await expect(pending).rejects.toThrow(/отменён клиентом/);
+  });
+
+  it("бюджет проверки: не больше 10 с, до 45-й секунды вызова и до 70 % лимита", () => {
+    expect(uncostedBudget(1000, 0)).toBe(10_000);
+    expect(uncostedBudget(40_000, 0)).toBe(5000);
+    expect(uncostedBudget(48_500, 0)).toBeLessThan(0);
+    expect(uncostedBudget(5000, 15_000)).toBe(5500);
+  });
+
+  it("32 дня без продаж товаров: ранние дни не проверялись — сказано", async () => {
+    const { call } = await days({ "2026-09-05": [bare(400)] });
+    const r = await call({ from: "2026-09-01" });
+    expect(r.structuredContent["uncostedSales"]).toBeUndefined();
+    expect(String(r.structuredContent["note"])).toContain("более ранние дни не проверялись");
+  });
+
+  it("крупный возврат: доля от выручки отчёта больше 100 % не показывается", async () => {
+    const { call } = await days({ "2026-10-31": [bare(400), bare(-300, { item: g("a", 3) })] });
+    const u = (await call()).structuredContent["uncostedSales"] as Record<string, unknown>;
+    expect(u).toMatchObject({ revenue: 400, sharePercent: 100 });
+    expect(u).not.toHaveProperty("reportSharePercent");
   });
 
   it("сбой проверки отчёт не отменяет, но назван; справочник не опубликован — тоже", async () => {
@@ -814,6 +891,15 @@ describe("исключения в отборах", () => {
     const { call } = await tradeSetup("ut11", () => ROWS);
     const r = await call({ groupBy: ["item"], departments: [D1], excludePartners: [P2] });
     expect(r.structuredContent).toMatchObject({ revenue: 200.1, excluded: { revenue: 100.2 } });
+  });
+
+  it("под исключение ничего не попало — сказано: контрагента вместо партнёра иначе не заметить", async () => {
+    const { call } = await tradeSetup("ut11", () => ROWS);
+    const r = await call({ groupBy: ["item"], excludePartners: [g("b", 77)] });
+    expect(r.structuredContent).toMatchObject({ revenue: 361, excluded: { revenue: 0 } });
+    expect(String(r.structuredContent["note"])).toContain("не попала ни одна строка");
+    const hit = await call({ groupBy: ["item"], excludePartners: [P2] });
+    expect(String(hit.structuredContent["note"])).not.toContain("не попала ни одна строка");
   });
 
   it("одна ссылка и в отборе, и в исключении — отказ с именем отбора", async () => {

@@ -48,7 +48,7 @@ import {
 } from "../odata/sales-report.js";
 import { describeWarehouses } from "../odata/stock.js";
 import { lastCostCalculation, lastMonthClose, preliminaryCloseNote } from "../odata/trade-cost.js";
-import { findUncostedSales, UNCOSTED_MAX_DAYS } from "../odata/uncosted-sales.js";
+import { findUncostedSales, UNCOSTED_MAX_DAYS, uncostedBudget } from "../odata/uncosted-sales.js";
 import { USERS } from "../odata/users.js";
 import { purchasesReportResultSchema, salesReportResultSchema } from "../schemas/output.js";
 import { databaseField, dateField, guard, ok } from "./_shared.js";
@@ -63,6 +63,8 @@ const refs = (label: string) =>
     .max(50)
     .optional();
 const DEPARTMENT_SETS = ["Catalog_СтруктураПредприятия", "Catalog_ПодразделенияОрганизаций"] as const;
+/** В регистре продаж УТ, КА и ERP подразделение — из «Структуры предприятия». */
+const TRADE_DEPARTMENT_SETS = ["Catalog_СтруктураПредприятия"] as const;
 /** В Бухгалтерии измерение проводок — подразделение организации. */
 const ACCOUNTING_DEPARTMENT_SETS = ["Catalog_ПодразделенияОрганизаций"] as const;
 /** Розница и УНФ: склады и подразделения — «Структурные единицы». */
@@ -423,7 +425,7 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         const tree = a.includeSubdepartments
           ? await departmentTree(
               conn,
-              unf ? [UNF_UNITS] : trade ? DEPARTMENT_SETS : ACCOUNTING_DEPARTMENT_SETS,
+              unf ? [UNF_UNITS] : trade ? TRADE_DEPARTMENT_SETS : ACCOUNTING_DEPARTMENT_SETS,
             )
           : undefined;
         const departments = tree ? tree.expand(a.departments) : a.departments;
@@ -524,6 +526,10 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         const excluding = Object.values(excludes).some(Boolean);
         const excludedOf = (rs: readonly ReportRow[]) =>
           excluding ? { excluded: metrics(totalOf(aggregate(rs, [])), kind) } : {};
+        if (excluding && !cur.excluded.length && callPageStart() === 0)
+          notes.push(
+            "Под исключение не попала ни одна строка: проверьте, что ссылки из этой базы и того справочника (в УТ клиент — партнёр, а не контрагент).",
+          );
         // Метрики, которой в этом разрезе нет (Бухгалтерия: себестоимость и НДС без субконто разреза), сортировать нечем:
         // раньше все строки шли нулями — порядок по ключу и класс C у всех. Отказ, как на неподдерживаемый разрез.
         const wanted = (
@@ -689,18 +695,25 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
         let uncosted: Record<string, unknown> | undefined;
         if (kind === "sales" && trade && !unf && callPageStart() === 0 && rows.length) {
           try {
-            const u = await findUncostedSales(
+            const { found: u, stopped } = await findUncostedSales(
               conn,
-              a.from,
-              a.to,
+              { from: a.from, to: a.to },
               tradeFilter,
               "production" in cur && cur.production,
+              uncostedBudget(Date.now() - t0, conn.behavior.toolDeadlineMs),
             );
+            if (!u && stopped)
+              notes.push(
+                stopped === "time"
+                  ? "Есть ли себестоимость у последних продаж, проверить не успели: 1С отвечает долго. Если её нет, маржа завышена; проверьте отчётом за последние дни."
+                  : `Себестоимость проверена за последние ${UNCOSTED_MAX_DAYS} дня периода: продаж товаров в них нет, более ранние дни не проверялись.`,
+              );
             if (u) {
               const percent = (part: number, whole: number) => Math.round((part / whole) * 1000) / 10;
               const whole = total(rows).revenueCents;
               const share = percent(u.revenueCents, u.goodsCents);
-              const reportShare = whole > 0 ? percent(u.revenueCents, whole) : undefined;
+              // При крупных возвратах выручка отчёта меньше выручки без себестоимости: доля больше 100 % ни о чём не говорит.
+              const reportShare = whole >= u.revenueCents ? percent(u.revenueCents, whole) : undefined;
               uncosted = {
                 from: u.from,
                 to: u.to,
