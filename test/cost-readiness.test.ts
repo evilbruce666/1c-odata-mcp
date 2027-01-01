@@ -4,33 +4,14 @@ import { createServer } from "../src/mcp/server.js";
 import { fake1C, type FakeQuery, type FakeSchema } from "./helpers/fake-1c.js";
 
 /**
- * Готовность расчёта себестоимости в get_sales_report (УТ). Регистров закрытия месяца в снимке УТ нет: имена и типы полей
- * описаны здесь. Данные выдуманы.
+ * Готовность расчёта себестоимости в get_sales_report (УТ). Схема — снимок УТ 11.5, данные выдуманы.
  */
 const g = (k: string, n: number) => `${k.repeat(8)}-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const NONE = "00000000-0000-0000-0000-000000000000";
 const RUNS = "InformationRegister_ВыполнениеОперацийЗакрытияМесяца";
 const QUEUE = "InformationRegister_ЗаданияКРасчетуСебестоимости";
 const OPERATIONS = "Catalog_ОперацииЗакрытияМесяца";
-const EXTRA = {
-  [RUNS]: {
-    ПериодРасчета: "Edm.DateTime",
-    Организация_Key: "Edm.Guid",
-    Операция_Key: "Edm.Guid",
-    РасчетВыполняется: "Edm.Boolean",
-    ДатаОкончания: "Edm.DateTime",
-    БылиОшибки: "Edm.Boolean",
-  },
-  [QUEUE]: {
-    Месяц: "Edm.DateTime",
-    НомерЗадания: "Edm.Int64",
-    Организация_Key: "Edm.Guid",
-    Документ: "Edm.String",
-    Документ_Type: "Edm.String",
-  },
-  [OPERATIONS]: { Ref_Key: "Edm.Guid", Description: "Edm.String" },
-};
-const [ORG, HEAD, OTHER] = [g("c", 1), g("c", 2), g("c", 3)];
+const [ORG, OTHER] = [g("c", 1), g("c", 3)];
 const OPERATION = g("9", 1);
 const SALE = {
   АналитикаУчетаНоменклатуры: { Номенклатура_Key: g("a", 1) },
@@ -59,22 +40,24 @@ interface World {
   queue?: object[];
   /** День документа по номеру. */
   dates?: Record<number, string>;
-  calcs?: object[];
   operations?: object[];
 }
 async function report(
   w: World,
   args: object = {},
-  o: { extra?: object; schema?: FakeSchema; env?: Record<string, string>; hang?: string } = {},
+  o: { hidden?: string[]; schema?: FakeSchema; env?: Record<string, string>; hang?: string } = {},
 ) {
   const seen: FakeQuery[] = [];
   const fake = fake1C(
     { READ_ONLY: "true", ...o.env },
     {
       schema: o.schema ?? "ut11",
-      extra: (o.extra ?? EXTRA) as typeof EXTRA,
+      ...(o.hidden ? { hidden: o.hidden } : {}),
       data: (q) => {
         seen.push(q);
+        // Живая УТ 11.5: с $top 1С сортирует эти регистры по составному ключу и не отвечает за минуту.
+        if ((q.base === RUNS || q.base === QUEUE) && q.params.has("$top"))
+          throw new Error("$top у регистра закрытия");
         const f = q.params.get("$filter") ?? "";
         const rows = (x: object[] | undefined) => (x ?? []) as Record<string, unknown>[];
         if (q.fn === "Turnovers") return rows([SALE]);
@@ -88,7 +71,7 @@ async function report(
           return Object.entries(w.dates ?? {})
             .filter(([n]) => f.includes(g("8", Number(n))))
             .map(([n, d]) => ({ Ref_Key: g("8", Number(n)), Date: `${d}T10:00:00` }));
-        if (q.base === "Document_РасчетСебестоимостиТоваров") return rows(w.calcs);
+        if (q.base === "Document_РасчетСебестоимостиТоваров") return [];
         if (q.base === "Catalog_Организации") return rows([{ Ref_Key: ORG, Description: "Ромашка" }]);
         if (q.base === "Catalog_Номенклатура") return [];
         return undefined;
@@ -127,16 +110,8 @@ describe("готовность расчёта себестоимости (УТ)"
     expect(r.note).not.toMatch(/пересчёт|расчёт себестоимости, проверить|могут измениться/);
   });
 
-  it("ошибки: важен последний запуск за месяц и организацию; назван месяц и организация", async () => {
-    const r = await report({
-      runs: [
-        run(ORG, "2026-10", "2026-11-01T09:00:00"),
-        run(ORG, "2026-10", DONE, true),
-        // У другой организации ошибку снял следующий запуск.
-        run(OTHER, "2026-10", "2026-11-01T09:00:00", true),
-        run(OTHER, "2026-10", DONE),
-      ],
-    });
+  it("ошибки: назван месяц и организация; удачный расчёт другой организации не мешает", async () => {
+    const r = await report({ runs: [run(ORG, "2026-10", DONE, true), run(OTHER, "2026-10", DONE)] });
     expect(r.ready).toEqual({
       failed: [{ month: "2026-10", organization: "Ромашка", organizationRef: ORG, finishedAt: DONE }],
     });
@@ -169,25 +144,28 @@ describe("готовность расчёта себестоимости (УТ)"
     expect(r.ready).toEqual({ pendingDocuments: 3, pendingFrom: "2026-09" });
   });
 
-  it("организация: свои запуски и общий расчёт из таблицы «Организации»; чужие — нет", async () => {
-    const calcs = [{ Организация_Key: HEAD, Организации: [{ Организация_Key: ORG }] }];
+  it("организация: её запуски и задания, чужих нет", async () => {
     const world = {
-      runs: [run(HEAD, "2026-10", DONE, true), run(OTHER, "2026-10", DONE, true)],
+      runs: [run(ORG, "2026-10", DONE), run(OTHER, "2026-10", DONE, true)],
       queue: [task("2026-10", 1), task("2026-10", 2, OTHER)],
     };
-    const joint = await report({ ...world, calcs }, { organization: ORG });
-    expect(joint.ready).toMatchObject({ failed: [{ organizationRef: HEAD }], pendingDocuments: 1 });
-    expect((joint.ready as { failed: unknown[] }).failed).toHaveLength(1);
-    const alone = await report({ ...world, calcs: [] }, { organization: ORG });
-    expect(alone.ready).toEqual({ pendingDocuments: 1, pendingFrom: "2026-10" });
+    expect((await report(world, { organization: ORG })).ready).toEqual({
+      pendingDocuments: 1,
+      pendingFrom: "2026-10",
+    });
+    expect((await report(world)).ready).toMatchObject({
+      failed: [{ organizationRef: OTHER }],
+      pendingDocuments: 2,
+    });
   });
 
-  it("не опубликовано — «проверить нельзя» с именами, а не «всё в порядке»", async () => {
-    const { [QUEUE]: _q, ...rest } = EXTRA;
-    const one = await report({}, {}, { extra: rest });
-    expect(one.note).toContain(`проверить нельзя: опубликуйте в OData ${QUEUE}.`);
-    const none = await report({}, {}, { extra: {} });
-    expect(none.note).toContain(OPERATIONS);
+  it("не опубликовано — «проверить нельзя» с названиями, а не «всё в порядке»", async () => {
+    const one = await report({}, {}, { hidden: [QUEUE] });
+    expect(one.note).toContain("проверить нельзя: опубликуйте в OData");
+    expect(one.note).toContain("«Задания к расчету себестоимости»");
+    expect(one.note).not.toContain("Выполнение операций");
+    const none = await report({}, {}, { hidden: [RUNS, QUEUE, OPERATIONS] });
+    expect(none.note).toContain("«Операции закрытия месяца»");
     expect(none.ready).toBeUndefined();
   });
 

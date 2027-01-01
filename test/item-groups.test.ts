@@ -85,6 +85,8 @@ const sale = (item: string, quantity: number, operation = "Реализация�
   Склад_Type: "StandardODATA.Catalog_Склады",
   ХозяйственнаяОперация: operation,
   КоличествоTurnover: quantity,
+  // Себестоимость есть: проверка uncostedSales заканчивается на первом дне.
+  СтоимостьTurnover: 1,
   СуммаВыручкиTurnover: Math.round(quantity * 100.1 * 100) / 100,
   СуммаВыручкиБезНДСTurnover: Math.round((quantity * 100.1 * 100) / 1.2) / 100,
 });

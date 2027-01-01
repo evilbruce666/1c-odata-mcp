@@ -3,12 +3,12 @@ import type { ODataEntity } from "../types/odata.js";
 import { CATALOGS, resolveEntity } from "../config/mapping.js";
 import { describeObject } from "./publication.js";
 import { readByRefs, resolveNames } from "./accounting.js";
-import { fetchAllForAggregation } from "./aggregate.js";
+import { AggregateOverflowError, fetchAllForAggregation } from "./aggregate.js";
 import { cached } from "./cache.js";
 import { callAbortError } from "./call-context.js";
 import { tradeWithoutAccounting } from "./configuration.js";
 import { namesOrGap } from "./gaps.js";
-import { and, cmp } from "./query.js";
+import { and, buildQuery, cmp } from "./query.js";
 import { entitySetOfType, refOf } from "./settlements-aging.js";
 import { underTimeLimit } from "./uncosted-sales.js";
 
@@ -21,7 +21,6 @@ import { underTimeLimit } from "./uncosted-sales.js";
 const RUNS = "InformationRegister_ВыполнениеОперацийЗакрытияМесяца";
 const QUEUE = "InformationRegister_ЗаданияКРасчетуСебестоимости";
 const OPERATIONS = "Catalog_ОперацииЗакрытияМесяца";
-const CALC_DOCUMENT = "Document_РасчетСебестоимостиТоваров";
 const CALC_OPERATION = "Распределение затрат и расчет себестоимости";
 /** Даты документов последнего месяца читаются не больше чем у стольких: дальше запросов больше, чем пользы. */
 const MAX_DATED = 200;
@@ -46,6 +45,23 @@ const monthEnd = (d: string) => {
 };
 const low = (v: unknown) => refOf(v)?.toLowerCase();
 
+/**
+ * Строки регистра сведений без $top: с ним 1С сортирует регистр по ключу с составной ссылкой — на живой УТ 11.5 77 заданий
+ * не пришли и за минуту, без него — за 0,1 с. Потолок строк проверяется по ответу.
+ */
+async function registerRows(
+  conn: Connection,
+  register: string,
+  filter: string,
+  select: string[],
+): Promise<ODataEntity[]> {
+  const rows = (await conn.client.getCollection<ODataEntity>(`${register}${buildQuery({ filter, select })}`))
+    .value;
+  const cap = conn.behavior.analyticsMaxRows;
+  if ((rows ?? []).length > cap) throw new AggregateOverflowError(register, cap);
+  return rows ?? [];
+}
+
 /** Ref_Key операции расчёта: справочник задаёт 1С, меняется он только с релизом. */
 const calcOperation = (conn: Connection): Promise<string> =>
   cached(conn, "month-close:cost-operation", async () => {
@@ -59,84 +75,41 @@ const calcOperation = (conn: Connection): Promise<string> =>
     return String(rows[0]!["Ref_Key"]);
   });
 
-/** Организации, за которые считали вместе с orgKey: расчёт бывает на несколько сразу, они — в таблице «Организации». */
-async function calculatedWith(
-  conn: Connection,
-  from: string,
-  to: string,
-  orgKey: string,
-): Promise<Set<string>> {
-  const out = new Set([orgKey.toLowerCase()]);
-  if (!(await conn.available()).has(CALC_DOCUMENT)) return out;
-  const { rows } = await fetchAllForAggregation(
-    conn,
-    CALC_DOCUMENT,
-    {
-      filter: and(
-        cmp("Posted", "eq", "true"),
-        cmp("Date", "ge", `datetime'${monthStart(from)}'`),
-        cmp("Date", "le", `datetime'${monthEnd(to)}T23:59:59'`),
-      ),
-      select: ["Организация_Key", "Организации"],
-    },
-    "расчёты себестоимости",
-  );
-  for (const d of rows) {
-    const head = low(d["Организация_Key"]);
-    const list = ((d["Организации"] as ODataEntity[] | undefined) ?? []).map((o) =>
-      low(o["Организация_Key"]),
-    );
-    if (head && list.includes(orgKey.toLowerCase())) out.add(head);
-  }
-  return out;
-}
-
+/**
+ * Запуски расчёта за месяцы отчёта. Ключ регистра — организация, месяц и «расчёт выполняется»: законченный запуск у
+ * организации в месяце один, последний. Общий расчёт записан строкой на каждую организацию (живая УТ 11.5).
+ */
 async function lastRuns(conn: Connection, from: string, to: string, orgKey: string | undefined) {
   const operation = await calcOperation(conn);
-  const { rows } = await fetchAllForAggregation(
+  const rows = await registerRows(
     conn,
     RUNS,
-    {
-      filter: and(
-        cmp("Операция_Key", "eq", `guid'${operation}'`),
-        cmp("ПериодРасчета", "ge", `datetime'${monthStart(from)}'`),
-        cmp("ПериодРасчета", "le", `datetime'${monthEnd(to)}T23:59:59'`),
-      ),
-      select: ["Организация_Key", "ПериодРасчета", "РасчетВыполняется", "ДатаОкончания", "БылиОшибки"],
-    },
-    "запуски расчёта себестоимости",
+    and(
+      cmp("Операция_Key", "eq", `guid'${operation}'`),
+      cmp("ПериодРасчета", "ge", `datetime'${monthStart(from)}'`),
+      cmp("ПериодРасчета", "le", `datetime'${monthEnd(to)}T23:59:59'`),
+    ),
+    ["Организация_Key", "ПериодРасчета", "РасчетВыполняется", "ДатаОкончания", "БылиОшибки"],
   );
-  const orgs = orgKey && rows.length ? await calculatedWith(conn, from, to, orgKey) : undefined;
-  const mine = rows.filter((r) => !orgs || orgs.has(low(r["Организация_Key"]) ?? ""));
-  // Ошибку прошлого запуска снимает следующий удачный: важен последний за месяц и организацию.
-  const last = new Map<string, ODataEntity>();
-  for (const r of mine) {
-    if (r["РасчетВыполняется"] === true) continue;
-    const key = `${String(r["ПериодРасчета"]).slice(0, 7)}|${low(r["Организация_Key"]) ?? ""}`;
-    const known = last.get(key);
-    if (!known || String(known["ДатаОкончания"]) < String(r["ДатаОкончания"])) last.set(key, r);
-  }
+  const mine = rows.filter((r) => !orgKey || low(r["Организация_Key"]) === orgKey.toLowerCase());
   return {
     running: mine.some((r) => r["РасчетВыполняется"] === true),
-    failed: [...last.values()]
-      .filter((r) => r["БылиОшибки"] === true)
+    failed: mine
+      .filter((r) => r["РасчетВыполняется"] !== true && r["БылиОшибки"] === true)
       .sort((a, b) => String(a["ПериодРасчета"]).localeCompare(String(b["ПериодРасчета"]))),
   };
 }
 
 /** Очередь пересчёта по месяц даты «по» включительно: незакрытый прошлый месяц меняет себестоимость и следующих. */
 async function pending(conn: Connection, to: string, orgKey: string | undefined): Promise<CostReadiness> {
-  const { rows } = await fetchAllForAggregation(
+  const rows = await registerRows(
     conn,
     QUEUE,
-    {
-      filter: and(
-        cmp("Месяц", "le", `datetime'${monthStart(to)}'`),
-        orgKey ? cmp("Организация_Key", "eq", `guid'${orgKey}'`) : undefined,
-      ),
-      select: ["Месяц", "Организация_Key", "Документ", "Документ_Type"],
-    },
-    "задания к расчёту себестоимости",
+    and(
+      cmp("Месяц", "le", `datetime'${monthStart(to)}'`),
+      orgKey ? cmp("Организация_Key", "eq", `guid'${orgKey}'`) : undefined,
+    ),
+    ["Месяц", "Организация_Key", "Документ", "Документ_Type"],
   );
   // Один документ бывает в нескольких заданиях: считается один раз, с самым ранним месяцем.
   const documents = new Map<string, { month: string; set: string | undefined }>();
