@@ -35,15 +35,33 @@ function slow1C(headersMs: number, bodyMs: number) {
   );
 }
 
-/** Первая часть тела приходит сразу, остальное — никогда. */
-function stalled1C(part: string, headers: Record<string, string>) {
+/** Тело частями: parts через everyMs, затем конец (или тишина, если finish не задан). */
+function dripping1C(
+  part: string,
+  {
+    count,
+    everyMs,
+    finish,
+    headers,
+  }: { count: number; everyMs: number; finish?: boolean; headers: Record<string, string> },
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn((_url: string, init: RequestInit) => {
       const body = new ReadableStream({
         start(c) {
-          c.enqueue(new TextEncoder().encode(part));
-          init.signal!.addEventListener("abort", () => c.error(aborted()));
+          let sent = 0;
+          const send = () => {
+            c.enqueue(new TextEncoder().encode(part));
+            if (++sent < count) return;
+            clearInterval(timer);
+            if (finish) c.close();
+          };
+          const timer = setInterval(send, everyMs);
+          init.signal!.addEventListener("abort", () => {
+            clearInterval(timer);
+            c.error(aborted());
+          });
         },
       });
       return Promise.resolve(new Response(body, { status: 200, headers }));
@@ -51,17 +69,21 @@ function stalled1C(part: string, headers: Record<string, string>) {
   );
 }
 
-/** Ошибка после трёх минут ожидания тела. */
-async function failAfterLimit(path = "$metadata"): Promise<{ kind: string; message: string }> {
+/** Ответ или ошибка к моменту afterMs; «ждёт», если ни того ни другого. */
+async function outcome(
+  afterMs: number,
+  path = "$metadata",
+): Promise<{ text?: string; kind?: string; message?: string }> {
   vi.useFakeTimers();
-  const failed = client()
+  let result: { text?: string; kind?: string; message?: string } = { message: "ждёт" };
+  client()
     .getText(path)
     .then(
-      () => Promise.reject(new Error("ответ получен")),
-      (e: { kind: string; message: string }) => e,
+      (text) => (result = { text }),
+      (e: { kind: string; message: string }) => (result = { kind: e.kind, message: e.message }),
     );
-  await vi.advanceTimersByTimeAsync(180_000);
-  return failed;
+  await vi.advanceTimersByTimeAsync(afterMs);
+  return result;
 }
 
 const client = () =>
@@ -91,26 +113,50 @@ describe("$metadata большой базы", () => {
     await expect(client().getText("$metadata")).rejects.toThrow(/^Превышен таймаут запроса$/);
   });
 
-  it("описание не успело скачаться — названы объём, время и нужное значение настройки", async () => {
-    stalled1C("x".repeat(6_000_000), { "Content-Length": "24000000" });
-    const e = await failAfterLimit();
-    expect(e.kind).toBe("timeout");
-    expect(e.message).toContain("за 180 с получено 6,0 МБ из 24,0 МБ");
-    expect(e.message).toContain("связь с сервером медленная");
-    // 180 с × 4 × 1,5 = 18 минут.
-    expect(e.message).toContain("ODATA_TIMEOUT_MS (при такой скорости — 1080000)");
+  it("данные идут медленно, но идут — описание дочитывается и за семь минут", async () => {
+    dripping1C("ab", { count: 14, everyMs: 30_000, finish: true, headers: {} });
+    expect((await outcome(420_000)).text).toBe("ab".repeat(14));
   });
 
-  it("сжатый ответ: размер архива не выдаётся за размер описания, совета с числом нет", async () => {
-    stalled1C("x".repeat(6_000_000), { "Content-Length": "1000000", "Content-Encoding": "gzip" });
-    const e = await failAfterLimit();
-    expect(e.message).toContain("получено 6,0 МБ. 1С отвечает");
-    expect(e.message).not.toContain("при такой скорости");
+  it("передача остановилась — обрыв через минуту тишины, объём и причина названы", async () => {
+    const silent = { count: 1, everyMs: 10_000, headers: { "Content-Length": "24000000" } };
+    dripping1C("x".repeat(6_000_000), silent);
+    expect((await outcome(69_000)).message).toBe("ждёт");
+    vi.useRealTimers();
+    dripping1C("x".repeat(6_000_000), silent);
+    const e = await outcome(70_000);
+    expect(e.kind).toBe("timeout");
+    expect(e.message).toContain("получено 6,0 МБ из 24,0 МБ, и 60 с данные не приходят");
+    expect(e.message).toContain("связь с сервером прервалась");
+  });
+
+  it("загрузка дольше 15 минут — обрыв, названы время и медленная связь, без совета менять таймаут", async () => {
+    dripping1C("x".repeat(100_000), {
+      count: 1_000,
+      everyMs: 20_000,
+      headers: { "Content-Length": "24000000" },
+    });
+    const e = await outcome(900_000);
+    expect(e.kind).toBe("timeout");
+    expect(e.message).toMatch(
+      /за 900 с получено 4,[45] МБ из 24,0 МБ\. 1С отвечает, но связь с сервером медленная/,
+    );
+    // ODATA_TIMEOUT_MS действует на все запросы: зависшая 1С держала бы каждый столько же.
+    expect(e.message).not.toContain("ODATA_TIMEOUT_MS");
+  });
+
+  it("сжатый ответ: размер архива не выдаётся за размер описания", async () => {
+    dripping1C("x".repeat(6_000_000), {
+      count: 1,
+      everyMs: 1_000,
+      headers: { "Content-Length": "1000000", "Content-Encoding": "gzip" },
+    });
+    expect((await outcome(61_000)).message).toContain("получено 6,0 МБ, и 60 с");
   });
 
   it("другой текстовый запрос — прежний таймаут, без слов об описании базы", async () => {
-    stalled1C("1", {});
-    expect((await failAfterLimit("InformationRegister_Х/$count")).message).toBe("Превышен таймаут запроса");
+    dripping1C("1", { count: 1, everyMs: 1_000, headers: {} });
+    expect((await outcome(61_000, "InformationRegister_Х/$count")).message).toBe("Превышен таймаут запроса");
   });
 
   it("буква, разрезанная между частями ответа, не портится", async () => {

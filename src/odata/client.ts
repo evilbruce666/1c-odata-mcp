@@ -28,10 +28,12 @@ export const METADATA_TTL_MS = 60 * 60_000;
 const METADATA_RETRY_MS = 5 * 60_000;
 
 /**
- * Сколько ждать тело $metadata, мс. На КА 2.6 схема — 17,8 МБ без сжатия: 1С начинает отвечать через 2–3 с, а
- * передача по VPN занимает 33–39 с, и с общим таймаутом 30 с не работал почти ни один инструмент.
+ * Тело $metadata ждём, пока оно идёт. На КА 2.6 описание — 18–24 МБ без сжатия: 1С начинает отвечать через 2–3 с, а
+ * передача занимает от полуминуты до семи минут (VPN с потерями, 01.01.2027). Обрыв — если данных нет столько:
  */
-const METADATA_BODY_TIMEOUT_MS = 180_000;
+const BODY_STALL_MS = 60_000;
+/** …или если загрузка идёт дольше этого. */
+const BODY_TOTAL_MS = 15 * 60_000;
 
 /** HTTP-методы только для чтения; остальные (POST/PATCH) считаются записью и гейтуются. */
 const READ_METHODS = new Set(["GET", "HEAD"]);
@@ -503,6 +505,7 @@ export class ODataClient {
     });
     const controller = new AbortController();
     let timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
+    let totalTimer: ReturnType<typeof setTimeout> | undefined;
     let body: BodyProgress | undefined;
     try {
       const res = await fetch(url, {
@@ -512,17 +515,21 @@ export class ODataClient {
       });
       // 1С уже отвечает — дальше время уходит на передачу. Молчащая база по-прежнему отваливается по timeoutMs.
       clearTimeout(timer);
-      timer = setTimeout(
-        () => controller.abort(),
-        Math.max(this.behavior.timeoutMs, METADATA_BODY_TIMEOUT_MS),
-      );
+      const stallMs = Math.max(this.behavior.timeoutMs, BODY_STALL_MS);
+      const stall = () => setTimeout(() => controller.abort(), stallMs);
+      timer = stall();
+      totalTimer = setTimeout(() => controller.abort(), Math.max(this.behavior.timeoutMs, BODY_TOTAL_MS));
+      const onData = () => {
+        clearTimeout(timer);
+        timer = stall();
+      };
       this.answered(res.status, authorization);
       if (!res.ok) {
         const body = await res.text().catch(() => undefined);
         throw fromHttpStatus(res.status, url, body, { method: "GET", path });
       }
-      body = { startedAt: Date.now(), received: 0, total: plainLength(res) };
-      const text = await readText(res, body);
+      body = { startedAt: Date.now(), lastAt: Date.now(), received: 0, total: plainLength(res) };
+      const text = await readText(res, body, onData);
       if (isHtml(text, res.headers.get("Content-Type"))) throw htmlPageError(text, url, "GET");
       return text;
     } catch (e) {
@@ -531,6 +538,7 @@ export class ODataClient {
       throw normalize(e, url, this.conn.name);
     } finally {
       clearTimeout(timer);
+      clearTimeout(totalTimer);
       release();
     }
   }
@@ -628,6 +636,8 @@ const isAbort = (e: unknown): boolean => e instanceof Error && e.name === "Abort
 /** Сколько тела ответа уже пришло — чтобы при обрыве по времени назвать причину. */
 interface BodyProgress {
   startedAt: number;
+  /** Когда пришла последняя часть. */
+  lastAt: number;
   received: number;
   /** Полный размер; у сжатого ответа неизвестен: Content-Length там — размер архива, а считаем распакованное. */
   total: number | undefined;
@@ -640,7 +650,7 @@ function plainLength(res: Response): number | undefined {
 }
 
 /** Как res.text(), но с учётом полученного. */
-async function readText(res: Response, progress: BodyProgress): Promise<string> {
+async function readText(res: Response, progress: BodyProgress, onData: () => void): Promise<string> {
   if (!res.body) return res.text();
   const decoder = new TextDecoder();
   const parts: string[] = [];
@@ -649,6 +659,8 @@ async function readText(res: Response, progress: BodyProgress): Promise<string> 
     const { done, value } = await reader.read();
     if (done) break;
     progress.received += value.byteLength;
+    progress.lastAt = Date.now();
+    onData();
     parts.push(decoder.decode(value, { stream: true }));
   }
   parts.push(decoder.decode());
@@ -657,18 +669,24 @@ async function readText(res: Response, progress: BodyProgress): Promise<string> 
 
 const megabytes = (bytes: number): string => (bytes / 1e6).toFixed(1).replace(".", ",");
 
-/** 1С ответила, но описание базы не успело скачаться: «Превышен таймаут запроса» наводил на мысль, что база молчит. */
-function slowMetadata({ startedAt, received, total }: BodyProgress, url: string, cause: unknown): ODataError {
-  const ms = Date.now() - startedAt;
-  // С запасом в полтора раза и до целой минуты: скорость канала непостоянна.
-  const enough =
-    total && received > 0 ? Math.ceil(((total / received) * ms * 1.5) / 60_000) * 60_000 : undefined;
+/** 1С ответила, но описание базы не скачалось: «Превышен таймаут запроса» наводил на мысль, что база молчит. */
+function slowMetadata(
+  { startedAt, lastAt, received, total }: BodyProgress,
+  url: string,
+  cause: unknown,
+): ODataError {
+  const seconds = (ms: number) => Math.round(ms / 1_000);
+  const now = Date.now();
+  const got = `получено ${megabytes(received)} МБ${total ? ` из ${megabytes(total)} МБ` : ""}`;
+  // Данные могли прийти незадолго до общего предела: тогда причина — скорость, а не остановка.
+  const reason =
+    now - lastAt >= BODY_STALL_MS
+      ? `${got}, и ${seconds(now - lastAt)} с данные не приходят. 1С ответила, но связь с сервером прервалась`
+      : `за ${seconds(now - startedAt)} с ${got}. 1С отвечает, но связь с сервером медленная`;
   return new ODataError({
     kind: "timeout",
     message:
-      `Описание базы не успело загрузиться: за ${Math.round(ms / 1_000)} с получено ${megabytes(received)} МБ` +
-      `${total ? ` из ${megabytes(total)} МБ` : ""}. 1С отвечает, но связь с сервером медленная. Повторите позже ` +
-      `или увеличьте ODATA_TIMEOUT_MS${enough ? ` (при такой скорости — ${enough})` : ""} и перезапустите коннектор. ` +
+      `Описание базы не успело загрузиться: ${reason}. Повторите, когда связь станет лучше. ` +
       "Описание станет меньше, если убрать из «Состава OData» ненужные объекты.",
     url,
     cause,
