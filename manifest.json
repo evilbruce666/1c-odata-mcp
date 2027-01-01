@@ -5905,8 +5905,14 @@
                   "additionalProperties": {}
                 }
               },
+              "failedCount": {
+                "type": "number"
+              },
               "pendingDocuments": {
                 "type": "number"
+              },
+              "pendingMayIncludeLater": {
+                "type": "boolean"
               },
               "pendingFrom": {
                 "type": "string"

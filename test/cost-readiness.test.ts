@@ -41,6 +41,8 @@ interface World {
   /** День документа по номеру. */
   dates?: Record<number, string>;
   operations?: object[];
+  /** Вид документов, который 1С не отдаёт. */
+  closed?: string;
 }
 async function report(
   w: World,
@@ -67,6 +69,7 @@ async function report(
           return rows(w.queue).filter(
             (r) => !f.includes("Организация_Key") || f.includes(String(r["Организация_Key"])),
           );
+        if (w.closed && q.base === w.closed) throw new Error("нет прав");
         if (q.base === "Document_РеализацияТоваровУслуг")
           return Object.entries(w.dates ?? {})
             .filter(([n]) => f.includes(g("8", Number(n))))
@@ -141,7 +144,13 @@ describe("готовность расчёта себестоимости (УТ)"
       },
       { to: "2026-10-15" },
     );
-    expect(r.ready).toEqual({ pendingDocuments: 3, pendingFrom: "2026-09" });
+    // У третьего даты нет (документ не нашёлся): остаётся в счёте, и это сказано.
+    expect(r.ready).toEqual({
+      pendingDocuments: 3,
+      pendingFrom: "2026-09",
+      pendingMayIncludeLater: true,
+    });
+    expect(r.note).toContain("у 1 дата не прочитана: они могут быть и позже 2026-10-15");
   });
 
   it("организация: её запуски и задания, чужих нет", async () => {
@@ -170,7 +179,9 @@ describe("готовность расчёта себестоимости (УТ)"
   });
 
   it("операции нет в справочнике — сбой назван, отчёт цел; КА — проверки нет, пока форма не сверена", async () => {
-    expect((await report({ operations: [] })).note).toContain("Не удалось проверить, закончен ли расчёт");
+    expect((await report({ operations: [] })).note).toContain(
+      "Закончен ли расчёт себестоимости, проверить не удалось",
+    );
     const ka = await report({ runs: [run(ORG, "2026-10", DONE, true)] }, {}, { schema: "ka26" });
     expect(ka.ready).toBeUndefined();
     expect(ka.note).not.toContain("закончен ли расчёт");
@@ -181,5 +192,73 @@ describe("готовность расчёта себестоимости (УТ)"
     const r = await report({}, {}, { env: { ODATA_TOOL_DEADLINE_MS: "4000" }, hang: RUNS });
     expect(r.note).toContain("Закончен ли расчёт себестоимости, проверить не успели");
     expect(r.ready).toBeUndefined();
+  });
+
+  // Ревью 01.01.2027: чтение дат было обязательным шагом. При 201 документе они не читались вовсе и все считались, а на
+  // медленной базе вместе с датами пропадала уже найденная ошибка расчёта. Прежние тесты брали до четырёх документов.
+  it("больше 200 документов месяца: даты прочитаны у всех, поздние не считаются", async () => {
+    const all = Array.from({ length: 450 }, (_, n) => n + 1);
+    const r = await report(
+      {
+        queue: all.map((n) => task("2026-10", n)),
+        dates: Object.fromEntries(all.map((n) => [n, n % 3 ? "2026-10-20" : "2026-10-05"])),
+      },
+      { to: "2026-10-15" },
+    );
+    expect(r.ready).toEqual({ pendingDocuments: 150, pendingFrom: "2026-10" });
+  });
+
+  it("даты не успели: ошибка расчёта и очередь названы, про поздние документы сказано", async () => {
+    const r = await report(
+      { runs: [run(ORG, "2026-10", DONE, true)], queue: [task("2026-10", 1), task("2026-10", 2)] },
+      { to: "2026-10-15" },
+      { env: { ODATA_TOOL_DEADLINE_MS: "4000" }, hang: "Document_РеализацияТоваровУслуг" },
+    );
+    expect(r.ready).toMatchObject({
+      failed: [{ month: "2026-10", organization: "Ромашка" }],
+      pendingDocuments: 2,
+      pendingMayIncludeLater: true,
+    });
+    expect(r.note).toContain("прошёл с ошибками (Ромашка)");
+    expect(r.note).not.toContain("проверить не успели");
+  });
+
+  it("очередь не успели: ошибка расчёта названа, про очередь — «проверить не успели»", async () => {
+    const r = await report(
+      { runs: [run(ORG, "2026-10", DONE, true)] },
+      {},
+      { env: { ODATA_TOOL_DEADLINE_MS: "4000" }, hang: QUEUE },
+    );
+    expect(r.ready).toMatchObject({ failed: [{ month: "2026-10" }] });
+    expect(r.note).toContain("Есть ли документы, ждущие пересчёта, проверить не успели");
+  });
+
+  it("один вид документов закрыт: остальные уточнены, его документы остаются в счёте", async () => {
+    const closed = { ...task("2026-10", 9), Документ_Type: "StandardODATA.Document_ВозвратТоваровОтКлиента" };
+    const r = await report(
+      {
+        queue: [closed, task("2026-10", 1)],
+        dates: { 1: "2026-10-20" },
+        closed: "Document_ВозвратТоваровОтКлиента",
+      },
+      { to: "2026-10-15" },
+    );
+    expect(r.ready).toEqual({
+      pendingDocuments: 1,
+      pendingFrom: "2026-10",
+      pendingMayIncludeLater: true,
+    });
+  });
+
+  it("много расчётов с ошибками: перечислены последние пять, остальные — числом", async () => {
+    const months = ["03", "04", "05", "06", "07", "08", "09", "10"];
+    const r = await report(
+      { runs: months.map((m) => run(ORG, `2026-${m}`, DONE, true)) },
+      { from: "2026-03-01" },
+    );
+    const ready = r.ready as { failed: Array<{ month: string }>; failedCount: number };
+    expect(ready.failed.map((f) => f.month)).toEqual(["2026-10", "2026-09", "2026-08", "2026-07", "2026-06"]);
+    expect(ready.failedCount).toBe(8);
+    expect(r.note).toContain("и ещё 3 расчётов с ошибками");
   });
 });

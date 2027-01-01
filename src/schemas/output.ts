@@ -687,7 +687,9 @@ export const salesReportResultSchema = z
               .passthrough(),
           )
           .optional(),
+        failedCount: z.number().optional(),
         pendingDocuments: z.number().optional(),
+        pendingMayIncludeLater: z.boolean().optional(),
         pendingFrom: z.string().optional(),
         pendingMonths: z.array(z.string()).optional(),
       })

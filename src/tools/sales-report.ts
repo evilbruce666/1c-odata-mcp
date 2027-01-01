@@ -692,17 +692,6 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
             ? await preliminaryCloseNote(conn, a.from, a.to, org?.ref)
             : undefined;
         if (preliminary) notes.push(preliminary);
-        // Идёт ли расчёт себестоимости, были ли ошибки, что ждёт пересчёта (УТ).
-        const readiness =
-          kind === "sales" && trade && !unf && callPageStart() === 0
-            ? await costReadiness(conn, {
-                from: a.from,
-                to: a.to,
-                orgKey: org?.ref,
-                budgetMs: uncostedBudget(Date.now() - t0, conn.behavior.toolDeadlineMs),
-              })
-            : {};
-        if (readiness.note) notes.push(readiness.note);
         // Продажи последних дней без себестоимости: вся их выручка попала в маржу.
         let uncosted: Record<string, unknown> | undefined;
         if (
@@ -727,6 +716,17 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           uncosted = check.field;
           notes.push(...check.notes);
         }
+        // Идёт ли расчёт себестоимости, были ли ошибки, что ждёт пересчёта (УТ). После uncostedSales: та важнее, время у них общее.
+        const readiness =
+          kind === "sales" && trade && !unf && callPageStart() === 0
+            ? await costReadiness(conn, {
+                from: a.from,
+                to: a.to,
+                orgKey: org?.ref,
+                budgetMs: uncostedBudget(Date.now() - t0, conn.behavior.toolDeadlineMs),
+              })
+            : {};
+        if (readiness.note) notes.push(readiness.note);
         if (a.compareWith)
           notes.push(
             kind === "sales"

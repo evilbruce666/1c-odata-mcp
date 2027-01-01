@@ -9,7 +9,7 @@ import { callAbortError } from "./call-context.js";
 import { tradeWithoutAccounting } from "./configuration.js";
 import { namesOrGap } from "./gaps.js";
 import { and, buildQuery, cmp } from "./query.js";
-import { entitySetOfType, refOf } from "./settlements-aging.js";
+import { entitySetOfType, localToday, refOf } from "./settlements-aging.js";
 import { underTimeLimit } from "./uncosted-sales.js";
 
 /**
@@ -22,16 +22,21 @@ const RUNS = "InformationRegister_ВыполнениеОперацийЗакры
 const QUEUE = "InformationRegister_ЗаданияКРасчетуСебестоимости";
 const OPERATIONS = "Catalog_ОперацииЗакрытияМесяца";
 const CALC_OPERATION = "Распределение затрат и расчет себестоимости";
-/** Даты документов последнего месяца читаются не больше чем у стольких: дальше запросов больше, чем пользы. */
-const MAX_DATED = 200;
+/** Сколько запусков с ошибками перечислить: год по десяткам организаций вытеснил бы из ответа сами строки отчёта. */
+const MAX_FAILED = 5;
+const DATE_BATCH = 20;
 
 export interface CostReadiness {
   /** Расчёт выполняется прямо сейчас. */
   running?: boolean;
   /** Последний запуск за месяц закончился с ошибками. */
   failed?: Array<{ month: string; organization?: string; organizationRef?: string; finishedAt?: string }>;
+  /** Сколько таких запусков всего, если перечислены не все (сначала последние месяцы). */
+  failedCount?: number;
   /** Документы, изменённые после расчёта или ещё не рассчитанные. */
   pendingDocuments?: number;
+  /** В их числе могут быть документы после даты «по»: даты прочитаны не у всех. */
+  pendingMayIncludeLater?: boolean;
   /** Месяц самого раннего из них. */
   pendingFrom?: string;
   /** Месяцы, которые нужно пересчитать целиком: задание без документа. */
@@ -58,7 +63,13 @@ async function registerRows(
   const rows = (await conn.client.getCollection<ODataEntity>(`${register}${buildQuery({ filter, select })}`))
     .value;
   const cap = conn.behavior.analyticsMaxRows;
-  if ((rows ?? []).length > cap) throw new AggregateOverflowError(register, cap);
+  if ((rows ?? []).length > cap)
+    throw new AggregateOverflowError(
+      register,
+      cap,
+      undefined,
+      "Это очередь закрытия месяца в 1С, отборы отчёта её не сокращают",
+    );
   return rows ?? [];
 }
 
@@ -96,12 +107,21 @@ async function lastRuns(conn: Connection, from: string, to: string, orgKey: stri
     running: mine.some((r) => r["РасчетВыполняется"] === true),
     failed: mine
       .filter((r) => r["РасчетВыполняется"] !== true && r["БылиОшибки"] === true)
-      .sort((a, b) => String(a["ПериодРасчета"]).localeCompare(String(b["ПериодРасчета"]))),
+      .sort((a, b) => String(b["ПериодРасчета"]).localeCompare(String(a["ПериодРасчета"]))),
   };
 }
 
+interface Queue {
+  /** Ссылка документа → самый ранний месяц его заданий и вид. */
+  documents: Map<string, { month: string; set: string | undefined }>;
+  /** Месяцы, которые ждут пересчёта целиком. */
+  whole: Set<string>;
+  /** Документы месяца «по», о дате которых ничего не известно. */
+  undated: Set<string>;
+}
+
 /** Очередь пересчёта по месяц даты «по» включительно: незакрытый прошлый месяц меняет себестоимость и следующих. */
-async function pending(conn: Connection, to: string, orgKey: string | undefined): Promise<CostReadiness> {
+async function readQueue(conn: Connection, to: string, orgKey: string | undefined): Promise<Queue> {
   const rows = await registerRows(
     conn,
     QUEUE,
@@ -112,7 +132,7 @@ async function pending(conn: Connection, to: string, orgKey: string | undefined)
     ["Месяц", "Организация_Key", "Документ", "Документ_Type"],
   );
   // Один документ бывает в нескольких заданиях: считается один раз, с самым ранним месяцем.
-  const documents = new Map<string, { month: string; set: string | undefined }>();
+  const documents: Queue["documents"] = new Map();
   const whole = new Set<string>();
   for (const r of rows) {
     const month = String(r["Месяц"]).slice(0, 7);
@@ -121,21 +141,39 @@ async function pending(conn: Connection, to: string, orgKey: string | undefined)
     else if (!documents.has(ref) || documents.get(ref)!.month > month)
       documents.set(ref, { month, set: entitySetOfType(r["Документ_Type"]) });
   }
-  // Даты документа в задании нет, только месяц. Она нужна, если отчёт — не по конец месяца: документы после даты «по»
-  // ему не мешают. Не прочиталась — документ остаётся в счёте: лишнее предупреждение дешевле пропущенного.
-  const late = to < monthEnd(to) ? [...documents].filter(([, d]) => d.month === to.slice(0, 7)) : [];
-  if (late.length <= MAX_DATED) {
-    const bySet = new Map<string, string[]>();
-    for (const [ref, d] of late) if (d.set) bySet.set(d.set, [...(bySet.get(d.set) ?? []), ref]);
-    for (const [set, refs] of bySet)
-      for (const [ref, doc] of await readByRefs(conn, set, refs, ["Ref_Key", "Date"]))
-        if (String(doc["Date"] ?? "").slice(0, 10) > to) documents.delete(ref.toLowerCase());
+  // Документы после даты «по» отчёту не мешают. Они возможны, только если «по» — не конец месяца и уже прошло.
+  const later = to < monthEnd(to) && to < localToday();
+  const undated = new Set(
+    later ? [...documents].filter(([, d]) => d.month === to.slice(0, 7)).map(([ref]) => ref) : [],
+  );
+  return { documents, whole, undated };
+}
+
+/**
+ * Убрать из очереди документы после даты «по». В задании даты нет, только месяц, поэтому она читается у самих документов.
+ * Это уточнение: чего прочитать не удалось, остаётся в счёте и в undated.
+ */
+async function dropLater(conn: Connection, to: string, queue: Queue): Promise<void> {
+  const bySet = new Map<string, string[]>();
+  for (const ref of queue.undated) {
+    const set = queue.documents.get(ref)?.set;
+    if (set) bySet.set(set, [...(bySet.get(set) ?? []), ref]);
   }
-  const months = [...documents.values()].map((d) => d.month).sort();
-  return {
-    ...(documents.size ? { pendingDocuments: documents.size, pendingFrom: months[0]! } : {}),
-    ...(whole.size ? { pendingMonths: [...whole].sort() } : {}),
-  };
+  for (const [set, refs] of bySet)
+    for (let i = 0; i < refs.length; i += DATE_BATCH) {
+      let found: Map<string, ODataEntity>;
+      try {
+        found = await readByRefs(conn, set, refs.slice(i, i + DATE_BATCH), ["Ref_Key", "Date"]);
+      } catch (e) {
+        if (callAbortError()) throw e;
+        break; // этот вид документов прочитать нельзя
+      }
+      for (const [key, doc] of found) {
+        const ref = key.toLowerCase();
+        queue.undated.delete(ref);
+        if (String(doc["Date"] ?? "").slice(0, 10) > to) queue.documents.delete(ref);
+      }
+    }
 }
 
 /** Поле costReadiness и фраза для note; всё готово — ни того, ни другого. Не УТ — проверки нет. */
@@ -150,56 +188,71 @@ export async function costReadiness(
     return {
       note: `Закончен ли расчёт себестоимости, проверить нельзя: опубликуйте в OData ${closed.map(describeObject).join(", ")}.`,
     };
-  let field: CostReadiness | undefined;
+  // Прочитанное запоминается сразу: нехватка времени или сбой на следующем шаге его не отменяют.
+  const seen: { runs?: Awaited<ReturnType<typeof lastRuns>>; queue?: Queue; names: Map<string, string> } = {
+    names: new Map(),
+  };
+  let gap: string | undefined;
   try {
     const timedOut = await underTimeLimit(o.budgetMs, async () => {
-      const runs = await lastRuns(conn, o.from, o.to, o.orgKey);
-      const queue = await pending(conn, o.to, o.orgKey);
-      const refs = runs.failed.flatMap((r) => refOf(r["Организация_Key"]) ?? []);
+      seen.runs = await lastRuns(conn, o.from, o.to, o.orgKey);
+      seen.queue = await readQueue(conn, o.to, o.orgKey);
+      const refs = seen.runs.failed.slice(0, MAX_FAILED).flatMap((r) => refOf(r["Организация_Key"]) ?? []);
       const orgSet = resolveEntity(CATALOGS.organizations, available);
-      const names =
-        orgSet && refs.length
-          ? await namesOrGap("организации", resolveNames(conn, orgSet, refs))
-          : new Map<string, string>();
-      field = {
-        ...(runs.running ? { running: true } : {}),
-        ...(runs.failed.length
-          ? {
-              failed: runs.failed.map((r) => {
-                const ref = refOf(r["Организация_Key"]);
-                const end = String(r["ДатаОкончания"] ?? "");
-                return {
-                  month: String(r["ПериодРасчета"]).slice(0, 7),
-                  ...(ref ? { organizationRef: ref, organization: names.get(ref) ?? ref } : {}),
-                  ...(end && !end.startsWith("0001") ? { finishedAt: end } : {}),
-                };
-              }),
-            }
-          : {}),
-        ...queue,
-      };
+      if (orgSet && refs.length)
+        seen.names = await namesOrGap("организации", resolveNames(conn, orgSet, refs));
+      await dropLater(conn, o.to, seen.queue);
     });
-    if (timedOut)
-      return { note: "Закончен ли расчёт себестоимости, проверить не успели: 1С отвечает долго." };
+    if (timedOut) gap = "проверить не успели: 1С отвечает долго";
   } catch (e) {
     if (callAbortError()) throw e;
-    return {
-      note: `Не удалось проверить, закончен ли расчёт себестоимости (${e instanceof Error ? e.message : String(e)}).`,
-    };
+    gap = `проверить не удалось (${e instanceof Error ? e.message : String(e)})`;
   }
-  const f = field!;
+  const { runs, queue } = seen;
+  const failed = (runs?.failed ?? []).slice(0, MAX_FAILED).map((r) => {
+    const ref = refOf(r["Организация_Key"]);
+    const end = String(r["ДатаОкончания"] ?? "");
+    return {
+      month: String(r["ПериодРасчета"]).slice(0, 7),
+      ...(ref ? { organizationRef: ref, organization: seen.names.get(ref) ?? ref } : {}),
+      ...(end && !end.startsWith("0001") ? { finishedAt: end } : {}),
+    };
+  });
+  const more = (runs?.failed.length ?? 0) - failed.length;
+  const documents = queue?.documents.size ?? 0;
+  const pendingFrom = documents ? [...queue!.documents.values()].map((d) => d.month).sort()[0]! : undefined;
+  const wholeMonths = [...(queue?.whole ?? [])].sort();
+  const field: CostReadiness = {
+    ...(runs?.running ? { running: true } : {}),
+    ...(failed.length ? { failed } : {}),
+    ...(more > 0 ? { failedCount: runs!.failed.length } : {}),
+    ...(pendingFrom ? { pendingDocuments: documents, pendingFrom } : {}),
+    ...(queue?.undated.size ? { pendingMayIncludeLater: true } : {}),
+    ...(wholeMonths.length ? { pendingMonths: wholeMonths } : {}),
+  };
   const facts = [
-    ...(f.running ? ["расчёт идёт прямо сейчас"] : []),
-    ...(f.failed ?? []).map(
+    ...(field.running ? ["расчёт идёт прямо сейчас"] : []),
+    ...failed.map(
       (r) =>
         `последний расчёт за ${r.month} прошёл с ошибками${r.organization ? ` (${r.organization})` : ""}`,
     ),
-    ...(f.pendingDocuments
-      ? [`документов ждут пересчёта: ${f.pendingDocuments}, начиная с ${f.pendingFrom}`]
+    ...(more > 0 ? [`и ещё ${more} расчётов с ошибками`] : []),
+    ...(pendingFrom
+      ? [
+          `документов ждут пересчёта: ${documents}, начиная с ${pendingFrom}${queue?.undated.size ? ` (у ${queue.undated.size} дата не прочитана: они могут быть и позже ${o.to})` : ""}`,
+        ]
       : []),
-    ...(f.pendingMonths ? [`целиком ждут пересчёта: ${f.pendingMonths.join(", ")}`] : []),
+    ...(wholeMonths.length ? [`целиком ждут пересчёта: ${wholeMonths.join(", ")}`] : []),
   ];
-  return facts.length
-    ? { field: f, note: `Себестоимость и маржа могут измениться: ${facts.join("; ")}.` }
-    : {};
+  const notes = [
+    ...(facts.length ? [`Себестоимость и маржа могут измениться: ${facts.join("; ")}.`] : []),
+    // Очередь прочитана — не хватило только уточнений, о них сказано выше.
+    ...(gap && !queue
+      ? [`${runs ? "Есть ли документы, ждущие пересчёта" : "Закончен ли расчёт себестоимости"}, ${gap}.`]
+      : []),
+  ];
+  return {
+    ...(facts.length ? { field } : {}),
+    ...(notes.length ? { note: notes.join(" ") } : {}),
+  };
 }
