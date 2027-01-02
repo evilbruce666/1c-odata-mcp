@@ -21,6 +21,7 @@ import { listOrganizations, resolveOrganization } from "../odata/orgs.js";
 import { addDays, entitySetOfType, refOf } from "../odata/settlements-aging.js";
 import { monthCloseResultSchema } from "../schemas/output.js";
 import { InputError } from "../errors.js";
+import { ODataError } from "../odata/errors.js";
 import { createdAt, documentTitle, negativeCashHint } from "../odata/names.js";
 import type { ODataEntity } from "../types/odata.js";
 
@@ -285,6 +286,11 @@ const POSTABLE_DOCUMENTS: readonly (readonly string[])[] = [
   ["Document_ОтчетОРозничныхПродажах"],
   ["Document_ПринятиеКУчетуОС"],
   ["Document_ОтражениеЗарплатыВУчете"],
+  DOCUMENTS.commissionReport,
+  DOCUMENTS.cardPayment,
+  ["Document_КорректировкаРеализации"],
+  ["Document_КорректировкаПоступления"],
+  ["Document_КомплектацияНоменклатуры"],
 ];
 
 async function checkUnposted(
@@ -299,6 +305,7 @@ async function checkUnposted(
   const sets = [
     ...new Set(POSTABLE_DOCUMENTS.map((c) => resolveEntity(c, available)).filter((s): s is string => !!s)),
   ];
+  const denied: string[] = [];
   const perSet = await Promise.all(
     sets.map(async (set) => {
       const props = new Set(meta.entities.get(set)?.properties.map((p) => p.name) ?? []);
@@ -316,10 +323,16 @@ async function checkUnposted(
         dateField: DOC_FIELDS.date,
         ...bounds,
         select,
+      }).catch((e: unknown) => {
+        // Нет прав на один вид документов — остальные проверяются, а этот назван в ответе.
+        if (!(e instanceof ODataError && e.kind === "auth")) throw e;
+        denied.push(documentTitle(set));
+        return { rows: [] };
       });
       return { set, rows };
     }),
   );
+  const unread = denied.length ? ` Не проверены, нет доступа: ${denied.sort().join(", ")}.` : "";
   for (const { set, rows } of perSet) {
     for (const r of rows) {
       const cp = refOf(r[DOC_FIELDS.counterparty]);
@@ -349,14 +362,16 @@ async function checkUnposted(
         status: "warning",
         message:
           `${items.length} документ(ов) за месяц не проведены — их суммы не попадают в учёт и закрытие. ` +
-          "Проведите или пометьте на удаление.",
+          `Проведите или пометьте на удаление.${unread}`,
         ...withItems(items),
       }
     : {
         id: "unposted",
         title: "Непроведённые документы",
         status: "ok",
-        message: "Все документы месяца проведены.",
+        message: unread
+          ? `Непроведённых документов среди проверенных нет.${unread}`
+          : "Все документы месяца проведены.",
       };
 }
 
