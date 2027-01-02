@@ -278,12 +278,17 @@ export class ODataClient {
 
   /** Запрос коллекции (массив в поле value). */
   async getCollection<T extends ODataEntity = ODataEntity>(path: string): Promise<ODataCollection<T>> {
-    return this.request<ODataCollection<T>>(path);
+    const page = await this.request<ODataCollection<T> | null | undefined>(path);
+    if (!Array.isArray(page?.value)) throw notOData(this.url(path), "нет списка строк (value)");
+    return page;
   }
 
   /** Запрос одной сущности по полному пути с ключом. */
   async getEntity<T extends ODataEntity = ODataEntity>(path: string): Promise<T> {
-    return this.request<T>(path);
+    const entity = await this.request<T | null | undefined>(path);
+    if (!entity || typeof entity !== "object" || Array.isArray(entity))
+      throw notOData(this.url(path), "нет объекта");
+    return entity;
   }
 
   /** Создаёт объект (POST). Возвращает созданную сущность с Ref_Key. */
@@ -324,7 +329,7 @@ export class ODataClient {
   /** Объект по назначенной ссылке; undefined — 1С ответила «не найден». Прочие сбои чтения — ошибкой. */
   private async findByRef<T extends ODataEntity>(entitySet: string, ref: string): Promise<T | undefined> {
     try {
-      return await this.request<T>(`${entitySet}(guid'${ref}')?$format=json`);
+      return await this.getEntity<T>(`${entitySet}(guid'${ref}')?$format=json`);
     } catch (error) {
       if (error instanceof ODataError && error.kind === "not_found") return undefined;
       throw error;
@@ -578,6 +583,18 @@ function parseBody<T>(text: string, contentType: string | null, url: string, met
       message: `1С ответила не в формате OData (JSON): ${pageText(text)}${writeNote(method)}`,
     });
   }
+}
+
+/**
+ * Чтение: 200 с пустым телом, null или чужим JSON (так отвечает сбойный промежуточный сервер). Это не «данных нет»:
+ * отчёт по такому ответу показал бы ноль.
+ */
+function notOData(url: string, what: string): ODataError {
+  return new ODataError({
+    kind: "parse",
+    url,
+    message: `1С ответила не в формате OData: в ответе ${what}. Повторите запрос; если ошибка остаётся, проверьте публикацию OData и промежуточный сервер.`,
+  });
 }
 
 function isHtml(text: string, contentType: string | null): boolean {
