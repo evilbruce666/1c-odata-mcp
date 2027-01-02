@@ -1750,7 +1750,16 @@ export async function withSettlementAccounts(
   let rows = Array.isArray(payload[PAYMENT_ROWS]) ? (payload[PAYMENT_ROWS] as Record<string, unknown>[]) : [];
   const hasHeader = !rowSettlement && props.has(SETTLE_FIELD);
   if (!hasHeader && rows.length === 0) {
-    if (contractGiven) refuseForeignContract(payload, await readContractOwner(conn, contractRef));
+    if (!contractGiven) return { payload, notes: [] };
+    let contract: ODataEntity | undefined;
+    try {
+      contract = await readContractOwner(conn, contractRef);
+    } catch (e) {
+      // Самому документу карточка договора не нужна: без прав на справочник он создаётся, но без сверки.
+      if (!(e instanceof ODataError && e.kind === "auth")) throw e;
+      return { payload, notes: ["Владелец договора не проверен: нет доступа к справочнику договоров."] };
+    }
+    refuseForeignContract(payload, contract);
     return { payload, notes: [] };
   }
 
