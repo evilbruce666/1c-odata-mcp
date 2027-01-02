@@ -26,6 +26,7 @@ function tools(ctx: ReturnType<typeof fake1C>["ctx"]) {
   )._registeredTools;
 }
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -151,7 +152,8 @@ describe("health_check перечитывает общую схему", () => {
     expect((await conn.available()).has(ENTITY)).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
-  it("сбой обновления не превращается в ok по старому кешу; следующее чтение восстанавливается", async () => {
+  it("сбой обновления не превращается в ok по старому кешу; чтение идёт на прежней схеме, через 5 минут — новая", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const { ctx, conn } = fake1C();
     const fetchMock = vi
       .fn<FetchStub>()
@@ -162,10 +164,13 @@ describe("health_check перечитывает общую схему", () => {
     await conn.getMetadata();
     const result = await tools(ctx)["read.system.health_check"]!.handler({}, {});
     expect(result.isError).toBe(true);
-    expect((await conn.available()).has(ENTITY)).toBe(false);
+    expect((await conn.available()).has(ENTITY)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await vi.waitFor(async () => expect((await conn.available()).has(ENTITY)).toBe(false));
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
-  it("старый незавершённый запрос не сбрасывает новый успешный кеш при отказе", async () => {
+  it("идущая загрузка сорвалась: health_check отвечает ошибкой, следующее чтение восстанавливается", async () => {
     const { ctx, conn } = fake1C();
     let rejectOld!: (error: Error) => void;
     const old = new Promise<Response>((_resolve, reject) => {
@@ -174,10 +179,10 @@ describe("health_check перечитывает общую схему", () => {
     const fetchMock = vi.fn<FetchStub>().mockReturnValueOnce(old).mockResolvedValueOnce(response());
     vi.stubGlobal("fetch", metadataOnly(fetchMock));
     const first = conn.getMetadata().catch(() => undefined);
-    const result = await tools(ctx)["read.system.health_check"]!.handler({}, {});
-    expect(result.isError).toBeUndefined();
+    const check = tools(ctx)["read.system.health_check"]!.handler({}, {});
     rejectOld(new Error("old request failed"));
     await first;
+    expect((await check).isError).toBe(true);
     expect((await conn.available()).has(ENTITY)).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

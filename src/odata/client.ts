@@ -24,7 +24,7 @@ import { callAbortError, callSignal, detachedFromCall, untilCallAborted } from "
 
 /** Как часто перечитывать схему у долгоживущего процесса: после обновления 1С старая давала бы ложные отказы. */
 export const METADATA_TTL_MS = 60 * 60_000;
-/** Пауза до новой попытки, если фоновое обновление схемы не удалось. */
+/** Пауза до новой попытки, если обновить схему не удалось. */
 const METADATA_RETRY_MS = 5 * 60_000;
 
 /**
@@ -48,9 +48,14 @@ export class ODataClient {
   private readonly authHeader: string | undefined;
   private readonly passwords: PasswordSource | undefined;
   private connected = false;
-  private metaPromise: Promise<MetadataMap> | undefined;
-  /** С какого момента схема считается устаревшей; undefined — обновление уже идёт или схемы нет. */
-  private metaStaleAt: number | undefined;
+  /** Прочитанная схема: остаётся в работе, пока не скачана новая. */
+  private meta: MetadataMap | undefined;
+  /** Загрузка схемы, которая идёт сейчас, — одна на всех, кому нужна схема. */
+  private metaLoading: Promise<MetadataMap> | undefined;
+  /** Прекращает загрузку схемы, когда приложение закрылось. */
+  private readonly closing = new AbortController();
+  /** С какого момента схема считается устаревшей. */
+  private metaStaleAt = 0;
   /** Когда схему читали в последний раз (или пытались перечитать перед отказом). */
   private metaLoadedAt: number | undefined;
   private recheck: Promise<boolean> | undefined;
@@ -83,49 +88,47 @@ export class ODataClient {
   }
 
   getMetadata(): Promise<MetadataMap> {
-    if (!this.metaPromise) return this.refreshMetadata();
-    if (this.metaStaleAt !== undefined && Date.now() >= this.metaStaleAt) this.refreshInBackground();
-    return untilCallAborted(this.metaPromise);
+    if (!this.meta) return this.refreshMetadata();
+    // Устаревшая схема: ответ не ждёт обновления.
+    if (Date.now() >= this.metaStaleAt) this.loadSchema().catch(() => undefined);
+    return untilCallAborted(Promise.resolve(this.meta));
   }
 
-  /** Устаревшая схема: ответ не ждёт обновления, при сбое остаётся прежняя схема и предупреждение в журнале. */
-  private refreshInBackground(): void {
-    this.metaStaleAt = undefined;
-    detachedFromCall(() => loadMetadata(this)).then(
-      (meta) => {
-        this.metaPromise = Promise.resolve(meta);
-        this.metaLoadedAt = Date.now();
-        this.metaStaleAt = Date.now() + METADATA_TTL_MS;
-      },
-      (error: unknown) => {
-        this.metaStaleAt = Date.now() + METADATA_RETRY_MS;
-        logger.warn(
-          { database: this.conn.name, err: error instanceof Error ? error.message : String(error) },
-          "Схему 1С обновить не удалось, ответы строятся на прежней",
-        );
-      },
-    );
-  }
-
-  /** Явно перечитывает схему; последующие инструменты используют этот же кеш. */
+  /** Явно перечитывает схему; если загрузка уже идёт, ждёт её, а не начинает вторую. */
   refreshMetadata(): Promise<MetadataMap> {
-    // Схему ждут и другие вызовы: отмена начавшего загрузку прерывает только его ожидание.
-    const pending = detachedFromCall(() => loadMetadata(this)).catch((error) => {
-      // Отказ старого запроса не должен сбрасывать более новое обновление.
-      if (this.metaPromise === pending) this.metaPromise = undefined;
-      throw error;
-    });
-    this.metaPromise = pending;
-    this.metaStaleAt = undefined;
-    void pending.then(
-      () => {
-        if (this.metaPromise !== pending) return;
-        this.metaLoadedAt = Date.now();
-        this.metaStaleAt = Date.now() + METADATA_TTL_MS;
-      },
-      () => undefined,
-    );
-    return untilCallAborted(pending);
+    return untilCallAborted(this.loadSchema());
+  }
+
+  /**
+   * Схему ждут и другие вызовы: отмена начавшего загрузку прерывает только его ожидание. При сбое остаётся прежняя
+   * схема и предупреждение в журнале.
+   */
+  private loadSchema(): Promise<MetadataMap> {
+    this.metaLoading ??= detachedFromCall(() => loadMetadata(this))
+      .then(
+        (meta) => {
+          this.meta = meta;
+          this.metaLoadedAt = Date.now();
+          this.metaStaleAt = Date.now() + METADATA_TTL_MS;
+          return meta;
+        },
+        (error: unknown) => {
+          this.metaStaleAt = Date.now() + METADATA_RETRY_MS;
+          if (this.meta && !this.closing.signal.aborted)
+            logger.warn(
+              { database: this.conn.name, err: error instanceof Error ? error.message : String(error) },
+              "Схему 1С обновить не удалось, ответы строятся на прежней",
+            );
+          throw error;
+        },
+      )
+      .finally(() => (this.metaLoading = undefined));
+    return this.metaLoading;
+  }
+
+  /** Приложение закрылось: описание базы качать больше не для кого. Отправленную запись это не трогает. */
+  stopLoading(): void {
+    this.closing.abort();
   }
 
   /**
@@ -138,20 +141,10 @@ export class ODataClient {
     if (this.metaLoadedAt === undefined || Date.now() - this.metaLoadedAt < minAgeMs)
       return Promise.resolve(false);
     this.metaLoadedAt = Date.now();
-    this.recheck = detachedFromCall(() => loadMetadata(this))
+    this.recheck = this.loadSchema()
       .then(
-        (meta) => {
-          this.metaPromise = Promise.resolve(meta);
-          this.metaStaleAt = Date.now() + METADATA_TTL_MS;
-          return true;
-        },
-        (error: unknown) => {
-          logger.warn(
-            { database: this.conn.name, err: error instanceof Error ? error.message : String(error) },
-            "Схему 1С перечитать не удалось, отказ строится на прежней",
-          );
-          return false;
-        },
+        () => true,
+        () => false,
       )
       .finally(() => (this.recheck = undefined));
     return untilCallAborted(this.recheck);
@@ -496,8 +489,9 @@ export class ODataClient {
   async getText(path: string): Promise<string> {
     this.assertWritable("GET");
     const url = this.url(path);
-    const signal = callSignal();
-    if (signal?.aborted) throw callAbortError();
+    const schema = path === "$metadata";
+    const signal = schema ? anySignal(callSignal(), this.closing.signal) : callSignal();
+    if (signal?.aborted) throw callAbortError() ?? closedError();
     const release = await this.acquire(signal);
     const authorization = await this.authorization().catch((e: unknown) => {
       release();
@@ -507,6 +501,7 @@ export class ODataClient {
     let timer = setTimeout(() => controller.abort(), this.behavior.timeoutMs);
     let totalTimer: ReturnType<typeof setTimeout> | undefined;
     let body: BodyProgress | undefined;
+    let stalled = false;
     try {
       const res = await fetch(url, {
         method: "GET",
@@ -516,7 +511,11 @@ export class ODataClient {
       // 1С уже отвечает — дальше время уходит на передачу. Молчащая база по-прежнему отваливается по timeoutMs.
       clearTimeout(timer);
       const stallMs = Math.max(this.behavior.timeoutMs, BODY_STALL_MS);
-      const stall = () => setTimeout(() => controller.abort(), stallMs);
+      const stall = () =>
+        setTimeout(() => {
+          stalled = !controller.signal.aborted;
+          controller.abort();
+        }, stallMs);
       timer = stall();
       totalTimer = setTimeout(() => controller.abort(), Math.max(this.behavior.timeoutMs, BODY_TOTAL_MS));
       const onData = () => {
@@ -533,9 +532,10 @@ export class ODataClient {
       if (isHtml(text, res.headers.get("Content-Type"))) throw htmlPageError(text, url, "GET");
       return text;
     } catch (e) {
-      if (signal?.aborted) throw callAbortError();
-      if (body && path === "$metadata" && isAbort(e)) throw slowMetadata(body, url, e);
-      throw normalize(e, url, this.conn.name);
+      if (signal?.aborted) throw callAbortError() ?? closedError();
+      if (body && schema && isAbort(e)) throw slowMetadata(body, stalled, url, e);
+      const err = normalize(e, url, this.conn.name);
+      throw body && schema && err.kind === "network" ? brokenMetadata(body, err) : err;
     } finally {
       clearTimeout(timer);
       clearTimeout(totalTimer);
@@ -548,7 +548,7 @@ export class ODataClient {
     try {
       return await this.limiter.acquire(signal);
     } catch (e) {
-      if (signal?.aborted) throw callAbortError();
+      if (signal?.aborted) throw callAbortError() ?? closedError();
       throw e;
     }
   }
@@ -669,20 +669,34 @@ async function readText(res: Response, progress: BodyProgress, onData: () => voi
 
 const megabytes = (bytes: number): string => (bytes / 1e6).toFixed(1).replace(".", ",");
 
+const received = ({ received, total }: BodyProgress): string =>
+  `получено ${megabytes(received)} МБ${total ? ` из ${megabytes(total)} МБ` : ""}`;
+
+const anySignal = (call: AbortSignal | undefined, closing: AbortSignal): AbortSignal =>
+  call ? AbortSignal.any([call, closing]) : closing;
+
+const closedError = (): ODataError =>
+  new ODataError({
+    kind: "cancelled",
+    message: "Приложение закрыло соединение, загрузка описания базы остановлена.",
+  });
+
+/** Соединение оборвалось посреди описания базы. */
+function brokenMetadata(body: BodyProgress, err: ODataError): ODataError {
+  return new ODataError({
+    kind: err.kind,
+    message: `${err.message}. Описание базы скачалось не полностью: ${received(body)}. Повторите вопрос.`,
+    url: err.url,
+    cause: err.cause,
+  });
+}
+
 /** 1С ответила, но описание базы не скачалось: «Превышен таймаут запроса» наводил на мысль, что база молчит. */
-function slowMetadata(
-  { startedAt, lastAt, received, total }: BodyProgress,
-  url: string,
-  cause: unknown,
-): ODataError {
-  const seconds = (ms: number) => Math.round(ms / 1_000);
-  const now = Date.now();
-  const got = `получено ${megabytes(received)} МБ${total ? ` из ${megabytes(total)} МБ` : ""}`;
-  // Данные могли прийти незадолго до общего предела: тогда причина — скорость, а не остановка.
-  const reason =
-    now - lastAt >= BODY_STALL_MS
-      ? `${got}, и ${seconds(now - lastAt)} с данные не приходят. 1С ответила, но связь с сервером прервалась`
-      : `за ${seconds(now - startedAt)} с ${got}. 1С отвечает, но связь с сервером медленная`;
+function slowMetadata(body: BodyProgress, stalled: boolean, url: string, cause: unknown): ODataError {
+  const since = (at: number) => Math.round((Date.now() - at) / 1_000);
+  const reason = stalled
+    ? `${received(body)}, и ${since(body.lastAt)} с данные не приходят. 1С ответила, но связь с сервером прервалась`
+    : `за ${since(body.startedAt)} с ${received(body)}. 1С отвечает, но связь с сервером медленная`;
   return new ODataError({
     kind: "timeout",
     message:

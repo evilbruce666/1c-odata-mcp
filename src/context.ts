@@ -69,6 +69,11 @@ export class ServerContext {
     return conn;
   }
 
+  /** Приложение закрылось: остановить загрузку описаний баз, иначе процесс жил бы до её конца. */
+  stopLoading(): void {
+    for (const c of this.map.values()) c.client.stopLoading();
+  }
+
   /** Список баз для list_databases. */
   databases(): Array<{ name: string; label?: string; isDefault: boolean }> {
     return [...this.map.values()].map((c) => ({

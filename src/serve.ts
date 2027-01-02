@@ -36,6 +36,7 @@ async function main(): Promise<void> {
   const server = createServer(ctx);
 
   const transport = new StdioServerTransport();
+  transport.onclose = () => ctx.stopLoading();
   await server.connect(transport);
 
   // Логи только в stderr — stdout занят JSON-RPC.
