@@ -187,7 +187,7 @@ export async function unfOwnerCurrency(
 }
 
 /** Ставка НДС номенклатуры Розницы — перечисление «Виды ставок НДС»: ходовые названия и сами значения. */
-const VAT_KIND: Record<string, string> = {
+export const VAT_KIND: Record<string, string> = {
   общая: "Общая",
   "20%": "Общая",
   "22%": "Общая",

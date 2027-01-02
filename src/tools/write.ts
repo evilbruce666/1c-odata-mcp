@@ -136,6 +136,7 @@ import {
   verifyUnfStockMovements,
 } from "./unf-sales.js";
 import { tradeNomenclatureSchema } from "../odata/configuration.js";
+import { createBpNomenclature } from "./bp-nomenclature.js";
 import { createTradeNomenclature } from "./trade-nomenclature.js";
 import {
   SERVICES_ACT_IN_TRADE,
@@ -2855,20 +2856,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .string()
           .optional()
           .describe(
-            "Управление торговлей, обязательно: вид номенклатуры — название или Ref_Key. От вида зависят тип, " +
-              "серии, характеристики, упаковки; НЕ выбирайте сами — уточните у пользователя.",
+            "Вид номенклатуры — название или Ref_Key. Управление торговлей — обязательно: от вида зависят тип, " +
+              "серии, характеристики, упаковки; НЕ выбирайте сами — уточните у пользователя. Бухгалтерия — по желанию.",
           ),
         unit: z
           .string()
           .optional()
-          .describe(
-            "Управление торговлей: единица измерения — название, код ОКЕИ или Ref_Key (по умолчанию «шт»)",
-          ),
+          .describe("Единица измерения — название, код ОКЕИ или Ref_Key (по умолчанию «шт»)"),
         vatRate: z
           .string()
           .optional()
           .describe(
-            "Управление торговлей: ставка НДС — название («22%», «Без НДС») или Ref_Key (по умолчанию основная действующая)",
+            "Ставка НДС — «22%», «10%», «Без НДС»; в Управлении торговлей можно Ref_Key (по умолчанию основная действующая)",
           ),
         accountsFromRef: z
           .string()
@@ -3007,22 +3006,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
               { name, fullName, article, parentRef, isService, kind, unit, vatRate, principalRef, measures },
               confirm,
             );
-          const payload = clean({
+          const base = clean({
             Description: name,
             НаименованиеПолное: fullName,
             Артикул: article,
             Parent_Key: parentRef,
-            ...(isService ? { Услуга: true } : {}),
           });
-          // Вид, единицу и ставку инструмент ставит в УТ, КА, ERP и Рознице; здесь карточка запишется без них.
-          const unused = Object.entries({ kind, unit, vatRate }).flatMap(([k, v]) => (v ? [k] : []));
-          const notes = unused.length
-            ? [
-                `Не применены: ${unused.join(", ")} — в этой базе инструмент их не заполняет. Укажите их в карточке ` +
-                  "номенклатуры в 1С или через write.entity.update_entity.",
-              ]
-            : undefined;
-          return createOrPreview(conn, set, payload, confirm, notes);
+          return createBpNomenclature(conn, set, { base, isService, kind, unit, vatRate }, confirm);
         }
       }),
   );

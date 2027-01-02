@@ -60,7 +60,7 @@ const isEmpty = (v: unknown) =>
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Один элемент по Ref_Key или точному наименованию; несколько или ни одного — текст отказа. */
-async function one(
+export async function one(
   conn: Connection,
   set: string,
   query: string,
