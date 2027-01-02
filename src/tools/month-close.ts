@@ -368,7 +368,8 @@ async function checkUnposted(
     : {
         id: "unposted",
         title: "Непроведённые документы",
-        status: "ok",
+        // Непроверенное — не «всё в порядке»: черновики там могут быть.
+        status: unread ? "warning" : "ok",
         message: unread
           ? `Непроведённых документов среди проверенных нет.${unread}`
           : "Все документы месяца проведены.",

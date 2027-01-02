@@ -65,8 +65,26 @@ describe("check_month_close: непроведённые документы", () 
         : inner(url, init),
     );
     const check = unposted(await callServer(fake.ctx, TOOL, { month: "2026-08" }));
-    expect(check.status).toBe("ok");
+    expect(check.status).toBe("warning");
     expect(check.message).toContain("среди проверенных нет");
     expect(check.message).toContain("Не проверены, нет доступа: Корректировка поступления");
+  });
+
+  it("черновик найден, а другой вид закрыт — назван и непроверенный; обычный сбой 1С — ошибка", async () => {
+    const run = (status: number) => {
+      const fake = fake1C(
+        { READ_ONLY: "true", ODATA_RETRIES: "0" },
+        { data: (q) => (q.base === DRAFTS[0] ? [draft] : q.base.startsWith("Document_") ? [] : undefined) },
+      );
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) =>
+        decodeURIComponent(String(url)).includes("/Document_КорректировкаПоступления?")
+          ? new Response("{}", { status })
+          : inner(url, init),
+      );
+      return callServer(fake.ctx, TOOL, { month: "2026-08" });
+    };
+    expect(unposted(await run(403)).message).toMatch(/1 документ[\s\S]*Не проверены, нет доступа/);
+    expect((await run(500)).isError).toBe(true);
   });
 });

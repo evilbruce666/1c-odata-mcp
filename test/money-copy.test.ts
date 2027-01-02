@@ -6,6 +6,7 @@ import { SNAPSHOT_REF as id } from "./helpers/metadata-snapshot.js";
 type Row = Record<string, unknown>;
 const OUT = "Document_СписаниеСРасчетногоСчета";
 const line = {
+  Ref_Key: id,
   LineNumber: "1",
   ДоговорКонтрагента_Key: id,
   СуммаПлатежа: 120,
@@ -46,6 +47,27 @@ describe("копия оплаты с новой суммой", () => {
     expect(Number(r.payload!["СуммаДокумента"])).toBe(600);
     expect(r.row).toMatchObject({ СуммаПлатежа: 600, СуммаВзаиморасчетов: 600, СуммаНДС: 100 });
     expect(r.notes).toContain("изменена вместе с суммой документа");
+    // Ссылка строки ведёт на образец: с ней копия осталась бы связанной с ним.
+    expect(r.row).not.toHaveProperty("Ref_Key");
+  });
+
+  it("книга доходов и расходов: поле, равное прежней сумме, получает новую; поделённое — отказ", async () => {
+    const IN = "Document_ПоступлениеНаРасчетныйСчет";
+    const doc = { ...source, ВидОперации: "ОплатаПокупателя", Графа4_УСН: 120, Графа5_УСН: 120 };
+    const r = await copy({ СуммаДокумента: 600 }, doc, IN);
+    expect(r.payload).toMatchObject({ Графа4_УСН: 600, Графа5_УСН: 600 });
+    const split = await copy({ СуммаДокумента: 600 }, { ...doc, Графа5_УСН: 70 }, IN);
+    expect(split.error).toBe(true);
+    expect(split.text).toContain("Графа5_УСН 70");
+    const own = await copy({ СуммаДокумента: 600, Графа5_УСН: 300 }, { ...doc, Графа5_УСН: 70 }, IN);
+    expect(own.payload).toMatchObject({ Графа4_УСН: 600, Графа5_УСН: 300 });
+    const vat = { ...source, РасшифровкаПлатежа: [{ ...line, НДСУСН: 20 }] };
+    expect((await copy({ СуммаДокумента: 600 }, vat)).row).toMatchObject({ СуммаНДС: 100, НДСУСН: 100 });
+  });
+
+  it("возврат и таблица с полем «Сумма» — отказ", async () => {
+    for (const extra of [{ СуммаВозврата: 5 }, { ПеречислениеНДФЛ: [{ LineNumber: "1", Сумма: 120 }] }])
+      expect((await copy({ СуммаДокумента: 600 }, { ...source, ...extra })).error).toBe(true);
   });
 
   it("НДС считается по ставке, без ошибки в копейку", async () => {
@@ -63,7 +85,10 @@ describe("копия оплаты с новой суммой", () => {
   it("договор в валюте — взаиморасчёты пропорционально; пустые не заполняются", async () => {
     const usd = { ...source, РасшифровкаПлатежа: [{ ...line, СуммаВзаиморасчетов: 1.5 }] };
     expect((await copy({ СуммаДокумента: 240 }, usd)).row).toMatchObject({ СуммаВзаиморасчетов: 3 });
-    const none = { ...source, РасшифровкаПлатежа: [{ ...line, СуммаВзаиморасчетов: 0, СуммаНДС: 0 }] };
+    const none = {
+      ...source,
+      РасшифровкаПлатежа: [{ ...line, СуммаВзаиморасчетов: 0, СтавкаНДС: "БезНДС", СуммаНДС: 0 }],
+    };
     expect((await copy({ СуммаДокумента: 240 }, none)).row).toMatchObject({
       СуммаПлатежа: 240,
       СуммаВзаиморасчетов: 0,
@@ -74,7 +99,7 @@ describe("копия оплаты с новой суммой", () => {
   it("сумму не меняли — строка прежняя, заметки нет", async () => {
     for (const fields of [{ Комментарий: "x" }, { СуммаДокумента: 120 }]) {
       const r = await copy(fields);
-      expect(r.row).toEqual(line);
+      expect({ Ref_Key: id, ...r.row }).toEqual(line);
       expect(r.notes).not.toContain("изменена вместе");
     }
   });
@@ -98,6 +123,18 @@ describe("копия оплаты с новой суммой", () => {
     const r = await copy({ СуммаДокумента: 600 }, doc, PP);
     expect(r.payload).toMatchObject({ СуммаДокумента: 600, СуммаНДС: 100 });
     expect(r.notes).toContain("Назначение платежа — как в образце");
+    for (const [fields, vat] of [
+      [{ СуммаДокумента: 610, СтавкаНДС: "НДС22" }, 110],
+      [{ СтавкаНДС: "НДС22" }, 21.64],
+      [{ СуммаДокумента: 600, СтавкаНДС: "БезНДС" }, 0],
+    ] as Array<[Row, number]>)
+      expect((await copy(fields, doc, PP)).payload, JSON.stringify(fields)).toMatchObject({
+        ...fields,
+        СуммаНДС: vat,
+      });
+    const zero = await copy({ СуммаДокумента: 600 }, { ...doc, СуммаНДС: 0 }, PP);
+    expect(zero.payload).toMatchObject({ СуммаНДС: 100 });
+    expect((await copy({ СтавкаНДС: "НДС22_122" }, doc, PP)).text).toContain("НДС22_122");
     const own = await copy({ СуммаДокумента: 600, СуммаНДС: 7, НазначениеПлатежа: "x" }, doc, PP);
     expect(own.payload).toMatchObject({ СуммаНДС: 7, НазначениеПлатежа: "x" });
     expect(own.notes).not.toContain("Назначение платежа");

@@ -6032,9 +6032,9 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
         const moneyCopy = moneyCopyRefusal(entitySet, source, fields);
         if (moneyCopy) return fail(moneyCopy);
-        const amount = isMoneyDocument(entitySet) ? copiedAmount(source, fields) : undefined;
-        if (amount && "error" in amount) return fail(amount.error);
         const payload = stripForCopy(source);
+        const amount = isMoneyDocument(entitySet) ? copiedAmount({ ...payload }, fields) : undefined;
+        if (amount && "error" in amount) return fail(amount.error);
         payload["Date"] = await docDate(conn, date);
         payload["Posted"] = false;
         // Признак могли сменить этим же вызовом: налог считается по новому.
