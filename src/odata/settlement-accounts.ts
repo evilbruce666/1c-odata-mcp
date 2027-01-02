@@ -156,6 +156,8 @@ export interface SettlementLookup {
   side?: SettlementSide | undefined;
   /** Вид расчётов договора; undefined — справочник договоров не опубликован. */
   kind?: SettlementKind | undefined;
+  /** Прочитанная карточка договора: владелец и организация. */
+  contract?: ODataEntity | undefined;
 }
 
 /**
@@ -197,7 +199,7 @@ export async function settlementAccountsFor(
       "Код валюты или признак расчётов в условных единицах неизвестен; применение счетов запрещено.",
     );
   const kind = contractSettlementKind(contract, currencyCode, conn.behavior.regulatedCurrencyCode ?? "643");
-  if (!reg || !side) return { published: !!reg, side, kind };
+  if (!reg || !side) return { published: !!reg, side, kind, contract };
   const orgKey = p.orgKey ?? norm(contract["Организация_Key"]);
   const counterpartyRef = norm(contract["Owner_Key"]);
   if (mutation && !counterpartyRef)
@@ -228,6 +230,7 @@ export async function settlementAccountsFor(
     published: true,
     side,
     kind,
+    contract,
     choice: pickSettlementAccounts(
       rows,
       { orgKey, counterpartyRef, contractRef: p.contractRef, kind, groupRefs },

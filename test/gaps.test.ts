@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { callServer, callTool } from "./helpers/call-tool.js";
+import { SNAPSHOT_REF } from "./helpers/metadata-snapshot.js";
 
 /**
  * Неполный ответ называет, чего в нём нет. Раньше сбой вспомогательного чтения проглатывался: отчёт без имён и счета,
@@ -9,7 +10,7 @@ const g = (n: number) => `11111111-1111-4111-8111-${String(n).padStart(12, "0")}
 const REG = "InformationRegister_СчетаУчетаНоменклатуры";
 const NOM = "Catalog_Номенклатура";
 const ship = {
-  counterpartyRef: g(2),
+  counterpartyRef: SNAPSHOT_REF, // владелец синтетического договора
   contractRef: g(3),
   lines: [{ nomenclatureRef: g(1), quantity: 1, price: 100 }],
 };
