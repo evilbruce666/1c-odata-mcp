@@ -208,7 +208,8 @@ export async function applyBankSettlementSettings(
     (/Покупател/.test(operation) && p.side !== "customer")
   )
     throw new InputError("Вид операции не поддержан или требует другую явную сторону расчётов.");
-  const resolution = await settlementAccountsFor(
+  // Карточка договора — для сверки владельца, в ответ она не выходит: предпросмотр отдаёт её в observedContract.
+  const { contract: _card, ...resolution } = await settlementAccountsFor(
     conn,
     { orgKey: org, contractRef: p.contractRef, side: p.side },
     { contract },
