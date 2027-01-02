@@ -2895,7 +2895,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             Parent_Key: parentRef,
             ...(isService ? { Услуга: true } : {}),
           });
-          return createOrPreview(conn, set, payload, confirm);
+          // Вид, единицу и ставку инструмент ставит в УТ, КА, ERP и Рознице; здесь карточка запишется без них.
+          const unused = Object.entries({ kind, unit, vatRate }).flatMap(([k, v]) => (v ? [k] : []));
+          const notes = unused.length
+            ? [
+                `Не применены: ${unused.join(", ")} — в этой базе инструмент их не заполняет. Укажите их в карточке ` +
+                  "номенклатуры в 1С или через write.entity.update_entity.",
+              ]
+            : undefined;
+          return createOrPreview(conn, set, payload, confirm, notes);
         }
       }),
   );
