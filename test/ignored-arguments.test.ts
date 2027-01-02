@@ -118,8 +118,23 @@ describe("ответ инструмента записи", () => {
     });
     expect(text).toContain("может быть шире вопроса");
     expect(text).not.toContain("Запись идёт");
+    // Заметка — в начале: длинный ответ клиент может обрезать.
+    expect(r.content[0]!.text!.indexOf("Не распознаны")).toBeLessThan(200);
     const clean = await call(fake, "read.analytics.get_sales", args);
     expect(clean.r.structuredContent).not.toHaveProperty("ignoredArguments");
+  });
+
+  it("служебные имена JavaScript, длинные и многочисленные ключи", async () => {
+    const odd = await call(fake1C(), "read.system.list_databases", {
+      constructor: { a: 1 },
+      ["я".repeat(5_000)]: 1,
+    });
+    expect(odd.r.isError, odd.text).toBeFalsy();
+    expect(odd.r.structuredContent?.["ignoredArguments"]).toEqual(["constructor", `${"я".repeat(60)}…`]);
+    const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`zz${i}`, 1]));
+    const r = await call(fake1C(), "read.system.list_databases", many);
+    expect(r.r.structuredContent?.["ignoredArguments"]).toHaveLength(10);
+    expect(r.text).toContain("и ещё 20");
   });
 
   it("инструмент без параметров тоже называет лишний", async () => {

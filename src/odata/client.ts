@@ -326,13 +326,28 @@ export class ODataClient {
     return send(payload);
   }
 
-  /** Объект по назначенной ссылке; undefined — 1С ответила «не найден». Прочие сбои чтения — ошибкой. */
+  /**
+   * Объект по назначенной ссылке; undefined — 1С ответила «не найден». Ответ без этого объекта (пустой, чужой JSON) не
+   * говорит ни «записан», ни «не записан». Прочие сбои чтения — ошибкой.
+   */
   private async findByRef<T extends ODataEntity>(entitySet: string, ref: string): Promise<T | undefined> {
+    const path = `${entitySet}(guid'${ref}')?$format=json`;
     try {
-      return await this.getEntity<T>(`${entitySet}(guid'${ref}')?$format=json`);
+      const found = await this.getEntity<T>(path);
+      if (typeof found["Ref_Key"] === "string") return found;
+      throw notOData(this.url(path), "нет объекта");
     } catch (error) {
-      if (error instanceof ODataError && error.kind === "not_found") return undefined;
-      throw error;
+      if (!(error instanceof ODataError)) throw error;
+      if (error.kind === "not_found") return undefined;
+      if (error.kind !== "parse") throw error;
+      throw new ODataError({
+        kind: "parse",
+        url: error.url,
+        cause: error,
+        message:
+          `${error.message} Записан ли объект, неизвестно: повторите подтверждение с тем же operationId и теми же ` +
+          "аргументами. Новый предпросмотр не делайте — он создал бы второй объект.",
+      });
     }
   }
 

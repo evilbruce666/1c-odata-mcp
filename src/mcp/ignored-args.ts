@@ -91,6 +91,8 @@ function closest(key: string, known: readonly string[]): string | undefined {
   return best?.[0];
 }
 
+const MAX_KEY = 60;
+
 /**
  * Незнакомые ключи значения по схеме: «vat (возможно, vatRate)», «lines[].vat». Ключи в строках массива сводятся
  * в один путь с «[]». Значение-объект, схема которого — запись (record) или неизвестна, не проверяется.
@@ -108,8 +110,10 @@ export function unknownArguments(schema: z.ZodType, value: unknown, path = ""): 
     if (!objects.length) return;
     const known = [...new Set(objects.flatMap((o) => Object.keys(o.shape)))];
     for (const [key, val] of Object.entries(v as Record<string, unknown>)) {
-      const owner = objects.find((o) => key in o.shape);
-      const at = p ? `${p}.${key}` : key;
+      const owner = objects.find((o) => Object.hasOwn(o.shape, key));
+      // Ключ приходит от клиента: в ответ — не длиннее имени.
+      const short = key.length > MAX_KEY ? `${key.slice(0, MAX_KEY)}…` : key;
+      const at = p ? `${p}.${short}` : short;
       if (!owner) {
         const hint = closest(key, known);
         out.add(hint ? `${at} (возможно, ${hint})` : at);
@@ -127,6 +131,13 @@ export function unknownArguments(schema: z.ZodType, value: unknown, path = ""): 
  * отказ до обработчика, а не заметка.
  */
 const UNKNOWN_UNIT = /\[\]\.unit(?= |$)/;
+
+/** Сколько незнакомых ключей называть: остальные — числом. */
+const MAX_NAMED = 10;
+const named = (keys: string[]): string =>
+  keys.length > MAX_NAMED
+    ? `${keys.slice(0, MAX_NAMED).join(", ")} и ещё ${keys.length - MAX_NAMED}`
+    : keys.join(", ");
 
 const NOTE = "Не распознаны и не применены";
 
@@ -156,7 +167,7 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
     if (result.isError || !sc || typeof sc !== "object") {
       // Отказ: записи нет, «запись идёт без них» противоречило бы ему (ревью 16.12.2026). Отдельной строкой —
       // клиенты склеивают части текста без пробела.
-      const refusalNote = `${NOTE}: ${ignored.join(", ")} — проверьте имена по описанию инструмента.`;
+      const refusalNote = `${NOTE}: ${named(ignored)} — проверьте имена по описанию инструмента.`;
       const content = [...(result.content ?? [])];
       const last = content.at(-1);
       if (last?.type === "text")
@@ -164,10 +175,12 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
       else content.push({ type: "text", text: refusalNote });
       return { ...result, content };
     }
-    const note = `${NOTE}: ${ignored.join(", ")}. ${
+    const note = `${NOTE}: ${named(ignored)}. ${
       reading ? "Ответ построен без них и может быть шире вопроса" : "Запись идёт без них"
     } — проверьте имена по описанию инструмента.`;
-    const structuredContent = { ...sc, ignoredArguments: ignored, ignoredArgumentsNote: note };
+    const added = { ignoredArguments: ignored.slice(0, MAX_NAMED), ignoredArgumentsNote: note };
+    // Чтение: заметка первой — ответ бывает длинным, и конец клиент может обрезать.
+    const structuredContent = reading ? { ...added, ...sc } : { ...sc, ...added };
     const rendered = renderJson(sc);
     let replaced = false;
     const content = (result.content ?? []).map((item) => {
@@ -176,7 +189,7 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
       return { ...item, text: renderJson(structuredContent) };
     });
     // Текст подогнан под предел ответа и с JSON не совпадает — заметка отдельной строкой: модель читает текст.
-    if (!replaced) content.push({ type: "text", text: note });
+    if (!replaced) content[reading ? "unshift" : "push"]({ type: "text", text: note });
     return { ...result, content, structuredContent };
   };
 }

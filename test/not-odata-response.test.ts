@@ -68,3 +68,39 @@ describe("что отказом не становится", () => {
     expect(sent).toEqual(["POST"]);
   });
 });
+
+describe("создание: ответ 1С потерян, а сверка по ссылке вернула не объект", () => {
+  const TOOL = "write.counterparty.create_counterparty";
+
+  it.each(["", "null", "{}", '{"error":"upstream"}'])(
+    "тело «%s» — исход неизвестен, второго POST нет, следующий повтор находит объект",
+    async (body) => {
+      const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_RETRIES: "0" });
+      const inner = globalThis.fetch;
+      let posts = 0;
+      let garbage = true;
+      vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts += 1;
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        }
+        return posts && garbage && /\(guid'/.test(decodeURIComponent(String(url)))
+          ? new Response(body, { status: 200 })
+          : inner(url, init);
+      });
+      const args = { name: "Ромашка" };
+      const preview = await callServer(fake.ctx, TOOL, args);
+      const confirm = { ...args, confirm: true, operationId: preview.structuredContent?.["operationId"] };
+      expect((await callServer(fake.ctx, TOOL, confirm)).isError).toBe(true);
+      const repeat = await callServer(fake.ctx, TOOL, confirm);
+      expect(repeat.isError, text(repeat)).toBe(true);
+      expect(text(repeat)).toContain("Новый предпросмотр не делайте");
+      expect(text(repeat)).toContain("тем же operationId");
+      expect(posts).toBe(1);
+      garbage = false;
+      const found = await callServer(fake.ctx, TOOL, confirm);
+      expect(found.isError, text(found)).toBeFalsy();
+      expect(posts).toBe(1);
+    },
+  );
+});
