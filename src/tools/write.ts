@@ -923,6 +923,29 @@ export function applyLineOverrides(
 }
 
 /**
+ * Строка копии, у которой сменили количество или цену, а сумму не задали: сумма и скидка — по новым значениям, как в
+ * update_document_lines и в копии УТ. Сумма, не равная количеству × цене, меняется пропорционально; у строки одной суммой,
+ * без цены, остаётся прежней.
+ */
+function copiedLineFields(
+  row: Record<string, unknown>,
+  fields: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!("Количество" in fields || "Цена" in fields) || "Сумма" in fields || !("Сумма" in row)) return fields;
+  const gross = (r: Record<string, unknown>) => Number(r["Количество"] ?? 0) * Number(r["Цена"] ?? 0);
+  const was = gross(row);
+  const now = gross({ ...row, ...fields });
+  const sum = Number(row["Сумма"] ?? 0);
+  if (!Number.isFinite(now) || (!(was > 0) && sum)) return fields;
+  const discount = Number(row["СуммаСкидки"] ?? 0);
+  return {
+    Сумма: round2(was) === sum ? round2(now) : round2((sum * now) / was),
+    ...(discount && was > 0 ? { СуммаСкидки: round2((discount * now) / was) } : {}),
+    ...fields,
+  };
+}
+
+/**
  * Сумма документа по строкам ТЧ. undefined, если хотя бы у одной строки нет
  * числовой «Суммы» — тогда пересчитывать нельзя и сумму оставляем исходную.
  */
@@ -5907,14 +5930,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
           const rows = sectionRows(payload, section);
           if (rows.length === 0) return fail(`В документе нет строк табличной части «${section}».`);
+          const edits = lines.map((l) => ({
+            ...l,
+            fields: copiedLineFields(rows[l.lineNumber - 1] ?? {}, l.fields),
+          }));
           // Сменили сумму или ставку, а налог не задали — прежний относился к другой сумме.
           const stale = new Set(
-            lines
+            edits
               .filter((l) => ("Сумма" in l.fields || "СтавкаНДС" in l.fields) && !("СуммаНДС" in l.fields))
               .map((l) => l.lineNumber),
           );
           const patched = withVat(
-            applyLineOverrides(rows, lines).map((r, i) => (stale.has(i + 1) ? { ...r, СуммаНДС: 0 } : r)),
+            applyLineOverrides(rows, edits).map((r, i) => (stale.has(i + 1) ? { ...r, СуммаНДС: 0 } : r)),
             included,
           );
           payload[section] = patched;
