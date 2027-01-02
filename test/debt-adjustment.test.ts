@@ -342,6 +342,170 @@ describe("Бухгалтерия: Корректировка долга", () => 
     expect(s.posts).toEqual([]);
   });
 
+  /** Сторона и вид остатка: перепутанные местами удваивают долг вместо того, чтобы его закрыть. */
+  it.each([
+    ["customer_debt", "Дебиторская", "ЗадолженностьПокупателя", A_BUY, B_BUY],
+    ["customer_advance", "Кредиторская", "АвансыПокупателя", A_BUY, B_BUY],
+    ["supplier_debt", "Кредиторская", "ЗадолженностьПоставщику", A_SUP, B_SUP],
+    ["supplier_advance", "Дебиторская", "АвансыПоставщику", A_SUP, B_SUP],
+  ])("transfer и writeoff %s — только «%s»", async (balance, table, kind, from, to) => {
+    const s = setup("bp30");
+    const other = table === "Дебиторская" ? "Кредиторская" : "Дебиторская";
+    const check = (r: { isError?: boolean; text: string; sc: Record<string, unknown> }, row: object) => {
+      expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+      const p = r.sc["payload"] as Record<string, unknown>;
+      expect(p[`${table}Задолженность`]).toMatchObject([row]);
+      expect(p).not.toHaveProperty(`${other}Задолженность`);
+      const [dt, kt] = table === "Дебиторская" ? [30.55, 0] : [0, 30.55];
+      expect(p).toMatchObject({
+        СуммаДтЗадолженности: dt,
+        СуммаКтЗадолженности: kt,
+        ВидАвансаЗадолженности: kind,
+      });
+      return p;
+    };
+    const moved = await s.call(TOOL, {
+      operation: "transfer",
+      balance,
+      from: side(A, [{ contractRef: from, amount: 30.55, toContractRef: to }]),
+      to: { counterpartyRef: B },
+    });
+    check(moved, { ДоговорКонтрагента_Key: from, КорДоговорКонтрагента_Key: to, Сумма: 30.55 });
+    const off = await s.call(TOOL, {
+      operation: "writeoff",
+      balance,
+      from: side(A, [{ contractRef: from, amount: 30.55 }]),
+    });
+    const p = check(off, { ДоговорКонтрагента_Key: from, Сумма: 30.55 });
+    expect(p).toHaveProperty(table === "Дебиторская" ? "СчетДт_Key" : "СчетКт_Key");
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it.each([
+    ["customer_advance", A_BUY, "debt"],
+    ["supplier_advance", A_SUP, "advance"],
+  ])("advance_offset %s: дебетовая сторона — %s", async (balance, contractRef, debitSide) => {
+    const s = setup("bp30");
+    const r = await s.call(TOOL, {
+      operation: "advance_offset",
+      balance,
+      advance: side(A, [{ contractRef, amount: 10 }]),
+      debt: side(A, [
+        { contractRef, amount: 4 },
+        { contractRef, amount: 6 },
+      ]),
+    });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    const p = r.sc["payload"] as Record<string, unknown[]>;
+    expect(p).toMatchObject({ ВидОперации: "ЗачетАвансов", ТипАвансаЗадолженности: "СамогоКонтрагента" });
+    expect([p["ДебиторскаяЗадолженность"]!.length, p["КредиторскаяЗадолженность"]!.length]).toEqual(
+      debitSide === "debt" ? [2, 1] : [1, 2],
+    );
+    expect(s.fake.violations).toEqual([]);
+  });
+
+  it("other: сторона creditor — «Кредиторская» и счёт в кредит", async () => {
+    const s = setup("bp30");
+    const r = await s.call(TOOL, {
+      operation: "other",
+      creditor: { ...side(B, [{ contractRef: B_SUP, amount: 7 }]), corrAccount: "91.01" },
+    });
+    expect(r.isError, r.text.slice(0, 400)).toBeFalsy();
+    const p = r.sc["payload"] as Record<string, unknown>;
+    expect(p).toMatchObject({ ВидОперации: "Прочее", СуммаДтЗадолженности: 0, СуммаКтЗадолженности: 7 });
+    expect(p).toHaveProperty("СчетКт_Key");
+    expect(p).not.toHaveProperty("СчетДт_Key");
+  });
+
+  it.each([
+    ["помечен на удаление", { DeletionMark: true }, "помечен на удаление"],
+    ["другой организации", { Организация_Key: B }, "договор другой организации"],
+    ["в условных единицах", { РасчетыВУсловныхЕдиницах: true }, "в условных единицах"],
+    ["не с покупателем и не с поставщиком", { ВидДоговора: "Прочее" }, "нужен договор с покупателем"],
+  ])("договор %s — отказ", async (_, change, text) => {
+    const card = CONTRACTS.find((c) => c.Ref_Key === A_BUY)!;
+    const before = { ...card };
+    Object.assign(card, change);
+    try {
+      const s = setup("bp30");
+      const r = await s.call(TOOL, {
+        operation: "offset",
+        debtor: side(A, [{ contractRef: A_BUY, amount: 10 }]),
+        creditor: side(B, [{ contractRef: B_SUP, amount: 10 }]),
+      });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain(text);
+      expect(s.posts).toEqual([]);
+    } finally {
+      Object.assign(card, before);
+    }
+  });
+
+  const L = [{ contractRef: A_BUY, amount: 10 }];
+  const TO = [{ contractRef: A_BUY, amount: 10, toContractRef: B_BUY }];
+  it.each<[string, Record<string, unknown>, string]>([
+    ["other без сторон", { operation: "other" }, "укажите debtor и/или creditor"],
+    ["other с лишней стороной", { operation: "other", debtor: side(A, L), from: side(A, L) }, "уберите from"],
+    ["other без счёта", { operation: "other", debtor: side(A, L) }, "debtor.corrAccount: укажите"],
+    ["offset без стороны", { operation: "offset", debtor: side(A, L) }, "укажите creditor"],
+    [
+      "offset с balance",
+      { operation: "offset", balance: "customer_debt", debtor: side(A, L), creditor: side(A, L) },
+      "balance — только для transfer",
+    ],
+    [
+      "advance_offset с долгом вместо аванса",
+      { operation: "advance_offset", balance: "customer_debt", advance: side(A, L), debt: side(A, L) },
+      "укажите balance — customer_advance",
+    ],
+    [
+      "advance_offset у разных контрагентов",
+      { operation: "advance_offset", balance: "customer_advance", advance: side(A, L), debt: side(B, L) },
+      "по одному контрагенту",
+    ],
+    [
+      "получатель не у переноса",
+      { operation: "writeoff", balance: "customer_debt", from: side(A, TO) },
+      "только в строках from у transfer",
+    ],
+    [
+      "счёт у переноса",
+      {
+        operation: "transfer",
+        balance: "customer_debt",
+        from: { ...side(A, TO), corrAccount: "91.02" },
+        to: { counterpartyRef: B },
+      },
+      "счёт 1С берёт из договора",
+    ],
+    [
+      "договор получателя чужой",
+      {
+        operation: "transfer",
+        balance: "customer_debt",
+        from: side(A, [{ ...L[0]!, toContractRef: A_BUY }]),
+        to: { counterpartyRef: B },
+      },
+      "принадлежит не контрагенту to",
+    ],
+    [
+      "договор получателя другого вида",
+      {
+        operation: "transfer",
+        balance: "customer_debt",
+        from: side(A, [{ ...L[0]!, toContractRef: B_SUP }]),
+        to: { counterpartyRef: B },
+      },
+      "другого вида",
+    ],
+  ])("%s — отказ, ничего не записано", async (_, args, text) => {
+    const s = setup("bp30");
+    const r = await s.call(TOOL, args);
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain(text);
+    expect(s.posts).toEqual([]);
+  });
+
   it("writeoff: дебетовый остаток — в дебет 91.02 по умолчанию, кредитовый — в кредит 91.01", async () => {
     const s = setup("bp30");
     const debit = await s.call(TOOL, {
