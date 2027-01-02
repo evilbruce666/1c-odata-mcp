@@ -187,17 +187,17 @@ export async function unfOwnerCurrency(
 }
 
 /** Ставка НДС номенклатуры Розницы — перечисление «Виды ставок НДС»: ходовые названия и сами значения. */
-export const VAT_KIND: Record<string, string> = {
-  общая: "Общая",
-  "20%": "Общая",
-  "22%": "Общая",
-  пониженная: "Пониженная",
-  "10%": "Пониженная",
-  нулевая: "Нулевая",
-  "0%": "Нулевая",
-  безндс: "БезНДС",
-  "без ндс": "БезНДС",
-};
+export const VAT_KIND: ReadonlyMap<string, string> = new Map([
+  ["общая", "Общая"],
+  ["20%", "Общая"],
+  ["22%", "Общая"],
+  ["пониженная", "Пониженная"],
+  ["10%", "Пониженная"],
+  ["нулевая", "Нулевая"],
+  ["0%", "Нулевая"],
+  ["безндс", "БезНДС"],
+  ["без ндс", "БезНДС"],
+]);
 
 export interface UnfNomenclatureInput {
   name: string;
@@ -281,7 +281,7 @@ export async function createUnfNomenclature(
   confirm: boolean,
 ): Promise<CallToolResult> {
   const notes: string[] = [];
-  const vat = VAT_KIND[(input.vatRate ?? "Общая").trim().toLowerCase()] ?? undefined;
+  const vat = VAT_KIND.get((input.vatRate ?? "Общая").trim().toLowerCase());
   if (!vat)
     return fail(
       `Ставка НДС «${input.vatRate}» в Рознице не распознана: укажите «Общая» (20 или 22 %), «Пониженная» (10 %), ` +

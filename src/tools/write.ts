@@ -1743,32 +1743,88 @@ async function strictSettlementDefaults(
   };
 }
 
-/**
- * Договор шапки — другого контрагента или другой организации: отказ до записи. Форма 1С такого выбрать не даёт, а через
- * OData 1С документ принимает и проводит, но на другого контрагента (то же — у корректировки долга и settlementLines).
- */
-function refuseForeignContract(payload: Record<string, unknown>, contract: ODataEntity | undefined): void {
-  const ref = (v: unknown) => (typeof v === "string" && v && v !== EMPTY_REF ? v.toLowerCase() : undefined);
-  const differs = (a: unknown, b: unknown) =>
-    ref(a) !== undefined && ref(b) !== undefined && ref(a) !== ref(b);
-  if (!contract) return;
-  if (differs(contract["Owner_Key"], payload["Контрагент_Key"] ?? payload["Контрагент"]))
-    throw new InputError(
-      "Договор contractRef принадлежит другому контрагенту: возьмите договор из read.counterparty.list_contracts. Ничего не записано.",
-    );
-  if (differs(contract["Организация_Key"], payload["Организация_Key"]))
-    throw new InputError(
-      "Договор contractRef — другой организации: укажите её в organization или возьмите другой договор. Ничего не записано.",
-    );
+/** Чей договор сверять; по умолчанию — поля шапки, у прочих кассовых операций договор — субконто счёта. */
+interface ContractParties {
+  contract?: unknown;
+  counterparty?: unknown;
+  organization?: unknown;
 }
 
-/** Владелец и организация договора — для документов без счетов расчётов (счета на оплату, платёжное поручение). */
-async function readContractOwner(conn: Connection, contractRef: string): Promise<ODataEntity | undefined> {
-  const set = resolveEntity(CATALOGS.contracts, await conn.available());
-  if (!set) return undefined;
-  return conn.client.getEntity<ODataEntity>(
-    `${set}(${odataGuid(contractRef)})${buildQuery({ select: ["Ref_Key", "Owner_Key", "Организация_Key"] })}`,
+const headerParties = (payload: Record<string, unknown>): ContractParties => ({
+  contract: payload["ДоговорКонтрагента_Key"],
+  counterparty: payload["Контрагент_Key"] ?? payload["Контрагент"],
+  organization: payload["Организация_Key"],
+});
+
+/** Ссылка для сравнения: без скобок, пробелов и регистра; пустая — undefined. */
+const plainRef = (v: unknown): string | undefined => {
+  const ref = typeof v === "string" ? v.trim().replace(/[{}]/g, "").toLowerCase() : "";
+  return ref && ref !== EMPTY_REF ? ref : undefined;
+};
+
+/**
+ * Договор другого контрагента или другой организации: отказ до записи. Форма 1С такого выбрать не даёт, а через OData 1С
+ * документ принимает и проводит, но на другого контрагента (то же — у корректировки долга и settlementLines).
+ */
+async function refuseForeignContract(
+  conn: Connection,
+  parties: ContractParties,
+  contract: ODataEntity | undefined,
+): Promise<string[]> {
+  if (!contract) return [];
+  const differs = (a: unknown, b: unknown) => {
+    const [x, y] = [plainRef(a), plainRef(b)];
+    return x !== undefined && y !== undefined && x !== y;
+  };
+  if (differs(contract["Owner_Key"], parties.counterparty))
+    throw new InputError(
+      "Договор принадлежит другому контрагенту: возьмите договор этого контрагента из read.counterparty.list_contracts. Ничего не записано.",
+    );
+  if (!differs(contract["Организация_Key"], parties.organization)) return [];
+  // Филиал на отдельном балансе работает по договорам головной организации: это не чужой договор.
+  if (
+    (await headOrganization(conn, plainRef(parties.organization)!)) === plainRef(contract["Организация_Key"])
+  )
+    return ["Договор заключён с головной организацией, документ — на её подразделение."];
+  throw new InputError(
+    "Договор — другой организации: укажите её в organization или возьмите другой договор. Ничего не записано.",
   );
+}
+
+/** Головная организация филиала; undefined — её нет или прочитать не удалось. */
+async function headOrganization(conn: Connection, orgRef: string): Promise<string | undefined> {
+  const set = resolveEntity(CATALOGS.organizations, await conn.available());
+  const head = "ГоловнаяОрганизация_Key";
+  if (!set || !(await conn.getMetadata()).entities.get(set)?.properties.some((p) => p.name === head))
+    return undefined;
+  const org = await conn.client
+    .getEntity<ODataEntity>(`${set}(${odataGuid(orgRef)})${buildQuery({ select: ["Ref_Key", head] })}`)
+    .catch((e: unknown) => {
+      if (e instanceof ODataError && (e.kind === "auth" || e.kind === "not_found")) return undefined;
+      throw e;
+    });
+  return plainRef(org?.[head]);
+}
+
+/**
+ * Сверка договора документа, которому карточка договора больше ни для чего не нужна: счёт, платёжное поручение, прочие
+ * операции, копия. Прочитать её нельзя (нет прав, справочник не опубликован) — документ создаётся, заметка это называет.
+ */
+async function checkContract(conn: Connection, parties: ContractParties): Promise<string[]> {
+  const ref = plainRef(parties.contract);
+  if (!ref) return [];
+  const set = resolveEntity(CATALOGS.contracts, await conn.available());
+  if (!set) return ["Владелец договора не проверен: справочник договоров не опубликован в OData."];
+  let contract: ODataEntity;
+  try {
+    contract = await conn.client.getEntity<ODataEntity>(
+      `${set}(${odataGuid(ref)})${buildQuery({ select: ["Ref_Key", "Owner_Key", "Организация_Key"] })}`,
+    );
+  } catch (e) {
+    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
+    return ["Владелец договора не проверен: нет доступа к справочнику договоров."];
+  }
+  return refuseForeignContract(conn, parties, contract);
 }
 
 /**
@@ -1813,17 +1869,7 @@ export async function withSettlementAccounts(
   let rows = Array.isArray(payload[PAYMENT_ROWS]) ? (payload[PAYMENT_ROWS] as Record<string, unknown>[]) : [];
   const hasHeader = !rowSettlement && props.has(SETTLE_FIELD);
   if (!hasHeader && rows.length === 0) {
-    if (!contractGiven) return { payload, notes: [] };
-    let contract: ODataEntity | undefined;
-    try {
-      contract = await readContractOwner(conn, contractRef);
-    } catch (e) {
-      // Самому документу карточка договора не нужна: без прав на справочник он создаётся, но без сверки.
-      if (!(e instanceof ODataError && e.kind === "auth")) throw e;
-      return { payload, notes: ["Владелец договора не проверен: нет доступа к справочнику договоров."] };
-    }
-    refuseForeignContract(payload, contract);
-    return { payload, notes: [] };
+    return { payload, notes: contractGiven ? await checkContract(conn, headerParties(payload)) : [] };
   }
 
   const codesOf = async (...refs: Array<unknown>) => {
@@ -1838,7 +1884,9 @@ export async function withSettlementAccounts(
     contractRef,
     side,
   });
-  if (contractGiven) refuseForeignContract(payload, found.contract);
+  const contractNotes = contractGiven
+    ? await refuseForeignContract(conn, headerParties(payload), found.contract)
+    : [];
   const choice = found.published && found.side ? found.choice : undefined;
   const fallback = await strictSettlementDefaults(conn, payload, found.side, hasHeader, choice);
   payload = fallback.payload;
@@ -1847,7 +1895,7 @@ export async function withSettlementAccounts(
     payload[SETTLE_FIELD] ?? rows[0]?.[SETTLE_FIELD],
     payload[ADVANCE_FIELD] ?? rows[0]?.[ADVANCE_FIELD],
   ];
-  const notes: string[] = [];
+  const notes: string[] = [...contractNotes];
   if (choice) {
     notes.push(
       `Счета расчётов ${await codesOf(choice.settle, choice.advance)} — из ${LEVEL_TEXT[choice.level]} ` +
@@ -2083,27 +2131,26 @@ async function createOrPreview(
   confirm: boolean,
   notes?: string[],
   /**
-   * keepSettlement — счета расчётов уже заданы (копия документа): настройку договора не применять. contractFromBase —
-   * контрагент и договор взяты из документа-основания вместе: сверять их незачем.
+   * keepSettlement — счета расчётов уже заданы (копия документа): настройку договора не применять. contractChecked —
+   * договор уже сверен или взят вместе с контрагентом из документа 1С. contractParties — договор не в шапке.
    */
   opts?: {
     keepSettlement?: boolean;
     settlementSide?: SettlementSide;
     corrAccountGiven?: boolean;
-    contractFromBase?: boolean;
+    contractChecked?: boolean;
+    contractParties?: ContractParties;
   },
 ) {
   // Подстановки Бухгалтерии: договор по умолчанию и счета расчётов. Общее создание — createCore.
   const contract = await withDefaultContract(conn, entitySet, payload);
+  const given = !opts?.contractChecked && Boolean(payload["ДоговорКонтрагента_Key"] || opts?.contractParties);
   const settlement = opts?.keepSettlement
-    ? { payload: contract.payload, notes: [] }
-    : await withSettlementAccounts(
-        conn,
-        entitySet,
-        contract.payload,
-        opts?.settlementSide,
-        Boolean(payload["ДоговорКонтрагента_Key"]) && !opts?.contractFromBase,
-      );
+    ? {
+        payload: contract.payload,
+        notes: given ? await checkContract(conn, opts.contractParties ?? headerParties(payload)) : [],
+      }
+    : await withSettlementAccounts(conn, entitySet, contract.payload, opts?.settlementSide, given);
   return createCore(
     conn,
     entitySet,
@@ -2867,7 +2914,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           .string()
           .optional()
           .describe(
-            "Ставка НДС — «22%», «10%», «Без НДС»; в Управлении торговлей можно Ref_Key (по умолчанию основная действующая)",
+            "Ставка НДС — «22%», «10%», «0%», «Без НДС», в Бухгалтерии ещё «7%» и «5%»; Управление торговлей — или Ref_Key (по умолчанию основная действующая)",
           ),
         accountsFromRef: z
           .string()
@@ -6028,6 +6075,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             : undefined,
           {
             keepSettlement,
+            // Контрагент, договор и организация — как в образце: сверять нечего, их принял бухгалтер.
+            contractChecked: ![
+              "ДоговорКонтрагента_Key",
+              "Контрагент_Key",
+              "Контрагент",
+              "Организация_Key",
+            ].some((k) => has(k) && plainRef(payload[k]) !== plainRef(source[k])),
             // Копия прочей операции сохраняет корреспондирующий счёт исходника (заданный corrAccount): ложного «пуст
             // счёт расчётов» с советом, который перезаписал бы этот счёт, быть не должно (ревью 1.0).
             corrAccountGiven:
@@ -6586,7 +6640,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       }),
       a.confirm,
       loan.notes,
-      { keepSettlement: true, corrAccountGiven: true },
+      { keepSettlement: true, corrAccountGiven: true, contractChecked: true },
     );
   };
 
@@ -6880,7 +6934,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             СуммаДокумента: amount,
             РасшифровкаПлатежа: multi.rows,
           });
-          return createOrPreview(conn, set, payload, confirm, multi.notes, { keepSettlement: true });
+          return createOrPreview(conn, set, payload, confirm, multi.notes, {
+            keepSettlement: true,
+            contractChecked: true,
+          });
         }
         const contractRef: string = a.contractRef!;
         const codes = conn.cfg?.accounting?.strictDefaults
@@ -7285,7 +7342,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
                 : {}),
         });
         if (transfer) return createOrPreview(conn, set, payload, confirm, [TRANSFER_NOTE]);
-        if (multi) return createOrPreview(conn, set, payload, confirm, multi.notes, { keepSettlement: true });
+        if (multi)
+          return createOrPreview(conn, set, payload, confirm, multi.notes, {
+            keepSettlement: true,
+            contractChecked: true,
+          });
         return other
           ? createOrPreview(conn, set, payload, confirm, other.notes, {
               keepSettlement: true,
@@ -7436,6 +7497,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ? createOrPreview(conn, set, payload, a.confirm, other.notes, {
               keepSettlement: true,
               corrAccountGiven: true,
+              contractParties: {
+                contract: a.contractRef,
+                counterparty: a.counterpartyRef,
+                organization: org.key,
+              },
             })
           : createOrPreview(conn, set, payload, a.confirm);
       }),
@@ -7470,6 +7536,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ? createOrPreview(conn, set, payload, a.confirm, other.notes, {
               keepSettlement: true,
               corrAccountGiven: true,
+              contractParties: {
+                contract: a.contractRef,
+                counterparty: a.counterpartyRef,
+                organization: org.key,
+              },
             })
           : createOrPreview(conn, set, payload, a.confirm);
       }),
@@ -7561,7 +7632,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ДокументыОснования: [baseRow],
         });
         const dup = await invoicesOnBasisNote(conn, set, baseSet, baseGuid);
-        return createOrPreview(conn, set, payload, confirm, dup ? [dup] : [], { contractFromBase: true });
+        return createOrPreview(conn, set, payload, confirm, dup ? [dup] : [], { contractChecked: true });
       }),
   );
 
@@ -7661,7 +7732,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ДокументыОснования: [baseRow],
         });
         const dup = await invoicesOnBasisNote(conn, set, baseSet, baseGuid);
-        return createOrPreview(conn, set, payload, confirm, dup ? [dup] : [], { contractFromBase: true });
+        return createOrPreview(conn, set, payload, confirm, dup ? [dup] : [], { contractChecked: true });
       }),
   );
 

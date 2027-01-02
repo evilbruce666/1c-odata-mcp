@@ -105,7 +105,9 @@ function setup(
                   ? o.kinds500
                     ? []
                     : KINDS
-                  : undefined,
+                  : q.base === "Catalog_ДоговорыКонтрагентов"
+                    ? [{ Ref_Key: CTR, Owner_Key: CP, ВидДоговора: "Прочее" }]
+                    : undefined,
     },
   );
   const tools = (
