@@ -303,7 +303,7 @@ const quoted = (text: string) => `'${text.replace(/'/g, "''")}'`;
  * Только поля записи цены, что опубликованы у регистра. Нужно чтению вида цен целиком: со всеми полями срез вида на
  * 14 тыс. позиций на копии рабочей УТ — 20,8 МБ и 7,4 с, с этими — 1,4 МБ и 0,9 с.
  */
-async function recordFields(conn: Connection, mech: PriceMechanism): Promise<string[]> {
+async function recordFields(conn: Connection, mech: PriceMechanism, recorder = false): Promise<string[]> {
   const s = MECHANISMS[mech];
   const props = new Set(
     (await conn.getMetadata()).entities.get(s.records)?.properties.map((p) => p.name) ?? [],
@@ -314,13 +314,14 @@ async function recordFields(conn: Connection, mech: PriceMechanism): Promise<str
     ...(s.characteristic ? [s.characteristic] : []),
     "Цена",
     "Period",
+    ...(recorder ? ["Recorder"] : []),
   ];
   return wanted.filter((f) => props.has(f));
 }
 
 /**
- * Действующие цены на момент (срез последних); без itemRefs — все позиции этих видов цен. lean — только поля цены
- * (без регистратора): для чтения вида цен целиком.
+ * Действующие цены на момент (срез последних); без itemRefs — все позиции этих видов цен. lean — только поля цены, без
+ * регистратора; withRecorder — они же с регистратором: все виды цен копии рабочей УТ со всеми полями — 66 МБ и таймаут.
  */
 export async function slicePrices(
   conn: Connection,
@@ -330,12 +331,19 @@ export async function slicePrices(
     itemRefs,
     at,
     lean,
-  }: { kindRefs: readonly string[]; itemRefs?: readonly string[]; at?: string; lean?: boolean },
+    withRecorder,
+  }: {
+    kindRefs: readonly string[];
+    itemRefs?: readonly string[];
+    at?: string;
+    lean?: boolean;
+    withRecorder?: boolean;
+  },
 ): Promise<PriceRecord[]> {
   const { records, kindKey } = MECHANISMS[mech];
   const kinds = or(...kindRefs.map((k) => cmp(kindKey, "eq", odataGuid(k))));
   const groups: Array<string[] | undefined> = itemRefs ? chunk([...new Set(itemRefs)], BATCH) : [undefined];
-  const select = lean ? await recordFields(conn, mech) : undefined;
+  const select = lean || withRecorder ? await recordFields(conn, mech, withRecorder) : undefined;
   const out: PriceRecord[] = [];
   for (const items of groups) {
     const condition = items

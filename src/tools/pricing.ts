@@ -607,7 +607,9 @@ export function registerPricingTools(server: McpServer, ctx: ServerContext): voi
           ...(at ? { at } : {}),
         };
         const rows = await pageCached(conn, key, callPageStart() === 0, () =>
-          mech === "unf" ? sliceUnfPrices(conn, slice) : slicePrices(conn, mech, slice),
+          mech === "unf"
+            ? sliceUnfPrices(conn, slice)
+            : slicePrices(conn, mech, { ...slice, withRecorder: true }),
         );
         const nomSet = await nomenclatureSet(conn);
         const lines = rows.map((r) => ({ ...r }));
