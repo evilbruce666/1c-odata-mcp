@@ -738,13 +738,14 @@ describe("Бухгалтерия: прочие операции денежных
       }
     }
     // Правка без счётов (комментарий) — не проверяется; тот же вид с верным счётом — не отказ «правкой нельзя».
-    // Явный вид не перевод — документ не читается (ревью 1.1): запросов как у правки комментария.
-    const before = s.fake.requests.length;
+    // Явный вид не перевод — документ лишний раз не читается (ревью 1.1): обращений к нему как у правки комментария.
+    const reads = () => s.fake.requests.filter((r) => r.resource === SET).length;
+    const before = reads();
     await upd({ Комментарий: "y" });
-    const plain = s.fake.requests.length - before;
-    const mid = s.fake.requests.length;
+    const plain = reads() - before;
+    const mid = reads();
     await upd({ ВидОперации: "ОплатаПоставщику", СчетКонтрагента_Key: B2 });
-    expect(s.fake.requests.length - mid).toBeLessThanOrEqual(plain);
+    expect(reads() - mid).toBeLessThanOrEqual(plain);
     const comment = await upd({ Комментарий: "x" });
     expect(comment.err, comment.text).toBe(false);
     const same = await upd({ ВидОперации: "ПереводНаДругойСчет" });

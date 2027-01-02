@@ -386,14 +386,17 @@ export function unencryptedDatabases(connections: readonly ConnectionConfig[]): 
 
 const PER_DB = /^ODATA_DB_(.+)_(USERNAME|PASSWORD|PASSWORD_COMMAND|WRITABLE|ALLOWED_ONLY|HTTP_TOKEN)$/;
 
-/** Переменные базы, у которой нет адреса: обычно опечатка в имени. Значение не называем — там бывает пароль. */
+/** Переменные базы, у которой нет адреса: обычно опечатка в имени. Значения не называем — там бывает пароль. */
 function orphanSettings(env: Env): string[] {
-  return Object.entries(env).flatMap(([k, v]) => {
+  const byTag = new Map<string, string[]>();
+  for (const [k, v] of Object.entries(env)) {
     const tag = PER_DB.exec(k)?.[1];
-    return tag && nonblank(v) && !nonblank(env[`ODATA_DB_${tag}_BASE_URL`])
-      ? [`${k} не действует: нет ODATA_DB_${tag}_BASE_URL. Проверьте имя базы.`]
-      : [];
-  });
+    if (tag && nonblank(v) && !nonblank(env[`ODATA_DB_${tag}_BASE_URL`]))
+      byTag.set(tag, [...(byTag.get(tag) ?? []), k]);
+  }
+  return [...byTag].map(
+    ([tag, keys]) => `Не действует: ${keys.join(", ")} — нет ODATA_DB_${tag}_BASE_URL. Проверьте имя базы.`,
+  );
 }
 
 /** Настройки, которые раньше подменялись молча: опечатка в имени базы, переменная без действия, «True» вместо true. */

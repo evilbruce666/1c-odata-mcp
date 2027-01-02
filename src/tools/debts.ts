@@ -20,6 +20,7 @@ import {
 } from "../odata/accounting.js";
 import { collectDocuments, fetchAllForAggregation } from "../odata/aggregate.js";
 import { refuseOnTrade, requireEntity } from "../odata/publication.js";
+import { currencyField, currencySplit } from "../odata/doc-currency.js";
 import { resolveOrganization } from "../odata/orgs.js";
 import {
   addDays,
@@ -498,13 +499,22 @@ async function unpaidInvoices(
     : await requireEntity(conn, INVOICE_PAYMENTS, "Регистр накопления «Оплата счетов»");
   const orgFilter = org.key ? cmp(DOC_FIELDS.organization, "eq", odataGuid(org.key)) : undefined;
 
+  // Сумма счёта и его оплаты — в валюте счёта: итоги только по основной, остальные — в otherCurrencies.
+  const currency = currencyField(await propertiesOf(conn, invSet));
   // Счёт в БП можно не проводить: отбираем все, кроме помеченных на удаление.
   const invoices = await collectDocuments(conn, invSet, {
     baseFilter: and(orgFilter, cmp(DOC_FIELDS.deletionMark, "eq", "false")) || undefined,
     dateField: DOC_FIELDS.date,
     from: o.from,
     to: o.to,
-    select: [DOC_FIELDS.ref, DOC_FIELDS.number, DOC_FIELDS.date, DOC_FIELDS.counterparty, DOC_FIELDS.amount],
+    select: [
+      DOC_FIELDS.ref,
+      DOC_FIELDS.number,
+      DOC_FIELDS.date,
+      DOC_FIELDS.counterparty,
+      DOC_FIELDS.amount,
+      ...(currency ? [currency] : []),
+    ],
   });
 
   const today = localToday();
@@ -566,6 +576,7 @@ async function unpaidInvoices(
       number: String(r[DOC_FIELDS.number] ?? "").trim(),
       date,
       counterpartyRef: refOf(r[DOC_FIELDS.counterparty]),
+      currency: currency ? r[currency] : undefined,
       amount,
       paid: p,
       shipped: s,
@@ -618,7 +629,14 @@ async function unpaidInvoices(
   if (picked.length > shown.length)
     notes.push(`Показано ${shown.length} из ${picked.length}: остальные — с offset или большим limit.`);
 
-  const sum = (f: (i: (typeof picked)[number]) => number) => picked.reduce((s, i) => s + f(i), 0);
+  const split = await currencySplit(
+    conn,
+    picked.map((i) => i.currency),
+  );
+  const main = picked.filter((i) => split.main(i.currency, { cents: i.amount, isIn: true }));
+  const sum = (f: (i: (typeof picked)[number]) => number) => main.reduce((s, i) => s + f(i), 0);
+  const mixed = split.note();
+  if (mixed) notes.push(mixed);
   return {
     database: conn.cfg.name,
     organization: org.name,
@@ -628,6 +646,7 @@ async function unpaidInvoices(
     totalAmount: rub(sum((i) => i.amount)),
     totalPaid: rub(sum((i) => i.paid)),
     totalUnpaid: rub(sum((i) => Math.max(0, i.amount - i.paid))),
+    ...split.extra(true),
     invoices: shown.map((i) => ({
       number: i.number,
       date: i.date,
@@ -635,6 +654,7 @@ async function unpaidInvoices(
       counterparty: (i.counterpartyRef && names.get(i.counterpartyRef)) || i.counterpartyRef || "",
       ...(i.counterpartyRef ? { counterpartyRef: i.counterpartyRef } : {}),
       amount: rub(i.amount),
+      ...(split.label(i.currency) ? { currency: split.label(i.currency) } : {}),
       paid: rub(i.paid),
       unpaid: rub(Math.max(0, i.amount - i.paid)),
       // Отгрузку видно только по реализациям со ссылкой на счёт: нет ссылки — поля нет (не «0»).

@@ -7307,6 +7307,29 @@
           "totalUnpaid": {
             "type": "number"
           },
+          "otherCurrencies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "currency": {
+                  "type": "string"
+                },
+                "documents": {
+                  "type": "number"
+                },
+                "amount": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "currency",
+                "documents",
+                "amount"
+              ],
+              "additionalProperties": false
+            }
+          },
           "invoices": {
             "type": "array",
             "items": {

@@ -429,6 +429,9 @@ export const unpaidInvoicesResultSchema = z
     totalAmount: z.number(),
     totalPaid: z.number(),
     totalUnpaid: z.number(),
+    otherCurrencies: z
+      .array(z.object({ currency: z.string(), documents: z.number(), amount: z.number() }))
+      .optional(),
     invoices: z.array(
       z
         .object({

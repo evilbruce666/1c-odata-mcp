@@ -213,7 +213,7 @@ export async function unfWarehouse(conn: Connection, warehouse: string | undefin
     ? (
         await readByRefs(conn, set, [guid(warehouse)], ["Ref_Key", "Description", "ТипСтруктурнойЕдиницы"])
       ).get(guid(warehouse))
-    : await findCatalogObject(conn, set, warehouse.trim(), "Склад", false);
+    : await findCatalogObject(conn, set, warehouse.trim(), "Склад", false, ["ТипСтруктурнойЕдиницы"]);
   if (!found) throw new InputError(`Склад «${warehouse}» не найден. Ничего не записано.`);
   if (found["ТипСтруктурнойЕдиницы"] === "Подразделение")
     throw new InputError(

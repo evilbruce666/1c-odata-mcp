@@ -130,7 +130,9 @@ async function createUnfAssembly(
           ["Ref_Key", "Description", "ТипСтруктурнойЕдиницы"],
         )
       ).get(guid(input.warehouse))
-    : await findCatalogObject(conn, "Catalog_СтруктурныеЕдиницы", input.warehouse.trim(), "Склад", false);
+    : await findCatalogObject(conn, "Catalog_СтруктурныеЕдиницы", input.warehouse.trim(), "Склад", false, [
+        "ТипСтруктурнойЕдиницы",
+      ]);
   if (!w || w["ТипСтруктурнойЕдиницы"] === "Подразделение")
     return fail(`Склад «${input.warehouse}» не найден или это подразделение. Ничего не записано.`);
   const items = await checkItems(conn, "Catalog_Номенклатура", input, "ТипНоменклатуры", "Запас");

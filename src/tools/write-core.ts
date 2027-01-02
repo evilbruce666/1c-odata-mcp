@@ -110,9 +110,11 @@ export async function findCatalogObject(
   query: string,
   label: string,
   codeFirst: boolean,
+  /** Поля, которые нужны вызывающему сверх ссылки и названия. */
+  extra: readonly string[] = [],
 ): Promise<ODataEntity | undefined> {
   const props = await catalogProps(conn, set);
-  const select = ["Ref_Key", "Description", ...(props.has("Code") ? ["Code"] : [])];
+  const select = ["Ref_Key", "Description", ...["Code", ...extra].filter((f) => props.has(f))];
   const active = activeOnly(props);
   const read = async (condition: string) =>
     (

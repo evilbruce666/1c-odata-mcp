@@ -470,6 +470,32 @@ describe("get_unpaid_invoices", () => {
     expect(r["note"]).toContain("Показаны строки 1–2 из 5");
   });
 
+  it("счета в разных валютах: итоги — в рублях, валюта названа у каждого счёта", async () => {
+    const RUB = g("9", 643);
+    const r = await base({
+      sets: {
+        ...sets,
+        Catalog_Валюты: [
+          { Ref_Key: RUB, Description: "RUB", Code: "643" },
+          { Ref_Key: USD, Description: "USD", Code: "840" },
+        ],
+        Document_СчетНаОплатуПокупателю: [
+          { ...invoice(1, 100_000, 1), ВалютаДокумента_Key: RUB },
+          { ...invoice(7, 500, 2), ВалютаДокумента_Key: USD },
+        ],
+      },
+    }).ask("get_unpaid_invoices", period);
+    expect(r).toMatchObject({
+      count: 2,
+      totalAmount: 100_000,
+      totalPaid: 100,
+      totalUnpaid: 99_900,
+      otherCurrencies: [{ currency: "USD", documents: 1, amount: 500 }],
+    });
+    expect((r["invoices"] as Row[]).map((i) => i["currency"])).toEqual(["RUB", "USD"]);
+    expect(r["note"]).toContain("Итоги — в валюте RUB");
+  });
+
   it("сальдо покупателя ровно ноль — тоже «ничего не должен»", async () => {
     const r = await base({
       sets: { ...sets, Document_СчетНаОплатуПокупателю: [invoice(7, 10, 6)] },

@@ -263,11 +263,35 @@ function syntheticRow(
   return row;
 }
 
+/**
+ * Как 1С: в ответе только поля из $select (у составного — вместе с «Поле_Type») и раскрытые связи. Раньше приходили все,
+ * и код, который читает не запрошенное поле, тесты проходил.
+ */
+function selected(url: string, response: Response): Response {
+  const params = new URL(url).searchParams;
+  const names = (params.get("$select") ?? "").split(",").map((n) => n.trim().split("/")[0]!);
+  if (!response.ok || !names[0]) return response;
+  const wanted = new Set([...names, ...(params.get("$expand") ?? "").split(",").filter(Boolean)]);
+  const pick = (row: Record<string, unknown>) =>
+    Object.fromEntries(
+      Object.entries(row).filter(
+        ([k]) => wanted.has(k) || wanted.has(k.replace(/_Type$/, "")) || k.includes("odata."),
+      ),
+    );
+  const body = bodies.get(response) as Record<string, unknown>;
+  const { value } = body;
+  return json(200, Array.isArray(value) ? { ...body, value: value.map(pick) } : pick(body));
+}
+
+/** Тело ответа до превращения в текст: отбор полей не разбирает JSON заново. */
+const bodies = new WeakMap<Response, unknown>();
 function json(status: number, body: unknown): Response {
-  return new Response(body === undefined ? "" : JSON.stringify(body), {
+  const response = new Response(body === undefined ? "" : JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json" },
   });
+  bodies.set(response, body);
+  return response;
 }
 
 const odataError = (status: number, text: string) =>
@@ -595,7 +619,7 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = (init?.method ?? "GET").toUpperCase();
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-    return handle(url, method, body);
+    return method === "GET" ? selected(url, handle(url, method, body)) : handle(url, method, body);
   });
 
   const ctx = new ServerContext(

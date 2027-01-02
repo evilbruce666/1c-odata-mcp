@@ -127,6 +127,23 @@ describe("одна чужая валюта", () => {
     expect(sc["note"]).toContain("Итоги — в валюте учёта");
   });
 
+  it("справочник валют закрыт — суммы сложены, но ответ об этом предупреждает", async () => {
+    const { result } = await callTool(
+      "read.analytics.get_cashflow",
+      period,
+      (q) =>
+        q.base === SETS.bp30.bank
+          ? [doc("bp30", 1, 100, NONE), doc("bp30", 2, 5, USD)]
+          : q.base.startsWith("Document_")
+            ? []
+            : undefined,
+      "bp30",
+      ["Catalog_Валюты"],
+    );
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).toContain("итог может смешивать валюты");
+  });
+
   it("все документы в долларах: итог назван долларовым", async () => {
     const sc = await ask([doc("bp30", 1, 500, USD), doc("bp30", 2, 1, USD)]);
     expect(sc["inflow"]).toBe(501);

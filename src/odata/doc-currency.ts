@@ -67,6 +67,11 @@ export async function currencySplit(conn: Connection, refs: Iterable<unknown>): 
       reportGap("не прочитаны названия валют", e);
     }
     // Розница: справочник обычно не включён в «Состав OData» — валюты показываем ссылками.
+    if (!cards.size && counts.size === 1 && blanks)
+      reportGap(
+        `валюта части документов не заполнена, у остальных она одна (${keys[0]}), и какая — не узнать: суммы сложены, итог может смешивать валюты. Опубликуйте справочник «Валюты» (Catalog_Валюты)`,
+        new Error("Catalog_Валюты"),
+      );
     if (!cards.size && counts.size > 1)
       reportGap(
         "валюты показаны ссылками, а основной считается самая частая: опубликуйте справочник «Валюты» (Catalog_Валюты)",

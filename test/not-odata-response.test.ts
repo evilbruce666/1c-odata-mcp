@@ -105,6 +105,32 @@ describe("создание: ответ 1С потерян, а сверка по 
   );
 });
 
+it("ответ потерян, а читать созданное нельзя (RLS) — совет не делать новый предпросмотр, второго POST нет", async () => {
+  const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_RETRIES: "0" });
+  const inner = globalThis.fetch;
+  let posts = 0;
+  vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts += 1;
+      throw Object.assign(new Error("aborted"), { name: "AbortError" });
+    }
+    return posts && /\(guid'/.test(decodeURIComponent(String(url)))
+      ? new Response('{"odata.error":{"code":"20","message":{"lang":"ru","value":"Доступ запрещен"}}}', {
+          status: 401,
+        })
+      : inner(url, init);
+  });
+  const TOOL = "write.counterparty.create_counterparty";
+  const preview = await callServer(fake.ctx, TOOL, { name: "Ромашка" });
+  const confirm = { name: "Ромашка", confirm: true, operationId: preview.structuredContent?.["operationId"] };
+  await callServer(fake.ctx, TOOL, confirm);
+  const repeat = await callServer(fake.ctx, TOOL, confirm);
+  expect(repeat.isError).toBe(true);
+  expect(text(repeat)).toContain("Нет прав");
+  expect(text(repeat)).toContain("Новый предпросмотр не делайте");
+  expect(posts).toBe(1);
+});
+
 it("write.operation.status: ответ не тем объектом — не «найдено»; потом 404 — «нет», запись создаётся один раз", async () => {
   const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_RETRIES: "0" });
   const inner = globalThis.fetch;

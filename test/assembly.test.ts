@@ -220,6 +220,7 @@ describe("комплектация: отказы до записи и соста
   it("Розница: склад обязателен; подразделение и неизвестный склад — отказ", async () => {
     await refused(retail(), {}, "Укажите warehouse");
     await refused(retail(), { warehouse: W2 }, "это подразделение");
+    await refused(retail(), { warehouse: "Цех" }, "это подразделение");
     await refused(retail(), { warehouse: DOC }, "не найден");
   });
 

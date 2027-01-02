@@ -173,10 +173,8 @@ export class ODataClient {
    */
   refreshIfOlderThan(minAgeMs: number): Promise<boolean> {
     if (this.recheck) return untilCallAborted(this.recheck);
-    const { loadedAt, loading } = this.schema;
-    if (loadedAt === undefined) return Promise.resolve(false);
-    // Другой логин уже перечитывает схему — ждём его, а не отказываем по старой.
-    if (!loading && Date.now() - Math.max(loadedAt, this.recheckedAt) < minAgeMs)
+    const { loadedAt } = this.schema;
+    if (loadedAt === undefined || Date.now() - Math.max(loadedAt, this.recheckedAt) < minAgeMs)
       return Promise.resolve(false);
     this.recheckedAt = Date.now();
     this.recheck = this.loadSchema()
@@ -390,9 +388,11 @@ export class ODataClient {
     } catch (error) {
       if (!(error instanceof ODataError)) throw error;
       if (error.kind === "not_found") return undefined;
-      if (error.kind !== "parse") throw error;
+      // Прав на чтение этой записи нет (RLS), а записать её 1С могла: новый предпросмотр дал бы дубль.
+      if (error.kind !== "parse" && !error.denied) throw error;
       throw new ODataError({
-        kind: "parse",
+        kind: error.kind,
+        denied: error.denied,
         url: error.url,
         cause: error,
         message:

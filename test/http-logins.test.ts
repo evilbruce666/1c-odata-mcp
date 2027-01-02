@@ -177,7 +177,9 @@ describe("настройка, которая не действует, назва
       ODATA_DB_SKLD_PASSWORD_COMMAND: "cat /тайна",
     });
     for (const k of ["HTTP_TOKEN", "PASSWORD", "PASSWORD_COMMAND"])
-      expect(text).toContain(`ODATA_DB_SKLD_${k} не действует: нет ODATA_DB_SKLD_BASE_URL`);
+      expect(text).toContain(`ODATA_DB_SKLD_${k}`);
+    expect(text).toContain("нет ODATA_DB_SKLD_BASE_URL");
+    expect(text.split("\n"), "одна база — одно предупреждение").toHaveLength(1);
     expect(text).not.toMatch(/тайна|rrrr/);
   });
 
