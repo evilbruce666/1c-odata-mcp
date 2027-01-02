@@ -1,5 +1,5 @@
 {
-  "read.accounting.check_month_close": 28,
+  "read.accounting.check_month_close": 33,
   "read.accounting.get_account_card": 4,
   "read.accounting.get_account_turnover": 2,
   "read.accounting.get_accounting_policy": 9,
