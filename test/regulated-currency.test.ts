@@ -79,7 +79,7 @@ describe("regulated currency per connection", () => {
     "health exposes effective currency and its actual configuration source",
     async (env, name, code, source) => {
       const ctx = new ServerContext(parseConfig(env));
-      vi.spyOn(ctx.db(name).client, "refreshMetadata").mockResolvedValue({
+      vi.spyOn(ctx.db(name).client, "checkAccess").mockResolvedValue({
         entities: new Map(),
         odataVersion: "3.0",
       });
