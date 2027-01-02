@@ -3,6 +3,7 @@ import { registerExistingBankSettlementTools } from "../tools/existing-bank-sett
 import { traitsOf, type ToolTraits } from "../tools/traits.js";
 import { collectGaps } from "../odata/gaps.js";
 import { noteEmptyAnswer } from "../odata/known-ref.js";
+import { allowedOnlyNote, withRestrictedReads } from "../odata/allowed-only.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerOrganizationWriteTools } from "../tools/organization-write.js";
@@ -169,7 +170,36 @@ async function withPostingsLag(
 function withGapNote(result: CallToolResult, gaps: readonly string[]): CallToolResult {
   const data = result.structuredContent as Record<string, unknown> | undefined;
   if (!gaps.length || result.isError || !data) return result;
-  const text = `Ответ неполный: ${gaps.join("; ")}.`;
+  return addNote(result, data, `Ответ неполный: ${gaps.join("; ")}.`);
+}
+
+/** Чтение под RLS: ответ без скрытых строк выглядит полным, поэтому это сказано в каждом. */
+function withAllowedOnlyNote(
+  ctx: ServerContext,
+  name: string,
+  args: Record<string, unknown>,
+  result: CallToolResult,
+): CallToolResult {
+  const data = result.structuredContent as Record<string, unknown> | undefined;
+  if (!name.startsWith("read.") || NO_ROWS.has(name) || result.isError || !data) return result;
+  const names =
+    name === "read.system.data_freshness" && typeof args["database"] !== "string"
+      ? ctx.databases().map((d) => d.name)
+      : [typeof args["database"] === "string" ? args["database"] : undefined];
+  const notes = new Set(
+    names.map((n) => ctx.db(n).cfg).flatMap((cfg) => (cfg.allowedOnly ? [allowedOnlyNote(cfg)] : [])),
+  );
+  return notes.size ? addNote(result, data, [...notes].join(" ")) : result;
+}
+/** Ответ — о базе и её схеме, а не о записях. */
+const NO_ROWS = new Set([
+  "read.system.list_databases",
+  "read.system.health_check",
+  "read.schema.list_entities",
+  "read.schema.describe_entity",
+]);
+
+function addNote(result: CallToolResult, data: Record<string, unknown>, text: string): CallToolResult {
   const list = Array.isArray(data["notes"]) || "payload" in data;
   return withContent(result, {
     ...data,
@@ -1311,17 +1341,20 @@ export function createServer(ctx: ServerContext): McpServer {
     run: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => {
     const handler = async (args: Record<string, unknown>, extra: unknown) => {
-      const { result, gaps } = await collectGaps(async () => {
-        const answer = await run(args, extra);
-        if (name.startsWith("read.") && !answer.isError)
-          await noteEmptyAnswer(
-            () => ctx.db(typeof args.database === "string" ? args.database : undefined),
-            args,
-            answer.structuredContent as Record<string, unknown> | undefined,
-          );
-        return answer;
-      });
-      return withGapNote(result, gaps);
+      const inMode = name.startsWith("read.") ? withRestrictedReads : <T>(fn: () => T): T => fn();
+      const { result, gaps } = await inMode(() =>
+        collectGaps(async () => {
+          const answer = await run(args, extra);
+          if (name.startsWith("read.") && !answer.isError)
+            await noteEmptyAnswer(
+              () => ctx.db(typeof args.database === "string" ? args.database : undefined),
+              args,
+              answer.structuredContent as Record<string, unknown> | undefined,
+            );
+          return answer;
+        }),
+      );
+      return withAllowedOnlyNote(ctx, name, args, withGapNote(result, gaps));
     };
     known.add(name);
     if (!listed(name)) return undefined;

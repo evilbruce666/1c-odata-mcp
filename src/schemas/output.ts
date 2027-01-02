@@ -256,6 +256,7 @@ export const healthCheckResultSchema = z
     runtimeNotice: z.string().optional(),
     readOnly: z.boolean(),
     writeEnabled: z.boolean().optional(),
+    allowedOnly: z.boolean().optional(),
     previewMaxAgeMinutes: z.number().optional(),
     regulatedCurrency: z.object({ code: z.string(), source: z.enum(["database", "global", "default"]) }),
     writeJournal: z

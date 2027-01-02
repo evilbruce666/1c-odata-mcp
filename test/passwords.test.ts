@@ -128,16 +128,16 @@ describe("пароль не в настройках", () => {
     expect(data.get(ACCOUNT)).toBe(GOOD);
   });
 
-  it("неподошедший не сохраняется и второй раз в 1С не уходит; окон не больше трёх", async () => {
+  it("неподошедший не сохраняется; окон, а значит и попыток, не больше трёх", async () => {
     const { store, data } = memoryStore();
     const w = typed("мимо", "мимо", undefined, GOOD);
     const client = connect({ store, dialogs: w.dialogs });
     await expect(read(client)).rejects.toThrow(/не приняла введённый пароль/);
-    await expect(read(client)).rejects.toThrow(/уже не приняла/);
+    await expect(read(client)).rejects.toThrow(/не приняла введённый пароль/);
     await expect(read(client)).rejects.toThrow(/не введён/);
     await expect(read(client)).rejects.toThrow(/1c-odata-mcp login/);
     expect(w.texts).toHaveLength(3);
-    expect(sent).toEqual([basic("мимо")]);
+    expect(sent).toEqual([basic("мимо"), basic("мимо")]);
     expect(data.size).toBe(0);
   });
 
@@ -570,3 +570,35 @@ describe.skipIf(process.platform === "linux" && !process.env.SECRET_SERVICE)(
     });
   },
 );
+
+describe("верный пароль, но нет прав", () => {
+  const DENIED = '{"odata.error":{"code":"20","message":{"lang":"ru","value":"Доступ запрещен"}}}';
+
+  it("401 с отказом в правах не отвергает пароль: следующие запросы идут с ним", async () => {
+    const { store } = memoryStore({ [ACCOUNT]: GOOD });
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+      sent.push(init.headers.Authorization!);
+      return decodeURIComponent(url).includes("Catalog_Закрыто")
+        ? new Response(DENIED, { status: 401 })
+        : new Response('{"value":[]}', { status: 200 });
+    });
+    const client = connect({ store });
+    await expect(client.getCollection("Catalog_Закрыто")).rejects.toThrow(/Нет прав в 1С/);
+    await read(client);
+    expect(sent).toEqual([basic(GOOD), basic(GOOD)]);
+  });
+
+  it("вход запретили, потом разрешили: тот же пароль в новом окне принимается", async () => {
+    let open = false;
+    vi.stubGlobal("fetch", async () =>
+      open ? new Response('{"value":[]}', { status: 200 }) : new Response("", { status: 401 }),
+    );
+    const { store, data } = memoryStore();
+    const w = typed(GOOD, GOOD);
+    const client = connect({ store, dialogs: w.dialogs });
+    await expect(read(client)).rejects.toThrow(/Вход в приложение разрешён/);
+    open = true;
+    await read(client);
+    expect(data.get(ACCOUNT)).toBe(GOOD);
+  });
+});

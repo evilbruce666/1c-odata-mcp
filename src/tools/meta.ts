@@ -116,6 +116,7 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
           readOnly: conn.behavior.readOnly,
           // Режим записи этой базы (#67): включена ли запись и срок предпросмотра — видно и по HTTP.
           writeEnabled: !conn.behavior.readOnly && conn.cfg.writable,
+          ...(conn.cfg.allowedOnly ? { allowedOnly: true } : {}),
           ...(!conn.behavior.readOnly && conn.cfg.writable && (conn.behavior.previewMaxAgeMs ?? 0) > 0
             ? { previewMaxAgeMinutes: Math.round((conn.behavior.previewMaxAgeMs ?? 0) / 60_000) }
             : {}),

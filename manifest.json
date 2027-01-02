@@ -226,6 +226,9 @@
           "writeEnabled": {
             "type": "boolean"
           },
+          "allowedOnly": {
+            "type": "boolean"
+          },
           "previewMaxAgeMinutes": {
             "type": "number"
           },

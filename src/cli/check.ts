@@ -69,6 +69,7 @@ const KIND_TEXT: Record<Diagnosis["kind"], string> = {
 /** Что делать при отказе — одной строкой, по виду ошибки. */
 function advice(e: unknown): string {
   if (!(e instanceof ODataError)) return "";
+  if (e.denied) return "Логин и пароль верны: дайте этому пользователю 1С роли на чтение нужных объектов.";
   if (e.kind === "auth" && e.status !== undefined)
     return "Проверьте логин и пароль пользователя OData; в облаке часто нужна учётная запись площадки, а не пользователь 1С.";
   if (e.kind === "not_found")

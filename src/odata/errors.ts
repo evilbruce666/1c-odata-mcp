@@ -24,6 +24,8 @@ export class ODataError extends Error {
   readonly status?: number;
   readonly retryable: boolean;
   readonly url?: string;
+  /** Логин и пароль 1С приняла, отказала в правах на объект или запись. */
+  readonly denied: boolean;
 
   constructor(opts: {
     kind: ODataErrorKind;
@@ -32,6 +34,7 @@ export class ODataError extends Error {
     retryable?: boolean;
     url?: string;
     cause?: unknown;
+    denied?: boolean;
   }) {
     super(opts.message, { cause: opts.cause });
     this.name = "ODataError";
@@ -39,8 +42,17 @@ export class ODataError extends Error {
     this.status = opts.status;
     this.retryable = opts.retryable ?? RETRYABLE_DEFAULT[opts.kind];
     this.url = opts.url;
+    this.denied = opts.denied ?? false;
   }
 }
+
+/**
+ * 401 у 1С двух видов: неверный логин или пароль — пустое тело, нет прав — ошибка OData («Доступ запрещен», «недостаточно
+ * прав»). Раньше второй считался неверным паролем, и коннектор переставал его отправлять.
+ */
+export const isRightsRefusal = (status: number, body: string | undefined): boolean =>
+  status === 401 &&
+  /Доступ запрещ[её]н|недостаточно прав|Нарушение прав доступа/i.test(extract1cMessage(body) ?? "");
 
 const RETRYABLE_DEFAULT: Record<ODataErrorKind, boolean> = {
   auth: false,
@@ -68,7 +80,7 @@ export function fromHttpStatus(
   status: number,
   url: string,
   body?: string,
-  request?: { method: string; path: string },
+  request?: { method: string; path: string; hint?: string | undefined },
 ): ODataError {
   const detail = extract1cMessage(body);
   const base = (msg: string, kind: ODataErrorKind) =>
@@ -79,16 +91,19 @@ export function fromHttpStatus(
       message: detail ? `${msg}: ${detail}` : msg,
     });
 
-  const authError = (message: string) =>
+  const authError = (message: string, denied = true) =>
     new ODataError({
       kind: "auth",
       status,
       url,
+      denied,
       // Ответ сервера может содержать данные/ключи — при отказе не цитируем его.
       message: `${message}${request ? safeRequestContext(request) : ""}`,
     });
+  if (isRightsRefusal(status, body))
+    return authError(`Нет прав в 1С (${status}), логин и пароль верны.${RIGHTS_HELP}${request?.hint ?? ""}`);
   if (status === 401 || status === 403) {
-    return authError(`Ошибка авторизации (${status}). Проверьте учётную запись и доступ в 1С.`);
+    return authError(`Ошибка авторизации (${status}). Проверьте учётную запись и доступ в 1С.`, false);
   }
   if (status === 404) {
     // «Экземпляр сущности не найден» — набор опубликован, нет записи с таким ключом;

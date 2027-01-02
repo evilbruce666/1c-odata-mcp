@@ -5,6 +5,7 @@
  * вместе с ним). Хранится промис: параллельные вызовы ждут одну загрузку. Ошибка не кэшируется.
  */
 
+import { cacheKey } from "./allowed-only.js";
 import { callAbortError, detachedFromCall, untilCallAborted } from "./call-context.js";
 
 export const REFERENCE_TTL_MS = 10 * 60_000;
@@ -23,6 +24,7 @@ export function cached<T>(
   ttlMs: number = REFERENCE_TTL_MS,
   now: () => number = Date.now,
 ): Promise<T> {
+  key = cacheKey(owner, key);
   let map = store.get(owner);
   if (!map) {
     map = new Map();
@@ -42,7 +44,7 @@ export function cached<T>(
 
 /** Сбросить запись — например, когда нужного объекта в кэше нет (его могли только что создать в 1С). */
 export function invalidate(owner: object, key: string): void {
-  store.get(owner)?.delete(key);
+  store.get(owner)?.delete(cacheKey(owner, key));
 }
 
 /** Перечитывать при промахе не чаще: несуществующий код не должен каждый раз сбрасывать кэш. */

@@ -20,6 +20,11 @@ export interface PasswordTools {
 const MAX_WINDOWS = 3;
 const COMMAND_TIMEOUT_MS = 60_000;
 
+/** На запрет входа 1С отвечает тем же 401, что и на неверный пароль, причину не называет. */
+const LOGIN_HELP =
+  "Если пароль верный, проверьте карточку этого пользователя в 1С: «Вход в приложение разрешён», нет предупреждения " +
+  "«Нет прав на запуск», карточка записана после смены пароля.";
+
 const authError = (message: string) => new ODataError({ kind: "auth", message });
 
 /**
@@ -79,7 +84,7 @@ export class PasswordSource {
     if (this.tools.dialogs && (this.typed || this.windows < MAX_WINDOWS)) return this.ask(this.tools.dialogs);
     throw authError(
       (this.rejected.size
-        ? `1С не приняла сохранённый пароль (${this.who}), повторно он не отправляется. `
+        ? `1С не приняла сохранённый пароль (${this.who}), повторно он не отправляется. ${LOGIN_HELP} `
         : `Не задан пароль 1С (${this.who}). `) + this.howTo(),
     );
   }
@@ -138,14 +143,15 @@ export class PasswordSource {
   private async fromWindow(dialogs: Dialogs, text: string): Promise<string> {
     const password = await dialogs.password(text);
     if (password === undefined) throw authError(`Пароль 1С не введён (${this.who}). ${this.howTo()}`);
-    if (this.rejected.has(password)) throw authError("Этот пароль 1С уже не приняла. Повторите вызов.");
     const verdict = await (this.tools.verify ?? verifyPassword)(this.conn, password);
     if (verdict === "wrong") {
       this.rejected.add(password);
       throw authError(
-        "1С не приняла введённый пароль, он не сохранён. Повторите вызов — окно откроется снова.",
+        `1С не приняла введённый пароль, он не сохранён. ${LOGIN_HELP} Повторите вызов — окно откроется снова.`,
       );
     }
+    // Тот же пароль могли ввести снова после правки в 1С (разрешили вход, записали карточку): окон не больше MAX_WINDOWS.
+    this.rejected.delete(password);
     this.current = password;
     this.unsaved = true;
     if (verdict === "ok") await this.save(password);

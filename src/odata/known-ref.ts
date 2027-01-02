@@ -115,7 +115,7 @@ export async function noteUnknownRefs(
   const checked = readable.length > 0 && failure === undefined;
   const keys = `${left.slice(0, 3).join(", ")}${left.length > 3 ? ` и ещё ${left.length - 3}` : ""}`;
   const state = checked
-    ? `${label.toLowerCase()} ${keys} не нашёлся в базе ${conn.cfg.name}`
+    ? `${label.toLowerCase()} ${keys} не нашёлся в базе ${conn.cfg.name}${conn.cfg.allowedOnly ? " или закрыт пользователю 1С" : ""}`
     : `не проверено, есть ли в базе ${conn.cfg.name} ${label.toLowerCase()} ${keys}`;
   const why =
     failure instanceof Error ? failure.message : checked ? "не найден" : "справочник не опубликован";

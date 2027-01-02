@@ -1,7 +1,8 @@
 import { writableHint, type Behavior, type ConnectionConfig } from "../config/env.js";
 import { logger } from "../logger.js";
 import { InputError } from "../errors.js";
-import { ODataError, fromHttpStatus } from "./errors.js";
+import { isRightsRefusal, ODataError, fromHttpStatus } from "./errors.js";
+import { allowedOnly, allowedOnlyEnv, withAllowedOnly } from "./allowed-only.js";
 import type { ODataCollection, ODataEntity } from "../types/odata.js";
 import { currentWriteOperationId, currentWriteRequestHash } from "./write-operation-context.js";
 import {
@@ -77,14 +78,22 @@ export class ODataClient {
     return this.authHeader ?? untilCallAborted(this.passwords!.header());
   }
 
-  /** Ответ 1С говорит, подошёл ли пароль: 401 — нет, 2xx — да. 403 и «нет прав» к паролю не относятся. */
-  private answered(status: number, authorization: string): void {
-    if (status === 401) this.passwords?.reject(authorization);
-    if (status < 200 || status > 299) return;
+  /** Ответ 1С говорит, подошёл ли пароль: 2xx и «нет прав» — да, прочие 401 — нет. 403 к паролю не относится. */
+  private answered(status: number, authorization: string, body?: string): void {
+    const denied = isRightsRefusal(status, body);
+    if (status === 401 && !denied) this.passwords?.reject(authorization);
+    if (!denied && (status < 200 || status > 299)) return;
     this.passwords?.accept();
     if (this.connected) return;
     this.connected = true;
     this.tools.onConnected?.(this.conn);
+  }
+
+  /** Список целиком закрыт RLS или прав нет совсем — ответ 1С одинаков, поэтому совет условный. */
+  private restrictedHint(): string {
+    return this.conn.allowedOnly
+      ? " Проверка перед записью читает без режима «только разрешённые записи»: скрытый дубль хуже отказа."
+      : ` Если доступ этого пользователя ограничен на уровне записей (RLS), включите ${allowedOnlyEnv(this.conn)}=true: 1С отдаст только разрешённое ему.`;
   }
 
   getMetadata(): Promise<MetadataMap> {
@@ -197,7 +206,8 @@ export class ODataClient {
     headers: Record<string, string> = {},
   ): Promise<T> {
     this.assertWritable(method);
-    const url = this.url(path);
+    const restricted = method === "GET" && allowedOnly(this.conn);
+    const url = this.url(restricted ? withAllowedOnly(path) : path);
     // Любая запись, включая bodyless Post/Unpost, отправляется один раз; retry только чтению.
     const maxAttempts = READ_METHODS.has(method) ? this.behavior.retries + 1 : 1;
     const edit = READ_METHODS.has(method) ? undefined : versionCheck();
@@ -238,10 +248,12 @@ export class ODataClient {
         });
 
         const ms = Math.round(performance.now() - started);
-        this.answered(res.status, authorization);
-        if (!res.ok) {
+        if (res.ok) this.answered(res.status, authorization);
+        else {
           const body = await res.text().catch(() => undefined);
-          const err = fromHttpStatus(res.status, url, body, { method, path });
+          this.answered(res.status, authorization, body);
+          const hint = method === "GET" && !restricted ? this.restrictedHint() : undefined;
+          const err = fromHttpStatus(res.status, url, body, { method, path, hint });
           logger.warn({ url: withoutQuery(url), status: res.status, ms, kind: err.kind }, "odata error");
           if (err.retryable && attempt < maxAttempts) {
             lastErr = err;
@@ -551,9 +563,10 @@ export class ODataClient {
         clearTimeout(timer);
         timer = stall();
       };
-      this.answered(res.status, authorization);
-      if (!res.ok) {
+      if (res.ok) this.answered(res.status, authorization);
+      else {
         const body = await res.text().catch(() => undefined);
+        this.answered(res.status, authorization, body);
         throw fromHttpStatus(res.status, url, body, { method: "GET", path });
       }
       body = { startedAt: Date.now(), lastAt: Date.now(), received: 0, total: plainLength(res) };

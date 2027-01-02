@@ -1,3 +1,5 @@
+import { isRightsRefusal } from "../odata/errors.js";
+
 /** Подходит ли пароль: один GET корня OData. Тело не читается — на КА это сотни килобайт. */
 export type Verify = (
   conn: { baseUrl: string; username: string },
@@ -13,8 +15,10 @@ export const verifyPassword: Verify = async (conn, password) => {
       headers: { Authorization: basicAuth(conn.username, password), Accept: "application/json" },
       signal: AbortSignal.timeout(30_000),
     });
+    if (res.status === 401)
+      return isRightsRefusal(401, await res.text().catch(() => undefined)) ? "ok" : "wrong";
     await res.body?.cancel().catch(() => undefined);
-    return res.ok ? "ok" : res.status === 401 ? "wrong" : "unknown";
+    return res.ok ? "ok" : "unknown";
   } catch {
     return "unknown";
   }

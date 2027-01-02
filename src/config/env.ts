@@ -32,6 +32,8 @@ export interface ConnectionConfig {
   writable: boolean;
   /** Переменная, которой включается запись в эту базу: ODATA_WRITABLE (одна база) или ODATA_DB_<ИМЯ>_WRITABLE. */
   writableEnv?: string;
+  /** Читать только записи, разрешённые пользователю 1С (RLS): src/odata/allowed-only.ts. */
+  allowedOnly?: boolean;
   accounting?: AccountingConfig;
   /** Явное значение только для этой базы; иначе используется общая настройка. */
   regulatedCurrencyCode?: string;
@@ -208,6 +210,7 @@ const ConnSchema = z.object({
   passwordEnv: z.string().optional(),
   writable: z.preprocess((v) => v === true || v === "true", z.boolean()).default(false),
   writableEnv: z.string().optional(),
+  allowedOnly: z.preprocess((v) => v === true || v === "true", z.boolean()).default(false),
 });
 
 type Env = Record<string, string | undefined>;
@@ -231,6 +234,7 @@ function collectRawConnections(env: Env): Array<Record<string, unknown>> {
       passwordEnv: `ODATA_DB_${tag}_PASSWORD`,
       writable: env[`ODATA_DB_${tag}_WRITABLE`],
       writableEnv: `ODATA_DB_${tag}_WRITABLE`,
+      allowedOnly: env[`ODATA_DB_${tag}_ALLOWED_ONLY`],
       regulatedCurrencyCode: env[`ODATA_DB_${tag}_REGULATED_CURRENCY_CODE`],
       accounting: nonblank(env[`ODATA_DB_${tag}_ACCOUNTING_CONFIG`]) ?? nonblank(env.ODATA_ACCOUNTING_CONFIG),
     });
@@ -248,6 +252,7 @@ function collectRawConnections(env: Env): Array<Record<string, unknown>> {
       passwordEnv: "ODATA_PASSWORD",
       writable: env.ODATA_WRITABLE,
       writableEnv: "ODATA_WRITABLE",
+      allowedOnly: env.ODATA_ALLOWED_ONLY,
       accounting: nonblank(env.ODATA_ACCOUNTING_CONFIG),
     });
   }
@@ -368,6 +373,14 @@ function settingWarnings(env: Env, connections: readonly ConnectionConfig[]): st
     ...Object.entries(env)
       .filter(([k, v]) => /^ODATA_(DB_.+_)?WRITABLE$/.test(k) && nonblank(v) && v !== "true" && v !== "false")
       .map(([k, v]) => `${k}=${v}: ожидается true или false — запись в эту базу выключена.`),
+    ...Object.entries(env)
+      .filter(
+        ([k, v]) => /^ODATA_(DB_.+_)?ALLOWED_ONLY$/.test(k) && nonblank(v) && v !== "true" && v !== "false",
+      )
+      .map(([k, v]) => `${k}=${v}: ожидается true или false — режим «только разрешённые записи» выключен.`),
+    ...(indexed && nonblank(env.ODATA_ALLOWED_ONLY)
+      ? ["ODATA_ALLOWED_ONLY не действует: базы заданы поимённо, нужна ODATA_DB_<ИМЯ>_ALLOWED_ONLY."]
+      : []),
   ];
 }
 
