@@ -1,4 +1,5 @@
 import { noteUnknownRef } from "../odata/known-ref.js";
+import { currencyField, currencySplit } from "../odata/doc-currency.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
 import type { ODataEntity } from "../types/odata.js";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -211,6 +212,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           baseFilter: string | undefined;
           /** Отбор по полиморфному «Контрагент» на сервере (cast); false — на стороне коннектора, как раньше. */
           polyServer: boolean;
+          currency: string | undefined;
           /** Тот же отбор без контрагента — для отбора на стороне коннектора. */
           clientFilter: string | undefined;
           select: string[];
@@ -250,6 +252,8 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           if (cp) select.push(cp.field);
           if (op) select.push(op);
           if (cfi) select.push(cfi);
+          const currency = currencyField(props);
+          if (currency) select.push(currency);
 
           plans.push({
             set,
@@ -260,6 +264,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
             op,
             baseFilter,
             polyServer,
+            currency,
             clientFilter,
             select,
           });
@@ -318,23 +323,36 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
         };
         let inflowC = 0,
           outflowC = 0,
-          docCount = 0;
+          docCount = 0,
+          matched = 0;
         let meta: ScanMeta = emptyMeta();
         // Банк и касса порознь: «сколько пришло на расчётный счёт» из общего итога не видно.
         const byDocument = new Map<string, { documents: number; cents: number }>();
         const cpKeys = new Set<string>();
         const cfiKeys = new Set<string>();
 
+        // Сначала отбор, потом валюты: чужая валюта в неподходящих строках итог не делит.
+        const wanted = (plan: Plan, r: ODataEntity): boolean => {
+          const cpNorm = plan.cp ? normGuid(r[plan.cp.field]) : "";
+          if (cpRef && !(plan.cp?.serverFilterable || plan.polyServer) && cpNorm !== cpRef) return false;
+          if (kindSet && (!cpNorm || !kindSet.has(cpNorm))) return false;
+          return !opType || (plan.op ? String(r[plan.op] ?? "") : "") === opType;
+        };
+        const split = await currencySplit(
+          conn,
+          results.flatMap(({ plan, rows }) =>
+            plan.currency ? rows.filter((r) => wanted(plan, r)).map((r) => r[plan.currency!]) : [],
+          ),
+        );
         for (const { plan, rows, meta: m } of results) {
           meta = addMeta(meta, m);
           for (const r of rows) {
+            if (!wanted(plan, r)) continue;
+            matched += 1;
             const cpNorm = plan.cp ? normGuid(r[plan.cp.field]) : "";
-            if (cpRef && !(plan.cp?.serverFilterable || plan.polyServer) && cpNorm !== cpRef) continue;
-            if (kindSet && (!cpNorm || !kindSet.has(cpNorm))) continue;
             const operation = plan.op ? String(r[plan.op] ?? "") : "";
-            if (opType && operation !== opType) continue;
-
             const cents = toCents(r[DOC_FIELDS.amount]);
+            if (!split.main(plan.currency && r[plan.currency], { cents, isIn: plan.isIn })) continue;
             docCount += 1;
             if (plan.isIn) inflowC += cents;
             else outflowC += cents;
@@ -355,7 +373,9 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           }
         }
 
-        if (!docCount) await noteUnknownRef(conn, "payer", counterpartyRef);
+        if (!matched) await noteUnknownRef(conn, "payer", counterpartyRef);
+        const mixed = split.note();
+        if (mixed) notes.add(mixed);
 
         const names = new Map<string, string>();
         if (groupBy === "counterparty" && cpKeys.size) {
@@ -410,6 +430,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           inflow: fromCents(inflowC),
           outflow: fromCents(outflowC),
           net: fromCents(inflowC - outflowC),
+          ...split.extra(),
           byDocument: Object.fromEntries(
             [...byDocument].map(([set, v]) => [set, { documents: v.documents, sum: fromCents(v.cents) }]),
           ),
@@ -474,6 +495,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
         const contractSet = resolveEntity(CATALOGS.contracts, available);
 
         interface Plan {
+          currency: string | undefined;
           set: string;
           isIn: boolean;
           cp: ReturnType<typeof counterpartyField>;
@@ -515,7 +537,9 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           if (hasPurpose) select.push("НазначениеПлатежа");
           if (cp) select.push(cp.field);
           if (byRows) select.push(PAYMENT_ROWS);
-          plans.push({ set, isIn: inSets.has(candidate), cp, op, filter, select, byRows });
+          const currency = currencyField(props);
+          if (currency) select.push(currency);
+          plans.push({ set, isIn: inSets.has(candidate), cp, op, filter, select, byRows, currency });
         }
 
         // Сделка/договор узкие по своей природе — одиночная выборка с громким переполнением.
@@ -539,6 +563,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           operation?: string;
           counterpartyRef?: string;
           purpose?: string;
+          currency: unknown;
         }
         const events: Event[] = [];
         const cpKeys = new Set<string>();
@@ -567,6 +592,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
               operation: plan.op && r[plan.op] ? String(r[plan.op]) : undefined,
               counterpartyRef: cpVal || undefined,
               purpose: r["НазначениеПлатежа"] ? String(r["НазначениеПлатежа"]) : undefined,
+              currency: plan.currency && r[plan.currency],
             });
           }
         }
@@ -586,14 +612,22 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
             a.entitySet.localeCompare(b.entitySet) ||
             String(a.number).localeCompare(String(b.number)),
         );
-        const inflowC = events.filter((e) => e.direction === "in").reduce((s, e) => s + e.cents, 0);
-        const outflowC = events.filter((e) => e.direction === "out").reduce((s, e) => s + e.cents, 0);
+        const split = await currencySplit(
+          conn,
+          events.map((e) => e.currency),
+        );
+        const counted = events.filter((e) =>
+          split.main(e.currency, { cents: e.cents, isIn: e.direction === "in" }),
+        );
+        const inflowC = counted.filter((e) => e.direction === "in").reduce((s, e) => s + e.cents, 0);
+        const outflowC = counted.filter((e) => e.direction === "out").reduce((s, e) => s + e.cents, 0);
         const allItems = events.map((e) => ({
           date: e.date.slice(0, 10),
           entitySet: e.entitySet,
           number: e.number,
           direction: e.direction,
           amount: fromCents(e.cents),
+          ...(split.label(e.currency) ? { currency: split.label(e.currency) } : {}),
           operation: e.operation,
           counterparty: e.counterpartyRef ? (cpNames.get(e.counterpartyRef) ?? e.counterpartyRef) : undefined,
           purpose: e.purpose,
@@ -607,6 +641,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           inflow: fromCents(inflowC),
           outflow: fromCents(outflowC),
           net: fromCents(inflowC - outflowC),
+          ...split.extra(),
         };
         const { items, page, note } = pageOf(allItems, {
           offset,
@@ -620,8 +655,12 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           ...head,
           ...page,
           items,
-          ...(note
-            ? { note: `${note} Итоги посчитаны по всем событиям.` }
+          ...(note || split.note()
+            ? {
+                note: [note && `${note} Итоги посчитаны по всем событиям.`, split.note()]
+                  .filter(Boolean)
+                  .join(" "),
+              }
             : contractRef && !items.length && (await tradeAccounting(conn))
               ? { note: CONTRACT_VIA_SETTLEMENT_OBJECT }
               : {}),
@@ -671,6 +710,7 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
         const itemRefs = itemMatches.map((m) => m.ref);
 
         interface Plan {
+          currency: string | undefined;
           set: string;
           cp: ReturnType<typeof counterpartyField>;
           hasCfi: boolean;
@@ -705,7 +745,9 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           const select: string[] = [DOC_FIELDS.date, DOC_FIELDS.amount];
           if (cfi) select.push(cfi);
           if (cp) select.push(cp.field);
-          plans.push({ set, cp, hasCfi, cfi, baseFilter, select });
+          const currency = currencyField(props);
+          if (currency) select.push(currency);
+          plans.push({ set, cp, hasCfi, cfi, baseFilter, select, currency });
         }
 
         const results = await Promise.all(
@@ -732,10 +774,15 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
         let meta: ScanMeta = emptyMeta();
         const cfiKeys = new Set<string>();
         const cpKeys = new Set<string>();
+        const split = await currencySplit(
+          conn,
+          results.flatMap(({ plan, rows }) => (plan.currency ? rows.map((r) => r[plan.currency!]) : [])),
+        );
         for (const { plan, rows, meta: m } of results) {
           meta = addMeta(meta, m);
           for (const r of rows) {
             const cents = toCents(r[DOC_FIELDS.amount]);
+            if (!split.main(plan.currency && r[plan.currency], { cents, isIn: false })) continue;
             totalC += cents;
             docCount += 1;
             const cfi = plan.cfi ? String(r[plan.cfi] ?? "").toLowerCase() : "";
@@ -787,10 +834,17 @@ export function registerCashflowTools(server: McpServer, ctx: ServerContext): vo
           groupBy,
           documents: docCount,
           total: fromCents(totalC),
-          ...(unf
+          ...split.extra(true),
+          ...(unf && !split.note()
             ? {}
             : {
-                note: "Считаются списания со счёта; платёжные поручения — распоряжения банку, в сумму не входят.",
+                note: [
+                  split.note(),
+                  !unf &&
+                    "Считаются списания со счёта; платёжные поручения — распоряжения банку, в сумму не входят.",
+                ]
+                  .filter(Boolean)
+                  .join(" "),
               }),
           groups,
           scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },

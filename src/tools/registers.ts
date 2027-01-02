@@ -1,3 +1,4 @@
+import { currencyField, currencySplit, type CurrencySplit } from "../odata/doc-currency.js";
 import { traits } from "./traits.js";
 import { requireEntity } from "../odata/publication.js";
 import { accountPrefixes } from "../config/accounting.js";
@@ -76,35 +77,61 @@ async function sumDocuments(
   from: string,
   to: string,
   orgKey: string | undefined,
-): Promise<{ totalCents: number; perSet: Record<string, number>; usedSets: string[]; meta: ScanMeta }> {
+): Promise<{ docs: DocSum[]; usedSets: string[]; meta: ScanMeta }> {
   const available = await conn.available();
   const baseFilter =
     and(
       orgKey ? cmp(DOC_FIELDS.organization, "eq", odataGuid(orgKey)) : undefined,
       cmp(DOC_FIELDS.posted, "eq", "true"),
     ) || undefined;
-  const perSet: Record<string, number> = {};
+  const docs: DocSum[] = [];
   const usedSets: string[] = [];
-  let totalCents = 0;
   let meta = emptyMeta();
+  const { entities } = await conn.getMetadata();
 
   for (const key of docKeys) {
     const set = resolveEntity([key], available);
     if (!set) continue;
     usedSets.push(set);
+    const currency = currencyField(new Set(entities.get(set)?.properties.map((p) => p.name)));
     const { rows, meta: m } = await collectDocuments(conn, set, {
       baseFilter,
       dateField: DOC_FIELDS.date,
       from,
       to,
-      select: [DOC_FIELDS.date, DOC_FIELDS.amount],
+      select: [DOC_FIELDS.date, DOC_FIELDS.amount, ...(currency ? [currency] : [])],
     });
     meta = addMeta(meta, m);
-    const c = rows.reduce((acc, r) => acc + toCents(r[DOC_FIELDS.amount]), 0);
-    perSet[set] = fromCents(c);
-    totalCents += c;
+    docs.push(
+      ...rows.map((r) => ({
+        set,
+        cents: toCents(r[DOC_FIELDS.amount]),
+        currency: currency && r[currency],
+      })),
+    );
   }
-  return { totalCents, perSet, usedSets, meta };
+  return { docs, usedSets, meta };
+}
+
+interface DocSum {
+  set: string;
+  cents: number;
+  currency: unknown;
+}
+
+/** Итог и суммы по видам документов в основной валюте. */
+function totalsOf(
+  r: { docs: readonly DocSum[]; usedSets: readonly string[] },
+  split: CurrencySplit,
+  isIn: boolean,
+): { totalCents: number; perSet: Record<string, number> } {
+  const bySet = new Map(r.usedSets.map((s) => [s, 0]));
+  for (const d of r.docs)
+    if (split.main(d.currency, { cents: d.cents, isIn })) bySet.set(d.set, bySet.get(d.set)! + d.cents);
+  return {
+    totalCents: [...bySet.values()].reduce((a, c) => a + c, 0),
+    perSet: Object.fromEntries([...bySet].map(([s, c]) => [s, fromCents(c)])),
+  };
 }
 
 /** Код счёта или префикс: «51», «60», «90.01», «90.01.1», забалансовые «МЦ.04», «001». */
@@ -587,15 +614,24 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         if (r.usedSets.length === 0) {
           return fail("Документы реализации не опубликованы в OData. Добавьте их в «Состав OData».");
         }
+        const split = await currencySplit(
+          conn,
+          r.docs.map((d) => d.currency),
+        );
+        const sum = totalsOf(r, split, true);
+        const mixed = split.note();
         return ok({
           database: conn.cfg.name,
           organization: org.name,
           period: { from, to },
-          total: fromCents(r.totalCents),
-          byDocument: r.perSet,
-          note: (await tradeAccounting(conn))
-            ? RETAIL_NOT_INCLUDED
-            : "Сумма документов реализации, включая деньги комитентов при агентской схеме. Выручка в учёте — кредитовый оборот 90.01.",
+          total: fromCents(sum.totalCents),
+          byDocument: sum.perSet,
+          ...split.extra(true),
+          note:
+            (mixed ? `${mixed} ` : "") +
+            ((await tradeAccounting(conn))
+              ? RETAIL_NOT_INCLUDED
+              : "Сумма документов реализации, включая деньги комитентов при агентской схеме. Выручка в учёте — кредитовый оборот 90.01."),
           scan: { documentsScanned: r.meta.rowsScanned, windows: r.meta.chunks, elapsedMs: Date.now() - t0 },
         });
       }),
@@ -624,7 +660,7 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
         if (from > to) return fail(`Период задан наоборот: from (${from}) позже to (${to}).`);
         const conn = ctx.db(database);
         const org = await orgKeyOf(conn, organization);
-        const [inflow, outflow] = await Promise.all([
+        const [income, expense] = await Promise.all([
           sumDocuments(conn, [...DOCUMENTS.bankIn, ...DOCUMENTS.cashIn, ...UNF_MONEY.in], from, to, org.key),
           sumDocuments(
             conn,
@@ -634,11 +670,25 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
             org.key,
           ),
         ]);
-        if (inflow.usedSets.length === 0 && outflow.usedSets.length === 0) {
+        if (income.usedSets.length === 0 && expense.usedSets.length === 0) {
           return fail("Банковские/кассовые документы не опубликованы в OData. Добавьте их в «Состав OData».");
         }
-        const scanned = inflow.meta.rowsScanned + outflow.meta.rowsScanned;
-        const windows = inflow.meta.chunks + outflow.meta.chunks;
+        const scanned = income.meta.rowsScanned + expense.meta.rowsScanned;
+        const windows = income.meta.chunks + expense.meta.chunks;
+        const split = await currencySplit(
+          conn,
+          [...income.docs, ...expense.docs].map((d) => d.currency),
+        );
+        const inflow = totalsOf(income, split, true);
+        const outflow = totalsOf(expense, split, false);
+        const note = [
+          split.note(),
+          income.usedSets.some((s) => (UNF_MONEY.in as readonly string[]).includes(s)) &&
+            "Розница/УНФ: по документам поступления и расхода на счёт и в кассу. Выручка, которая ещё в кассе ККМ, " +
+              "сюда не входит, пока её не перенесли в кассу; перемещения между кассами и счетами входят в обе стороны.",
+        ]
+          .filter(Boolean)
+          .join(" ");
         return ok({
           database: conn.cfg.name,
           organization: org.name,
@@ -647,13 +697,8 @@ export function registerRegisterTools(server: McpServer, ctx: ServerContext): vo
           outflow: fromCents(outflow.totalCents),
           net: fromCents(inflow.totalCents - outflow.totalCents),
           byDocument: { ...inflow.perSet, ...outflow.perSet },
-          ...(inflow.usedSets.some((s) => (UNF_MONEY.in as readonly string[]).includes(s))
-            ? {
-                note:
-                  "Розница/УНФ: по документам поступления и расхода на счёт и в кассу. Выручка, которая ещё в кассе ККМ, " +
-                  "сюда не входит, пока её не перенесли в кассу; перемещения между кассами и счетами входят в обе стороны.",
-              }
-            : {}),
+          ...split.extra(),
+          ...(note ? { note } : {}),
           scan: { documentsScanned: scanned, windows, elapsedMs: Date.now() - t0 },
         });
       }),

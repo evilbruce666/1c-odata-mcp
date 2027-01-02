@@ -1,4 +1,5 @@
 import { noteUnknownRef } from "../odata/known-ref.js";
+import { currencyField, currencySplit } from "../odata/doc-currency.js";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { contractField } from "../odata/doc-fields.js";
 import { tradeAccounting, unfRetail } from "../odata/configuration.js";
@@ -47,6 +48,11 @@ interface Args {
   operation?: { set: string; value: string };
 }
 
+const noteOf = (...parts: Array<string | false | undefined>): { note?: string } => {
+  const note = parts.filter(Boolean).join(" ");
+  return note ? { note } : {};
+};
+
 async function aggregate(
   conn: Connection,
   docCandidates: readonly string[],
@@ -86,11 +92,13 @@ async function aggregate(
         : undefined,
     ) || undefined;
 
+  const currency = currencyField(props);
   const select = [
     DOC_FIELDS.date,
     DOC_FIELDS.amount,
     DOC_FIELDS.counterparty,
     ...(contract ? [contract.field] : []),
+    ...(currency ? [currency] : []),
   ];
   const { rows, meta } = await collectDocuments(conn, set, {
     baseFilter,
@@ -111,10 +119,14 @@ async function aggregate(
     docCount = 0;
   const cpKeys = new Set<string>();
   const contractKeys = new Set<string>();
-  for (const r of rows) {
+  const own = kindSet
+    ? rows.filter((r) => kindSet.has(String(r[DOC_FIELDS.counterparty] ?? "").toLowerCase()))
+    : rows;
+  const split = await currencySplit(conn, currency ? own.map((r) => r[currency]) : []);
+  for (const r of own) {
     const cp = String(r[DOC_FIELDS.counterparty] ?? "").toLowerCase();
-    if (kindSet && (!cp || !kindSet.has(cp))) continue;
     const cents = toCents(r[DOC_FIELDS.amount]);
+    if (!split.main(currency && r[currency], { cents, isIn: true })) continue;
     totalC += cents;
     docCount += 1;
     let key: string;
@@ -130,7 +142,7 @@ async function aggregate(
     bump(key, cents);
   }
 
-  if (!docCount) {
+  if (!own.length) {
     await noteUnknownRef(conn, "counterparty", args.counterpartyRef);
     await noteUnknownRef(conn, "contract", args.contractRef);
   }
@@ -172,9 +184,11 @@ async function aggregate(
     documents: docCount,
     total: fromCents(totalC),
     groups,
-    ...(args.retailNote && ((await tradeAccounting(conn)) || (await unfRetail(conn)))
-      ? { note: RETAIL_NOT_INCLUDED }
-      : {}),
+    ...split.extra(true),
+    ...noteOf(
+      split.note(),
+      args.retailNote && ((await tradeAccounting(conn)) || (await unfRetail(conn))) && RETAIL_NOT_INCLUDED,
+    ),
     scan: { documentsScanned: meta.rowsScanned, windows: meta.chunks, elapsedMs: Date.now() - t0 },
   });
 }
