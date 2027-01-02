@@ -60,18 +60,21 @@ interface ResponsiblePersons {
  * (в обеих проверенных живых базах он не опубликован), поэтому структура
  * определяется динамически по $metadata, а не жёстко зашитыми именами.
  */
-async function findResponsiblePersons(
+export async function findResponsiblePersons(
   conn: Connection,
   regSet: string,
   orgRef: string,
   available: ReadonlySet<string>,
+  today: string,
 ): Promise<ResponsiblePersons> {
   const meta = await conn.getMetadata();
   const props = meta.entities.get(regSet)?.properties ?? [];
   const names = props.map((p) => p.name);
 
   const hasPeriod = names.includes("Period");
-  const kindField = names.find((n) => n !== "Организация_Key" && !n.endsWith("_Key") && /Вид/i.test(n));
+  const kindField = names.find(
+    (n) => n !== "Организация_Key" && !n.endsWith("_Key") && /Вид|^ОтветственноеЛицо$/i.test(n),
+  );
   const personKeyField = names.find(
     (n) => n.endsWith("_Key") && n !== "Организация_Key" && /ФизическоеЛицо|Сотрудник/i.test(n),
   );
@@ -105,6 +108,8 @@ async function findResponsiblePersons(
   // Самая свежая запись на каждый вид ответственного (Period desc уже отсортировал).
   const latestByKind = new Map<string, ODataEntity>();
   for (const r of rows) {
+    // Назначенный будущей датой ещё не вступил в должность.
+    if (hasPeriod && String(r["Period"] ?? "").slice(0, 10) > today) continue;
     const kind = String(r[kindField] ?? "");
     if (kind && !latestByKind.has(kind)) latestByKind.set(kind, r);
   }
@@ -280,7 +285,7 @@ export function registerOrganizationTools(server: McpServer, ctx: ServerContext)
             );
           } else {
             try {
-              const found = await findResponsiblePersons(conn, regSet, org.ref, available);
+              const found = await findResponsiblePersons(conn, regSet, org.ref, available, today);
               director = found.director;
               accountant = found.accountant;
               if (found.note) notes.push(found.note);
