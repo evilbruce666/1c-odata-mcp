@@ -207,7 +207,42 @@ const ACCOUNT_CODES = [
   "19.03",
 ];
 
+/**
+ * Связанные объекты (FakeOptions.linked): у каждого объекта своя ссылка, а всё вместе — две независимые «семьи».
+ * Договор №1 принадлежит контрагенту №1 и организации №1, договор №2 — второй паре. Без этого режима ссылка у всех
+ * одна, владелец совпадает всегда, и чужой договор или счёт в подделке невозможен.
+ */
+export type Family = 1 | 2;
+const hash8 = (text: string): string => {
+  let h = 0x811c9dc5;
+  for (const c of text) h = Math.imul(h ^ c.codePointAt(0)!, 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
+/** Ссылка объекта набора set из семьи n. Счёт своей организации — set «Catalog_БанковскиеСчета@Организации». */
+export const linkedRef = (set: string, n: Family = 1): string =>
+  `${hash8(set)}-aaaa-4aaa-8aaa-00000000000${n}`;
+const LINKED_RE = /[0-9a-f]{8}-aaaa-4aaa-8aaa-00000000000([12])/gi;
+const familyOf = (text: string): Family[] => [
+  ...new Set([...text.matchAll(LINKED_RE)].map((m) => Number(m[1]) as Family)),
+];
+export const ORG_ACCOUNT = "Catalog_БанковскиеСчета@Организации";
+
 const GOODS_SECTIONS = new Set(["Товары", "Услуги"]);
+
+function linkRow(row: Record<string, unknown>, set: string, schema: FakeSchema, n: Family): typeof row {
+  for (const [name, value] of Object.entries(row)) {
+    if (Array.isArray(value)) {
+      for (const r of value as (typeof row)[]) linkRow(r, `${set}_${name}`, schema, n);
+      if (name !== "Ref_Key") continue;
+    }
+    const type = String(row[`${name}_Type`] ?? "").replace(/^StandardODATA\./, "");
+    if (value !== SNAPSHOT_REF && !(value === "" && type)) continue;
+    const target =
+      name === "Ref_Key" ? set : type || associations(schema).get(`${set}_${name.replace(/_Key$/, "")}`);
+    row[name] = linkedRef(target ?? `${set}.${name}`, n);
+  }
+  return row;
+}
 
 function syntheticRow(
   fields: Map<string, string>,
@@ -266,6 +301,8 @@ export interface FakeOptions {
   data?: (q: FakeQuery) => Record<string, unknown>[] | undefined;
   /** Объекты, не включённые в «Состав OData»: нет в $metadata, запрос к ним — 404. */
   hidden?: readonly string[];
+  /** У каждого объекта своя ссылка, две независимые семьи (linkedRef). */
+  linked?: boolean;
 }
 
 /** Параметры функции «Имя=значение,…»: запятая и скобка внутри кавычек — часть значения, '' — кавычка. */
@@ -458,6 +495,7 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     }
     if (virtual) {
       const row = syntheticRow(virtual, base, schema);
+      if (options.linked) linkRow(row, `${base}_RecordType`, schema, familyOf(path)[0] ?? 1);
       for (const [nav, targetFields] of expanded) row[nav] = syntheticRow(targetFields, nav, schema);
       return json(200, { value: [row] });
     }
@@ -465,16 +503,75 @@ export function fake1C(env: Record<string, string> = {}, options: FakeOptions = 
     if (Number(params.get("$skip") ?? 0) > 0 && !keyed) return json(200, { value: [] });
     if (base.startsWith("ChartOfAccounts_") && !keyed)
       return json(200, {
-        value: ACCOUNT_CODES.map((Code) => ({
-          ...syntheticRow(fields, base, schema),
-          Code,
-          Description: Code,
-        })),
+        value: [
+          ...ACCOUNT_CODES.map((Code) => ({
+            ...syntheticRow(fields, base, schema),
+            Code,
+            Description: Code,
+          })),
+          // Счета, на которые ссылаются связанные объекты (настройки расчётов и номенклатуры).
+          ...(options.linked
+            ? ([1, 2] as const).map((n) => ({
+                ...syntheticRow(fields, base, schema),
+                Ref_Key: linkedRef(base, n),
+                Code: `99.0${n}`,
+                Description: `99.0${n}`,
+              }))
+            : []),
+        ],
       });
     // Постраничное чтение: синтетика — одна страница, дальше пусто (иначе $skip крутился бы вечно).
     if (Number(params.get("$skip") ?? 0) > 0) return json(200, { value: [] });
     const row = syntheticRow(fields, base, schema);
     const guid = /guid'([0-9a-f-]{36})'/i.exec(path)?.[1];
+    if (options.linked) {
+      const ref = keyed && guid ? guid.toLowerCase() : "";
+      const own = (n: Family) => {
+        const r = linkRow(syntheticRow(fields, base, schema), base, schema, n);
+        if (base === "Catalog_Организации") r["Description"] = `Организация ${n}`;
+        if (base === "Catalog_БанковскиеСчета" && familyText.includes(linkedRef(ORG_ACCOUNT, n)))
+          Object.assign(r, {
+            Ref_Key: linkedRef(ORG_ACCOUNT, n),
+            Owner: linkedRef("Catalog_Организации", n),
+            Owner_Type: "StandardODATA.Catalog_Организации",
+          });
+        return r;
+      };
+      const familyText = decodeURIComponent(`${path} ${params.get("$filter") ?? ""}`).toLowerCase();
+      const families = familyOf(familyText);
+      const isObject = fields.has("Ref_Key");
+      if (keyed && isObject) {
+        // Ссылка чужого вида объекта: договор вместо контрагента — «не найден», как в 1С.
+        const n = families[0];
+        const found = n && own(n);
+        // «Document» — документ семьи любого вида: тест не знает, какой вид инструмент прочитает по основанию.
+        if (found && base.startsWith("Document_") && ref === linkedRef("Document", n)) found["Ref_Key"] = ref;
+        if (!found || found["Ref_Key"] !== ref)
+          return json(404, {
+            "odata.error": { code: "9", message: { lang: "ru", value: "Экземпляр сущности не найден" } },
+          });
+        return json(200, { ...found, ...storedState.get(path), ...postedState.get(path) });
+      }
+      if (!keyed) {
+        const any = / or /.test(familyText);
+        // «Владелец — первый, организация — вторая»: такой строки нет.
+        const all: Family[] = base === "Catalog_Организации" ? [1, 2] : [1];
+        // Ссылка, которой в базе нет: строк по ней нет, как в 1С.
+        const unknown = [...familyText.matchAll(/guid'([0-9a-f-]{36})'/g)].some(
+          (m) => !familyOf(m[1]!).length && m[1] !== EMPTY_GUID,
+        );
+        const list =
+          (unknown || families.length > 1) && !any ? [] : families.length ? families : unknown ? [] : all;
+        const literals = [...(params.get("$filter") ?? "").matchAll(/([\wА-Яа-яЁё]+) eq '((?:[^']|'')*)'/g)];
+        return json(200, {
+          value: list.map((n) => {
+            const r = own(n);
+            for (const m of literals) if (m[1]! in r && !any) r[m[1]!] = m[2]!.replace(/''/g, "'");
+            return r;
+          }),
+        });
+      }
+    }
     if (keyed && guid && "Ref_Key" in row) row.Ref_Key = guid;
     if (keyed && guid === FAKE_FOLDER_REF && "IsFolder" in row) row.IsFolder = true;
     if (keyed) Object.assign(row, storedState.get(path), postedState.get(path));

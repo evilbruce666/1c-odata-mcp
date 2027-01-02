@@ -146,6 +146,7 @@ import {
   type ContractParties,
 } from "./ownership.js";
 import { copiedAmount } from "./money-copy.js";
+import { tracked, withUnusedNote } from "../mcp/unused-args.js";
 import { createTradeNomenclature } from "./trade-nomenclature.js";
 import {
   SERVICES_ACT_IN_TRADE,
@@ -471,7 +472,7 @@ function tradeOnlyNotes(given: Record<string, unknown>): string[] {
   const unused = Object.keys(given).filter((k) => given[k] !== undefined);
   return unused.length
     ? [
-        `Не применены: ${unused.join(", ")} — это параметры Управления торговлей, в Бухгалтерии их некуда записать.`,
+        `Не применены: ${unused.join(", ")} — это параметры Управления торговлей, в Бухгалтерии коннектор их не записывает.`,
       ]
     : [];
 }
@@ -2292,7 +2293,11 @@ async function createSubordinate(
   main?: { ownerSet: string; ownerRef: string; field: string },
   notes: string[] = [],
 ) {
-  if (!confirm) return createOrPreview(conn, set, payload, false, notes);
+  if (!confirm)
+    return createOrPreview(conn, set, payload, false, [
+      ...notes,
+      ...(main ? ["После создания станет основным у владельца (makeMain)."] : []),
+    ]);
   // Метка операции в комментарии — как в предпросмотре (createCore): без неё тело не совпадало с предпросмотром у
   // справочника с комментарием (контактное лицо Розницы, живая rtl, 17.12.2026).
   const created = await conn.client.create<ODataEntity>(set, await withOperationMarker(conn, set, payload));
@@ -3495,6 +3500,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       arrivalDate: s("arrivalDate"),
       basisRef: s("basisRef") ?? s("baseDocumentRef"),
       orderRef: s("orderRef"),
+      orgBankAccount: s("orgBankAccount"),
       dealRef: s("dealRef"),
       shipDate: s("shipDate"),
       basisSet: s("baseDocumentEntity"),
@@ -3506,7 +3512,15 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       comment: s("comment"),
       delivery: a["delivery"] as SalesInput["delivery"],
     };
-    return createTradeSales(conn, kind, input, a.confirm);
+    const t = tracked(input);
+    const result = await createTradeSales(conn, kind, t.input, a.confirm);
+    // Счета доходов и расходов — параметры Бухгалтерии: о них говорит notInTrade.
+    const unused = t.unused().filter((k) => !/^lines\[\]\.(income|expense)Account$/.test(k));
+    return withUnusedNote(result, unused, {
+      priceIncludesVat: "sumIncludesVat",
+      basisSet: "baseDocumentEntity",
+      basisRef: a["basisRef"] === undefined ? "baseDocumentRef" : "basisRef",
+    });
   };
 
   server.registerTool(
@@ -4107,7 +4121,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             warehouse,
             date,
             sumIncludesVat,
-            notes: tradeOnlyNotes({ operationKind: ut.operationKind }),
+            notes: tradeOnlyNotes({
+              // «Услуги» в таком поступлении и так: называть не применённым нечего.
+              operationKind: ut.operationKind === "Услуги" ? undefined : ut.operationKind,
+            }),
             services,
             confirm,
           });
@@ -4964,12 +4981,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           counterpartyRef,
           contractRef,
           warehouse,
+          orgBankAccount,
           date,
           sumIncludesVat,
           lines,
           confirm,
         });
-        if (trade) return notInTrade(trade, { incomeAccount, expenseAccount, orgBankAccount }, lines);
+        if (trade) return notInTrade(trade, { incomeAccount, expenseAccount }, lines);
         noTradeSales(ut);
         if (orderRef) return fail(BP_ORDER_REF);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
@@ -5240,7 +5258,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
           if (unf) return unf;
           const trade = await tradeSales(conn, kind, a);
-          if (trade) return trade;
+          if (trade) return notInTrade(trade, {}, lines);
           return fail(
             `Заказ ${what} — документ Управления торговлей; в этой базе его нет или он устроен иначе. Ничего не записано.`,
           );
@@ -5874,14 +5892,18 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (trade) return addTradeLine(conn, entitySet, trade, ref, line, confirm);
         const salesKind = await tradeSalesEditKind(conn, entitySet);
         if (salesKind)
-          return editTradeSalesLines(conn, entitySet, salesKind, ref, { op: "add", line }, async (f, c) =>
-            rowsCheck(
-              conn,
-              entitySet,
-              ref,
-              f["Товары"] as Array<Record<string, unknown>>,
-              await patchLinesOrPreview(conn, entitySet, ref, f, confirm, { section: "Товары", ...c }),
+          return notInTrade(
+            await editTradeSalesLines(conn, entitySet, salesKind, ref, { op: "add", line }, async (f, c) =>
+              rowsCheck(
+                conn,
+                entitySet,
+                ref,
+                f["Товары"] as Array<Record<string, unknown>>,
+                await patchLinesOrPreview(conn, entitySet, ref, f, confirm, { section: "Товары", ...c }),
+              ),
             ),
+            {},
+            [line],
           );
         refuseBpCharacteristics([line]);
         const info = await getDocInfo(conn, entitySet, ref.replace(/[{}']/g, ""));
@@ -5904,14 +5926,25 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           return fail(
             "Поддерживаются: счёт, поступление/реализация, акт услуг, возвраты, перемещение, оприходование, списание.",
           );
-        return patchLinesOrPreview(
-          conn,
+        // У счёта на оплату проводок нет, и счета учёта в строку не пишутся.
+        const noAccounts = [...WRITE_DOCUMENTS.customerInvoice, ...WRITE_DOCUMENTS.supplierInvoice].includes(
           entitySet,
-          ref,
-          // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
-          { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
-          confirm,
-          { section: info.section, before: info.lines.length, expected: info.lines.length + 1 },
+        );
+        return withUnusedNote(
+          await patchLinesOrPreview(
+            conn,
+            entitySet,
+            ref,
+            // Остальные ТЧ (в том числе агентские услуги) остаются как есть, но в сумму документа входят.
+            { [info.section]: built.rows, СуммаДокумента: round2(built.total + info.otherTotal) },
+            confirm,
+            { section: info.section, before: info.lines.length, expected: info.lines.length + 1 },
+          ),
+          noAccounts
+            ? (["incomeAccount", "expenseAccount"] as const)
+                .filter((k) => line[k] !== undefined)
+                .map((k) => `line.${k}`)
+            : [],
         );
       }),
   );
@@ -6290,6 +6323,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             organization,
             counterpartyRef,
             contractRef,
+            orgBankAccount,
+            operationKind,
             date,
             sumIncludesVat,
             lines,
@@ -6297,12 +6332,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           },
           { services: true },
         );
-        if (trade)
-          return notInTrade(
-            trade,
-            { operationKind, incomeAccount, expenseAccount, orgBankAccount, invoiceRef },
-            lines,
-          );
+        if (trade) return notInTrade(trade, { incomeAccount, expenseAccount, invoiceRef }, lines);
         noTradeSales(ut);
         if (orderRef) return fail(BP_ORDER_REF);
         const set = await requireEntity(conn, WRITE_DOCUMENTS.sales, "Документ «Реализация товаров и услуг»");
@@ -6352,7 +6382,21 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ...(agent.length ? { [AGENT_SECTION]: agent } : {}),
         });
         const invoiceKey = await invoiceLinkOf(conn, set, invoiceRef, org.key, counterpartyRef);
-        return createOrPreview(conn, set, withInvoiceLink(payload, invoiceKey), confirm);
+        // У услуг комитентов счетов доходов и расходов нет: выручка — комитента.
+        const ofPrincipal = lines.filter((l) => l.principalRef);
+        const lost = (["incomeAccount", "expenseAccount", "seriesRef", "characteristicRef"] as const).filter(
+          (k) => ofPrincipal.some((l) => l[k] !== undefined),
+        );
+        const unused = [
+          ...(own.length
+            ? []
+            : Object.entries({ incomeAccount, expenseAccount }).flatMap(([k, v]) => (v ? [k] : []))),
+          ...lost.map((k) => `lines[].${k}`),
+        ];
+        return withUnusedNote(
+          await createOrPreview(conn, set, withInvoiceLink(payload, invoiceKey), confirm),
+          unused,
+        );
       }),
   );
 
@@ -6454,7 +6498,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           set,
           payload,
           confirm,
-          tradeOnlyNotes({ "lines[].seriesRef": seriesRef }),
+          tradeOnlyNotes({
+            "lines[].seriesRef": seriesRef,
+            "lines[].characteristicRef": lines.find((l) => l.characteristicRef)?.characteristicRef,
+          }),
         );
       }),
   );
@@ -6594,7 +6641,12 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
       settlementLines: a["settlementLines"] as MoneyInput["settlementLines"],
       loanPart: s("loanPart") as MoneyInput["loanPart"],
     };
-    return createTradeMoney(conn, kind, input, a.confirm);
+    const t = tracked(input);
+    return withUnusedNote(await createTradeMoney(conn, kind, t.input, a.confirm), t.unused(), {
+      cash: a["cash"] === undefined ? "cashRef" : "cash",
+      cashflowItem: a["cashflowItem"] === undefined ? "cashflowItemRef" : "cashflowItem",
+      purpose: a["purposeText"] === undefined ? "purpose" : "purposeText",
+    });
   };
 
   /** Бухгалтерия: платёж по кредиту или займу; undefined — другая операция. */

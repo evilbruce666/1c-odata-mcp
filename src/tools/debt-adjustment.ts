@@ -1,3 +1,4 @@
+import { tracked, withUnusedNote } from "../mcp/unused-args.js";
 import { traits } from "./traits.js";
 import { createHash } from "node:crypto";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
@@ -1133,8 +1134,17 @@ export async function createDebtAdjustment(
   const org = await resolveOrgRef(conn, a.organization);
   if (config === "accounting") {
     await requireEntity(conn, [BP_SET], "Документ «Корректировка долга»");
-    const { payload, notes } = await bpPayload(conn, a, org);
-    return createCore(conn, BP_SET, payload, confirm, notes);
+    // Вторая сторона (corr…) нужна не каждой операции: непрочитанное называем.
+    const sides = (["debtor", "creditor", "from", "advance", "debt"] as const).flatMap((k) =>
+      a[k] ? [[k, tracked(a[k])] as const] : [],
+    );
+    const { payload, notes } = await bpPayload(
+      conn,
+      { ...a, ...Object.fromEntries(sides.map(([k, t]) => [k, t.input])) },
+      org,
+    );
+    const unused = sides.flatMap(([k, t]) => t.unused().map((name) => `${k}.${name}`));
+    return withUnusedNote(await createCore(conn, BP_SET, payload, confirm, notes), unused);
   }
   const { payload, notes } =
     config === "trade" ? await utPayload(conn, a, org) : await unfPayload(conn, a, org);

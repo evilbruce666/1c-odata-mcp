@@ -27,7 +27,7 @@ import {
   withNotes,
 } from "./characteristic.js";
 import { orderedWarehouses, rowsSavedNote, seriesSavedNote } from "./trade-warehouse.js";
-import { FOREIGN_NOTE, settlementInDocCurrency } from "./trade-money.js";
+import { FOREIGN_NOTE, ORG_BANKS, ownedBy, settlementInDocCurrency } from "./trade-money.js";
 import { invoicesOnBasisNote } from "../odata/invoice-duplicates.js";
 
 /**
@@ -447,6 +447,17 @@ export function withOrderCharacteristics<T extends SalesLine>(
   return { lines: out, taken };
 }
 
+/**
+ * Один этап оплаты на названную дату — самый частый вид графика на копии рабочей УТ 11.5 (02.01.2027): приобретения —
+ * 141 из 200, заказы поставщику — все 141 с графиком, заказы клиента — 76 из 78.
+ * Дата не названа — этапов не пишем, 1С заполняет их сама.
+ */
+const PAYMENT_TERMS: Partial<Record<SalesKind, Row>> = {
+  purchase: { ВариантОплаты: "КредитПослеПоступления", ВариантОтсчета: "ОтДатыОтгрузки" },
+  supplierOrder: { ВариантОплаты: "КредитПослеПоступления", ВариантОтсчета: "ОтДатыЗаказа" },
+  customerOrder: { ВариантОплаты: "КредитПослеОтгрузки", ВариантОтсчета: "ОтДатыЗаказа" },
+};
+
 const DAY = (d: string) => `${d.slice(0, 10)}T00:00:00`;
 
 const orderedName = (names: Map<string, string>, ref: string) => {
@@ -571,6 +582,18 @@ export async function createTradeSales(
   if (input.contractRef && !order)
     notes.push(
       ...(await checkContract(conn, { contract: input.contractRef, counterparty: cp, organization: org })),
+    );
+
+  // Банковский счёт организации: в счёте и заказах поле называется иначе, чем в накладных, у возврата клиента его нет.
+  const docFields = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
+  const bankField = ["БанковскийСчетОрганизации_Key", "БанковскийСчет_Key"].find((f) => docFields.has(f));
+  if (bankField && input.orgBankAccount)
+    head[bankField] = await ownedBy(
+      conn,
+      ORG_BANKS,
+      org,
+      input.orgBankAccount,
+      "Банковский счёт организации",
     );
 
   // Счёт клиенту в УТ — сумма и график оплаты, без строк товаров.
@@ -750,7 +773,19 @@ export async function createTradeSales(
         "Дата отгрузки (shipDate) не указана: строки заказа не «к отгрузке», и реализация по нему заказ не закроет.",
       );
   }
-  if (input.delivery && (kind === "customerOrder" || kind === "shipment")) {
+  if (Object.hasOwn(PAYMENT_TERMS, kind) && input.paymentDueDate)
+    head["ЭтапыГрафикаОплаты"] = [
+      {
+        LineNumber: 1,
+        ...PAYMENT_TERMS[kind],
+        ДатаПлатежа: DAY(input.paymentDueDate),
+        ПроцентПлатежа: 100,
+        СуммаПлатежа: built.total,
+        ...(kind === "purchase" ? { СуммаВзаиморасчетов: built.total } : {}),
+        Сдвиг: 0,
+      },
+    ];
+  if ((kind === "customerOrder" || kind === "shipment") && input.delivery) {
     if (!goods) refuse("delivery — только для товаров: услуги не доставляют.");
     const delivery = await deliveryHead(conn, set, input.delivery, {
       partner: partner!,

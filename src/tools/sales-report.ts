@@ -417,6 +417,8 @@ function registerReport(server: McpServer, ctx: ServerContext, kind: Kind): void
           : undefined;
         const org = a.organization ? await resolveOrganization(conn, a.organization) : undefined;
         const notes: string[] = [];
+        if (a.period && !granularity)
+          notes.push("period не применён: это шаг разреза period — добавьте его в groupBy.");
         if (unf && kind === "sales")
           notes.push(
             "Себестоимость без НДС в регистре «Продажи» Розницы заполнена не во всех строках, поэтому costExVat и marginExVat не показываются.",

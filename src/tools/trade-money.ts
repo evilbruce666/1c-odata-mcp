@@ -241,7 +241,7 @@ async function settlementObjectRows(
 
 const RUB_CODE = "643";
 const CASHES = "Catalog_Кассы";
-const ORG_BANKS = "Catalog_БанковскиеСчетаОрганизаций";
+export const ORG_BANKS = "Catalog_БанковскиеСчетаОрганизаций";
 const PERSONS = "Catalog_ФизическиеЛица";
 const CF_ITEMS = "Catalog_СтатьиДвиженияДенежныхСредств";
 const DEPARTMENTS = "Catalog_СтруктураПредприятия";
@@ -437,7 +437,8 @@ export async function createTradeMoney(
           "коннектор его не создаёт, проверьте начисление в 1С.",
       );
   }
-  // Контрагент и партнёр.
+  // Контрагент и партнёр. Кому выдано или от кого принято — его наименование, если текст не задан.
+  let partyName: string | undefined;
   const needsCp = spec.party || spec.needs?.includes("counterparty");
   if (needsCp && !input.counterpartyRef)
     refuse(`Операция «${input.operationKind}»: укажите counterpartyRef — контрагента.`);
@@ -464,8 +465,8 @@ export async function createTradeMoney(
       head["Договор"] = refGuid(input.contractRef);
       head["Договор_Type"] = "StandardODATA.Catalog_ДоговорыКонтрагентов";
     }
-    if (!input.partyText && (kind === "cashIn" || kind === "cashOut"))
-      input = { ...input, partyText: await nameOf(conn, "Catalog_Контрагенты", cp) };
+    if ((kind === "cashIn" || kind === "cashOut") && !input.partyText)
+      partyName = await nameOf(conn, "Catalog_Контрагенты", cp);
   } else if (input.contractRef) refuse("Договор указан без контрагента (counterpartyRef).");
   if (spec.item) {
     const which = spec.item;
@@ -489,7 +490,7 @@ export async function createTradeMoney(
       refuse("Выдача подотчётнику: укажите person — физическое лицо (название или Ref_Key).");
     const p = await resolveCatalogItem(conn, [PERSONS], "Физическое лицо", input.person!);
     head["ПодотчетноеЛицо_Key"] = p.ref;
-    if (!input.partyText) input = { ...input, partyText: p.name ?? "" };
+    partyName = p.name ?? "";
     Object.assign(row, {
       ВалютаВзаиморасчетов_Key: rub,
       СуммаВзаиморасчетов: input.amount,
@@ -542,8 +543,8 @@ export async function createTradeMoney(
     });
   }
   // Тексты ордеров и назначение платежа.
-  if (kind === "cashIn" && input.partyText) head["ПринятоОт"] = input.partyText;
-  if (kind === "cashOut" && input.partyText) head["Выдать"] = input.partyText;
+  const party = kind === "cashIn" || kind === "cashOut" ? input.partyText || partyName : undefined;
+  if (party) head[kind === "cashIn" ? "ПринятоОт" : "Выдать"] = party;
   if ((kind === "cashIn" || kind === "cashOut") && input.basis) head["Основание"] = input.basis;
   if ((kind === "bankIn" || kind === "bankOut" || kind === "request") && input.purpose)
     head["НазначениеПлатежа"] = input.purpose;
