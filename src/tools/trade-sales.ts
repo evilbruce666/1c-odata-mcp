@@ -570,7 +570,14 @@ export async function createTradeSales(
       refuse(
         "characteristicRef: счёт клиенту в Управлении торговлей хранит только сумму, без строк товаров — характеристику записать некуда. Уберите её.",
       );
-    const total = round2(lines.reduce((a, l) => a + l.quantity * l.price, 0));
+    // Цена без НДС — налог сверху, как у остальных документов: счёт хранит только эту сумму.
+    const withVat = (l: SalesLine): number => {
+      const sum = l.quantity * l.price;
+      return input.priceIncludesVat === false
+        ? round2(sum) + vatAmount(round2(sum), RATE[l.vatRate]!.percent, false)
+        : sum;
+    };
+    const total = round2(lines.reduce((a, l) => a + withVat(l), 0));
     if (!(total > 0)) refuse("Счёт клиенту: сумма по строкам должна быть больше нуля.");
     Object.assign(head, {
       СуммаДокумента: total,
