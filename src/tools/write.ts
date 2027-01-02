@@ -1191,10 +1191,10 @@ async function refuseForeignAccount(
     return;
   }
   const owner = refOrUndefined(account["Owner"])?.toLowerCase();
-  if (owner && owner !== refGuid(ownerRef).toLowerCase())
-    throw new InputError(
-      `Счёт ${text.param} принадлежит не ${text.owner}: ${text.hint}. Ничего не записано.`,
-    );
+  if (!owner || owner === refGuid(ownerRef).toLowerCase()) return;
+  // Филиал на отдельном балансе может платить со счёта головной организации.
+  if (text.param === "orgBankAccount" && (await headOrganization(conn, refGuid(ownerRef))) === owner) return;
+  throw new InputError(`Счёт ${text.param} принадлежит не ${text.owner}: ${text.hint}. Ничего не записано.`);
 }
 
 /**

@@ -312,3 +312,29 @@ it("справочник договоров не опубликован: зам�
   expect(r.error, r.text).toBe(false);
   expect(r.text).toContain("справочник договоров не опубликован");
 });
+
+it("филиал: счёт головной организации допустим, посторонней — отказ", async () => {
+  const ACCOUNT = g(14);
+  const call = (head: string) => {
+    const fake = fake1C(
+      { READ_ONLY: "true" },
+      {
+        data: (q) =>
+          q.base === "Catalog_БанковскиеСчета"
+            ? [{ Ref_Key: ACCOUNT, Owner: OTHER }]
+            : q.base === "Catalog_Организации"
+              ? [{ Ref_Key: BRANCH, Description: "Филиал", ГоловнаяОрганизация_Key: head }]
+              : undefined,
+      },
+    );
+    return callServer(fake.ctx, "write.sales.create_invoice", {
+      counterpartyRef: SNAPSHOT_REF,
+      lines: [line],
+      organization: BRANCH,
+      orgBankAccount: ACCOUNT,
+    });
+  };
+  const own = await call(OTHER);
+  expect(own.isError, JSON.stringify(own.content)).toBeFalsy();
+  expect(JSON.stringify((await call(g(12))).content)).toContain("принадлежит не этой организации");
+});
