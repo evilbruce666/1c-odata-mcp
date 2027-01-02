@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { familyOf } from "../src/odata/configuration.js";
 import { callTool } from "./helpers/call-tool.js";
 import { fake1C } from "./helpers/fake-1c.js";
+import { SNAPSHOT_REF } from "./helpers/metadata-snapshot.js";
 
 const BANK = [
   "Document_ПоступлениеНаРасчетныйСчет",
@@ -10,7 +11,7 @@ const BANK = [
 ];
 const ENV = { READ_ONLY: "true" };
 const line = { nomenclatureRef: "11111111-1111-4111-8111-000000000001", quantity: 1, price: 10 };
-const ship = { counterpartyRef: line.nomenclatureRef, contractRef: line.nomenclatureRef, lines: [line] };
+const ship = { counterpartyRef: SNAPSHOT_REF, contractRef: line.nomenclatureRef, lines: [line] };
 
 afterEach(() => vi.unstubAllGlobals());
 
