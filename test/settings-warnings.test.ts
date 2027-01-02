@@ -4,6 +4,7 @@ import { parseConfig } from "../src/config/env.js";
 import { runtimeNotice } from "../src/runtime.js";
 import { callServer, callTool } from "./helpers/call-tool.js";
 import { fake1C } from "./helpers/fake-1c.js";
+import { SNAPSHOT_REF } from "./helpers/metadata-snapshot.js";
 
 const base = (tag: string) => ({
   [`ODATA_DB_${tag}_BASE_URL`]: `https://1c.example/${tag}/odata/standard.odata/`,
@@ -93,7 +94,7 @@ describe("нет связи с 1С", () => {
 
 describe("параметры Бухгалтерии в Управлении торговлей", () => {
   it("реализация: отброшенные счета названы в заметке", async () => {
-    const ref = "11111111-1111-4111-8111-000000000001";
+    const ref = SNAPSHOT_REF;
     const { result } = await callTool(
       "write.sales.create_shipment",
       {

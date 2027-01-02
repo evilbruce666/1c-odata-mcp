@@ -141,6 +141,8 @@ export async function createUnfMoney(
       return fail(
         `Договор «${String(c["Description"])}» — вида ${String(c["ВидДоговора"])}, нужен ${op.contract}. Ничего не записано.`,
       );
+    if (![org, EMPTY_REF].includes(String(c["Организация_Key"] ?? EMPTY_REF).toLowerCase()))
+      return fail(`Договор «${String(c["Description"])}» — другой организации. Ничего не записано.`);
     contract = String(c["Ref_Key"]);
   } else {
     const fit = contracts.filter(

@@ -137,6 +137,8 @@ function setup(
       schema: o.schema ?? "ut11",
       data: (q: FakeQuery) => {
         if (q.fn) return undefined;
+        if (q.base === "Catalog_ДоговорыКонтрагентов")
+          return [{ Ref_Key: CONTRACT, Контрагент_Key: CP, Партнер_Key: PARTNER, Организация_Key: ORG }];
         if (q.base === "Catalog_СоглашенияСКлиентами" || q.base === "Catalog_СоглашенияСПоставщиками")
           return (
             o.agreements ?? [

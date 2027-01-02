@@ -15,6 +15,7 @@ import { dealForDocument } from "./deals.js";
 import { deliveryHead, orderDeliveryNote, type DeliveryInput } from "./delivery.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
+import { checkAgreement, checkBasis, checkContract } from "./ownership.js";
 import {
   CHARACTERISTICS_SET,
   characteristicField,
@@ -267,7 +268,7 @@ const AGREEMENTS: Record<"client" | "supplier", string> = {
 };
 
 /**
- * Соглашение: задано — как есть; нет — единственное действующее соглашение партнёра с организацией (как договор по
+ * Соглашение: задано — сверяется с партнёром; нет — единственное действующее соглашение партнёра с организацией (как договор по
  * умолчанию в Бухгалтерии), с заметкой; несколько или ни одного — отказ со списком.
  */
 export async function agreementOf(
@@ -277,8 +278,11 @@ export async function agreementOf(
   org: string,
   given: string | undefined,
 ): Promise<{ ref: string; note?: string }> {
-  if (given) return { ref: refGuid(given) };
   const set = AGREEMENTS[side];
+  if (given) {
+    const notes = await checkAgreement(conn, set, refGuid(given), partner);
+    return { ref: refGuid(given), ...(notes.length ? { note: notes.join(" ") } : {}) };
+  }
   const rows = (
     await conn.client.getCollection<ODataEntity>(
       `${set}${buildQuery({
@@ -563,6 +567,12 @@ export async function createTradeSales(
     ...(input.comment ? { Комментарий: input.comment } : {}),
   };
 
+  // Договор заказа проверен вместе с заказом; названный вызывающим сверяем с контрагентом и организацией.
+  if (input.contractRef && !order)
+    notes.push(
+      ...(await checkContract(conn, { contract: input.contractRef, counterparty: cp, organization: org })),
+    );
+
   // Счёт клиенту в УТ — сумма и график оплаты, без строк товаров.
   if (kind === "invoice") {
     const lines = input.lines ?? [];
@@ -597,9 +607,7 @@ export async function createTradeSales(
       if (input.basisSet) await requirePublished(conn, input.basisSet, "Документ-основание");
       // Тип основания пишется по basisSet, а 1С ссылку не проверяет: чужой GUID дал бы битую ссылку (ревью #77).
       try {
-        await conn.client.getEntity(
-          `${basisSet}(${odataGuid(refGuid(input.basisRef))})?$format=json&$select=Ref_Key`,
-        );
+        notes.push(...(await checkBasis(conn, basisSet, refGuid(input.basisRef), head, "basisRef")));
       } catch (e) {
         if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
         refuse(
@@ -774,6 +782,8 @@ export async function createTradeSales(
         `Возврат ${kind === "returnToSupplier" ? "поставщику — укажите basisRef: приобретение" : "от клиента — укажите basisRef: реализацию"}, по которому возвращается товар.`,
       );
     const basis = refGuid(input.basisRef!);
+    const basisSet = kind === "returnToSupplier" ? SALES_DOCS.purchase : SALES_DOCS.shipment;
+    notes.push(...(await checkBasis(conn, basisSet, basis, head, "basisRef")));
     if (kind === "returnToSupplier") {
       head["ДокументПоступления_Key"] = basis;
       head["Товары"] = built.Товары.map((r) => ({ ...r, ДокументПоступления_Key: basis }));

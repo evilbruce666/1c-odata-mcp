@@ -249,6 +249,8 @@ async function unfContract(
         `Договор «${String(c["Description"])}» — вида ${String(c["ВидДоговора"])}, а документу нужен ${kind}. ` +
           "Ничего не записано.",
       );
+    if (![org, EMPTY_REF].includes(String(c["Организация_Key"] ?? EMPTY_REF).toLowerCase()))
+      return fail(`Договор «${String(c["Description"])}» — другой организации. Ничего не записано.`);
     return String(c["Ref_Key"]);
   }
   const fit = value.filter(

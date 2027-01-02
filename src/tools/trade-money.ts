@@ -9,6 +9,7 @@ import { InputError } from "../errors.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
 import { withContent } from "./_shared.js";
+import { checkContract } from "./ownership.js";
 
 /**
  * Денежные документы Управления торговлей: ПКО, РКО, поступление и списание безналичных, заявка на расходование.
@@ -457,6 +458,9 @@ export async function createTradeMoney(
       });
     } else if (partner) head["Партнер_Key"] = partner;
     if (input.contractRef) {
+      notes.push(
+        ...(await checkContract(conn, { contract: input.contractRef, counterparty: cp, organization: org })),
+      );
       head["Договор"] = refGuid(input.contractRef);
       head["Договор_Type"] = "StandardODATA.Catalog_ДоговорыКонтрагентов";
     }

@@ -137,6 +137,14 @@ import {
 } from "./unf-sales.js";
 import { tradeNomenclatureSchema } from "../odata/configuration.js";
 import { createBpNomenclature } from "./bp-nomenclature.js";
+import {
+  checkBasis,
+  checkContract,
+  headOrganization,
+  plainRef,
+  refuseForeignContract,
+  type ContractParties,
+} from "./ownership.js";
 import { copiedAmount } from "./money-copy.js";
 import { createTradeNomenclature } from "./trade-nomenclature.js";
 import {
@@ -466,6 +474,16 @@ function tradeOnlyNotes(given: Record<string, unknown>): string[] {
         `Не применены: ${unused.join(", ")} — это параметры Управления торговлей, в Бухгалтерии их некуда записать.`,
       ]
     : [];
+}
+
+/** Инвентаризация-основание оприходования и списания — той же организации. */
+async function inventoryNotes(conn: Connection, payload: Record<string, unknown>): Promise<string[]> {
+  const ref = plainRef(payload["ИнвентаризацияТоваровНаСкладе_Key"]);
+  const set = "Document_ИнвентаризацияТоваровНаСкладе";
+  if (!ref) return [];
+  return (await conn.available()).has(set)
+    ? checkBasis(conn, set, ref, payload, "inventoryRef")
+    : ["Инвентаризация inventoryRef не проверена: документ не опубликован в OData."];
 }
 
 /** Строит и создаёт/предпросматривает товарный документ (поступление/реализация). */
@@ -1784,91 +1802,11 @@ function moneyCopyRefusal(
 }
 const MONEY_PARTY_FIELDS = /^(Контрагент(_Key)?|ДоговорКонтрагента_Key|Организация_Key|Субконто(Дт|Кт)?\d)$/;
 
-/** Чей договор сверять; по умолчанию — поля шапки, у прочих кассовых операций договор — субконто счёта. */
-interface ContractParties {
-  contract?: unknown;
-  counterparty?: unknown;
-  organization?: unknown;
-}
-
 const headerParties = (payload: Record<string, unknown>): ContractParties => ({
   contract: payload["ДоговорКонтрагента_Key"],
   counterparty: payload["Контрагент_Key"] ?? payload["Контрагент"],
   organization: payload["Организация_Key"],
 });
-
-const CONTRACTS_HIDDEN = "Владелец договора не проверен: справочник договоров не опубликован в OData.";
-
-/** Ссылка для сравнения: без скобок, пробелов и регистра; пустая — undefined. */
-const plainRef = (v: unknown): string | undefined => {
-  const ref = typeof v === "string" ? v.trim().replace(/[{}]/g, "").toLowerCase() : "";
-  return ref && ref !== EMPTY_REF ? ref : undefined;
-};
-
-/**
- * Договор другого контрагента или другой организации: отказ до записи. Форма 1С такого выбрать не даёт, а через OData 1С
- * документ принимает и проводит, но на другого контрагента (то же — у корректировки долга и settlementLines).
- */
-async function refuseForeignContract(
-  conn: Connection,
-  parties: ContractParties,
-  contract: ODataEntity | undefined,
-): Promise<string[]> {
-  if (!contract) return [CONTRACTS_HIDDEN];
-  const differs = (a: unknown, b: unknown) => {
-    const [x, y] = [plainRef(a), plainRef(b)];
-    return x !== undefined && y !== undefined && x !== y;
-  };
-  if (differs(contract["Owner_Key"], parties.counterparty))
-    throw new InputError(
-      "Договор принадлежит другому контрагенту: возьмите договор этого контрагента из read.counterparty.list_contracts. Ничего не записано.",
-    );
-  if (!differs(contract["Организация_Key"], parties.organization)) return [];
-  // Филиал на отдельном балансе работает по договорам головной организации: это не чужой договор.
-  if (
-    (await headOrganization(conn, plainRef(parties.organization)!)) === plainRef(contract["Организация_Key"])
-  )
-    return ["Договор заключён с головной организацией, документ — на её подразделение."];
-  throw new InputError(
-    "Договор — другой организации: возьмите договор организации документа или смените организацию документа. Ничего не записано.",
-  );
-}
-
-/** Головная организация филиала; undefined — её нет или прочитать не удалось. */
-async function headOrganization(conn: Connection, orgRef: string): Promise<string | undefined> {
-  const set = resolveEntity(CATALOGS.organizations, await conn.available());
-  const head = "ГоловнаяОрганизация_Key";
-  if (!set || !(await conn.getMetadata()).entities.get(set)?.properties.some((p) => p.name === head))
-    return undefined;
-  const org = await conn.client
-    .getEntity<ODataEntity>(`${set}(${odataGuid(orgRef)})${buildQuery({ select: ["Ref_Key", head] })}`)
-    .catch((e: unknown) => {
-      if (e instanceof ODataError && (e.kind === "auth" || e.kind === "not_found")) return undefined;
-      throw e;
-    });
-  return plainRef(org?.[head]);
-}
-
-/**
- * Сверка договора документа, которому карточка договора больше ни для чего не нужна: счёт, платёжное поручение, прочие
- * операции, копия. Прочитать её нельзя (нет прав, справочник не опубликован) — документ создаётся, заметка это называет.
- */
-async function checkContract(conn: Connection, parties: ContractParties): Promise<string[]> {
-  const ref = plainRef(parties.contract);
-  if (!ref) return [];
-  const set = resolveEntity(CATALOGS.contracts, await conn.available());
-  if (!set) return [CONTRACTS_HIDDEN];
-  let contract: ODataEntity;
-  try {
-    contract = await conn.client.getEntity<ODataEntity>(
-      `${set}(${odataGuid(ref)})${buildQuery({ select: ["Ref_Key", "Owner_Key", "Организация_Key"] })}`,
-    );
-  } catch (e) {
-    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
-    return ["Владелец договора не проверен: нет доступа к справочнику договоров."];
-  }
-  return refuseForeignContract(conn, parties, contract);
-}
 
 /**
  * Счета расчётов и авансов из регистра «Счета учёта расчётов с контрагентами» (#38). 1С через OData
@@ -5685,13 +5623,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Комментарий: comment,
           Товары: rows,
         });
-        return createOrPreview(
-          conn,
-          set,
-          payload,
-          confirm,
-          tradeOnlyNotes({ priceKind, incomeItem, department }),
-        );
+        return createOrPreview(conn, set, payload, confirm, [
+          ...(await inventoryNotes(conn, payload)),
+          ...tradeOnlyNotes({ priceKind, incomeItem, department }),
+        ]);
       }),
   );
 
@@ -5791,7 +5726,10 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Комментарий: comment,
           Товары: rows,
         });
-        return createOrPreview(conn, set, payload, confirm, tradeOnlyNotes({ expenseItem, department }));
+        return createOrPreview(conn, set, payload, confirm, [
+          ...(await inventoryNotes(conn, payload)),
+          ...tradeOnlyNotes({ expenseItem, department }),
+        ]);
       }),
   );
 

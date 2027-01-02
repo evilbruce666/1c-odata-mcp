@@ -32,6 +32,9 @@ const VAT20 = "ba669c11-0000-0000-0000-000000000001";
 const VAT20IN = "ba669c12-0000-0000-0000-000000000001";
 const VATODD = "ba669c99-0000-0000-0000-000000000001";
 const TABLES: Record<string, Record<string, unknown>[]> = {
+  Catalog_ДоговорыКонтрагентов: [
+    { Ref_Key: CONTRACT, Контрагент_Key: CP, Партнер_Key: PARTNER, Организация_Key: ORG },
+  ],
   Catalog_СтавкиНДС: [
     { Ref_Key: VAT20, Description: "20%", ПеречислениеСтавкаНДС: "НДС20" },
     { Ref_Key: VAT20IN, Description: "20/120", ПеречислениеСтавкаНДС: "НДС20_120" },
