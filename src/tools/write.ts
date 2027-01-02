@@ -38,7 +38,7 @@ import {
 } from "./write-core.js";
 import { createUnfAdvanceReport, createUnfInvoice, verifyUnfDocMovements } from "./unf-docs.js";
 import { reportGap } from "../odata/gaps.js";
-import { documentTotal, round2, vatAmount, withVat } from "../odata/money.js";
+import { documentTotal, percentOf, round2, vatAmount, withVat } from "../odata/money.js";
 import { BARCODE_RE, barcodeOwners, barcodeRefusal, writeBarcode } from "./barcode-write.js";
 import { addUnfLine, copyUnfDocument, removeUnfLine, unfEditTarget, updateUnfFields } from "./unf-edit.js";
 import {
@@ -137,6 +137,7 @@ import {
 } from "./unf-sales.js";
 import { tradeNomenclatureSchema } from "../odata/configuration.js";
 import { createBpNomenclature } from "./bp-nomenclature.js";
+import { copiedAmount } from "./money-copy.js";
 import { createTradeNomenclature } from "./trade-nomenclature.js";
 import {
   SERVICES_ACT_IN_TRADE,
@@ -937,11 +938,15 @@ function copiedLineFields(
   const was = gross(row);
   const now = gross({ ...row, ...fields });
   const sum = Number(row["Сумма"] ?? 0);
-  if (!Number.isFinite(now) || (!(was > 0) && sum)) return fields;
+  if (!Number.isFinite(now) || now === was || (!(was > 0) && sum)) return fields;
   const discount = Number(row["СуммаСкидки"] ?? 0);
+  // Расчётную ставку («НДС20_120») коннектор не считает: налог меняется вместе с суммой, а не обнуляется.
+  const vat = Number(row["СуммаНДС"] ?? 0);
+  const keepVat = vat && was > 0 && !("СтавкаНДС" in fields) && !percentOf(row["СтавкаНДС"]);
   return {
     Сумма: round2(was) === sum ? round2(now) : round2((sum * now) / was),
     ...(discount && was > 0 ? { СуммаСкидки: round2((discount * now) / was) } : {}),
+    ...(keepVat ? { СуммаНДС: round2((vat * now) / was) } : {}),
     ...fields,
   };
 }
@@ -1179,11 +1184,11 @@ async function refuseForeignAccount(
   text: { param: string; owner: string; hint: string },
 ): Promise<void> {
   const set = resolveEntity(CATALOGS.bankAccounts, await conn.available());
-  if (!accountRef || !ownerRef || !set) return;
+  if (!plainRef(accountRef) || !ownerRef || !set) return;
   let account: ODataEntity;
   try {
     account = await conn.client.getEntity<ODataEntity>(
-      `${set}(${odataGuid(accountRef)})${buildQuery({ select: ["Ref_Key", "Owner"] })}`,
+      `${set}(${odataGuid(accountRef!)})${buildQuery({ select: ["Ref_Key", "Owner"] })}`,
     );
   } catch (e) {
     if (!(e instanceof ODataError && e.kind === "auth")) throw e;
@@ -1679,6 +1684,9 @@ const MONEY_DOCUMENTS: ReadonlySet<string> = new Set([
   ...WRITE_DOCUMENTS.cashIn,
   ...WRITE_DOCUMENTS.cashOut,
 ]);
+/** Деньги Бухгалтерии: банк, касса и платёжное поручение. */
+const isMoneyDocument = (set: string): boolean =>
+  MONEY_DOCUMENTS.has(set) || (WRITE_DOCUMENTS.paymentOrder as readonly string[]).includes(set);
 const LEVEL_TEXT = {
   договор: "настройки договора",
   контрагент: "настройки контрагента",
@@ -1752,18 +1760,14 @@ function moneyCopyRefusal(
   source: Record<string, unknown>,
   fields: Record<string, unknown> | undefined,
 ): string | undefined {
-  if (
-    !MONEY_DOCUMENTS.has(entitySet) &&
-    !(WRITE_DOCUMENTS.paymentOrder as readonly string[]).includes(entitySet)
-  )
-    return undefined;
+  if (!isMoneyDocument(entitySet)) return undefined;
   const changed = Object.keys(fields ?? {}).filter(
     (k) => MONEY_PARTY_FIELDS.test(k) && plainRef(fields![k]) !== plainRef(source[k]),
   );
   return changed.length
     ? `Копия не создана: ${changed.join(", ")} при копировании денежного документа не меняются — в строках и субконто ` +
         "остался бы прежний договор. Создайте новый документ: create_payment, create_bank_writeoff, create_cash_receipt, " +
-        "create_cash_payment или create_payout_order. Дату и назначение в копии менять можно. Ничего не записано."
+        "create_cash_payment или create_payout_order. Дату, сумму и назначение в копии менять можно. Ничего не записано."
     : undefined;
 }
 const MONEY_PARTY_FIELDS = /^(Контрагент(_Key)?|ДоговорКонтрагента_Key|Организация_Key|Субконто(Дт|Кт)?\d)$/;
@@ -5954,7 +5958,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Копия создаётся НЕПРОВЕДЁННОЙ, с новым номером (1С нумерует сама) и датой (по умолчанию — момент предпросмотра). " +
         "Правки: date — дата; fields — реквизиты шапки техническими именами (как в update_entity); " +
         "lines — правки строк по номеру (напр. количество и содержание). Сумма документа " +
-        "пересчитывается по строкам, если не задана явно в fields. Счета расчётов — как в исходном документе; если в fields сменён договор — по настройке нового договора. В банковских и кассовых документах Бухгалтерии контрагент, договор и организация в копии не меняются — создайте новый документ. Posted, DeletionMark, Ref_Key и DataVersion в fields не задаются: копия всегда непроведённая, со своей ссылкой. По умолчанию dry-run; запись — при confirm=true.",
+        "пересчитывается по строкам, если не задана явно в fields. Счета расчётов — как в исходном документе; если в fields сменён договор — по настройке нового договора. В банковских и кассовых документах Бухгалтерии контрагент, договор и организация в копии не меняются — создайте новый документ; сумма меняется и в строке расшифровки, если она одна. Posted, DeletionMark, Ref_Key и DataVersion в fields не задаются: копия всегда непроведённая, со своей ссылкой. По умолчанию dry-run; запись — при confirm=true.",
       inputSchema: z.object({
         database: databaseField,
         entitySet: z.string().describe("Имя документа, напр. Document_СчетНаОплатуПокупателю"),
@@ -6028,6 +6032,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
         const moneyCopy = moneyCopyRefusal(entitySet, source, fields);
         if (moneyCopy) return fail(moneyCopy);
+        const amount = isMoneyDocument(entitySet) ? copiedAmount(source, fields) : undefined;
+        if (amount && "error" in amount) return fail(amount.error);
         const payload = stripForCopy(source);
         payload["Date"] = await docDate(conn, date);
         payload["Posted"] = false;
@@ -6082,7 +6088,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         if (addedVat && !included)
           payload["СуммаДокумента"] = round2(Number(payload["СуммаДокумента"] ?? 0) + addedVat);
         // Реквизиты шапки применяем последними — явное указание важнее пересчёта.
-        Object.assign(payload, fields ?? {});
+        Object.assign(payload, amount?.fields, fields ?? {});
         const refusedKind = await writeoffKindRefusal(conn, entitySet, payload);
         if (refusedKind) return fail(refusedKind);
         // Копия сохраняет счета расчётов исходного документа (бухгалтер мог поставить их вручную).
@@ -6097,11 +6103,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           entitySet,
           payload,
           confirm,
-          keepSettlement && Object.hasOwn(payload, SETTLE_FIELD)
-            ? [
-                "Счета расчётов — как в исходном документе: при копировании настройка договора не применяется.",
-              ]
-            : undefined,
+          [
+            ...(keepSettlement && Object.hasOwn(payload, SETTLE_FIELD)
+              ? [
+                  "Счета расчётов — как в исходном документе: при копировании настройка договора не применяется.",
+                ]
+              : []),
+            ...(amount?.notes ?? []),
+          ],
           {
             keepSettlement,
             // Контрагент, договор и организация — как в образце: сверять нечего, их принял бухгалтер.

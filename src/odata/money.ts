@@ -6,7 +6,7 @@ export const vatAmount = (sum: number, percent: number, included: boolean): numb
   percent ? round2(included ? (sum * percent) / (100 + percent) : (sum * percent) / 100) : 0;
 
 /** Процент ставки Бухгалтерии («НДС20»); «БезНДС» и «НДС0» — 0, расчётная ставка («НДС20_120») — undefined. */
-const percentOf = (rate: unknown): number | undefined => {
+export const percentOf = (rate: unknown): number | undefined => {
   const text = String(rate ?? "БезНДС");
   if (text === "БезНДС" || text === "") return 0;
   const m = /^НДС(\d+)$/.exec(text);

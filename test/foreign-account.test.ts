@@ -95,6 +95,11 @@ describe("у кого сверка не мешает", () => {
     expect(empty.result.isError, text(empty.result)).toBeFalsy();
   });
 
+  it("нулевая ссылка — счёт не задан, а не «не найден»", async () => {
+    const r = await call("write.money.create_payout_order", { ...payout, counterpartyAccountRef: EMPTY }, {});
+    expect(r.result.isError, text(r.result)).toBeFalsy();
+  });
+
   it("счёт не задан — справочник ради сверки не читается", async () => {
     const { requests } = await call("write.purchase.create_supplier_invoice", invoice, { Owner: OTHER });
     expect(requests.filter((r) => r.resource === ACCOUNTS)).toEqual([]);
