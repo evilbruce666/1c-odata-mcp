@@ -4878,6 +4878,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ДоговорКонтрагента_Key: contractRef,
           СуммаДокумента: amount,
           СтавкаНДС: vatRate,
+          // Сумму налога 1С через OData не считает, как и в строках документов (src/odata/money.ts).
+          СуммаНДС: vatAmount(amount, Number(/^НДС(\d+)$/.exec(vatRate)?.[1] ?? 0), true) || undefined,
           ВидОперации: operationKind,
           ОчередностьПлатежа: priority,
           НазначениеПлатежа: purposeText,
