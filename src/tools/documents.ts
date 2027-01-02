@@ -156,7 +156,7 @@ type SetResult =
   | { set: string; skipped: string };
 
 /** Валюта документа — чтобы не сложить рубли с долларами; в ответ не выходит. */
-const CURRENCY_FIELDS = ["ВалютаДокумента_Key", "Валюта_Key"] as const;
+const CURRENCY_FIELDS = ["ВалютаДокумента_Key", "Валюта_Key", "ВалютаДенежныхСредств_Key"] as const;
 const searchCurrency = new WeakMap<object, string>();
 
 interface SetTotals {
