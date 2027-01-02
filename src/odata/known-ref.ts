@@ -55,6 +55,22 @@ export const REF_KINDS = {
       ...CATALOGS.warehouses,
     ],
   },
+  warehouse: {
+    label: "Склад",
+    sets: [...CATALOGS.warehouses, "Catalog_СтруктурныеЕдиницы"],
+    from: "read.catalog.list_warehouses",
+  },
+  partner: { label: "Партнёр", sets: ["Catalog_Партнеры", ...CATALOGS.counterparties] },
+  department: {
+    label: "Объект-подразделение",
+    sets: [
+      "Catalog_СтруктураПредприятия",
+      "Catalog_ПодразделенияОрганизаций",
+      "Catalog_СтруктурныеЕдиницы",
+      ...CATALOGS.warehouses,
+    ],
+  },
+  item: { label: "Товар", sets: CATALOGS.nomenclature, from: "read.catalog.list_items" },
   /** Ответственный и менеджер: в Рознице и УНФ это сотрудник. */
   user: {
     label: "Пользователь",
@@ -66,30 +82,41 @@ export const REF_KINDS = {
 const EMPTY_REF = /^0{8}-/;
 
 /** Вызывать при пустом результате: объект не нашёлся или справочник не прочитан — пометка, сам ответ остаётся. */
-export async function noteUnknownRef(
+export const noteUnknownRef = (
   conn: Connection,
   kind: keyof typeof REF_KINDS,
   ref: string | undefined,
+): Promise<void> => noteUnknownRefs(conn, kind, ref ? [ref] : []);
+
+export async function noteUnknownRefs(
+  conn: Connection,
+  kind: keyof typeof REF_KINDS,
+  refs: readonly string[],
 ): Promise<void> {
-  if (!ref) return;
-  const key = refGuid(ref);
-  // Пустая ссылка — законный отбор «без договора».
-  if (EMPTY_REF.test(key)) return;
+  // Пустая ссылка — законный отбор «без договора»; названия инструмент уже превратил бы в ссылку или отказал.
+  let left = [...new Set(refs.map((r) => refGuid(r).toLowerCase()))].filter((r) => !EMPTY_REF.test(r));
+  if (!left.length) return;
   const { label, sets, from }: RefKind = REF_KINDS[kind];
   const available = await conn.available();
   const readable = sets.filter((s) => available.has(s));
   let failure: unknown;
   for (const set of readable) {
+    if (!left.length) return;
     try {
-      if ((await readByRefs(conn, set, [key], ["Ref_Key"])).size) return;
+      const found = new Set(
+        [...(await readByRefs(conn, set, left, ["Ref_Key"])).keys()].map((k) => k.toLowerCase()),
+      );
+      left = left.filter((r) => !found.has(r));
     } catch (e) {
       failure ??= e;
     }
   }
+  if (!left.length) return;
   const checked = readable.length > 0 && failure === undefined;
+  const keys = `${left.slice(0, 3).join(", ")}${left.length > 3 ? ` и ещё ${left.length - 3}` : ""}`;
   const state = checked
-    ? `${label.toLowerCase()} ${key} не нашёлся в базе ${conn.cfg.name}`
-    : `не проверено, есть ли в базе ${conn.cfg.name} ${label.toLowerCase()} ${key}`;
+    ? `${label.toLowerCase()} ${keys} не нашёлся в базе ${conn.cfg.name}`
+    : `не проверено, есть ли в базе ${conn.cfg.name} ${label.toLowerCase()} ${keys}`;
   const why =
     failure instanceof Error ? failure.message : checked ? "не найден" : "справочник не опубликован";
   // Новая ошибка, а не исходная: «не найдено» от справочника reportGap счёл бы ответом и промолчал.
@@ -98,4 +125,33 @@ export async function noteUnknownRef(
       (from ? `; проверьте её через ${from}` : ""),
     new Error(why),
   );
+}
+
+/** Отборы отчётов, в которых бывают ссылки. Договор и контрагента большинство инструментов проверяют сами. */
+const FILTERS: Readonly<Record<string, keyof typeof REF_KINDS>> = {
+  warehouses: "warehouse",
+  partners: "partner",
+  partner: "partner",
+  managers: "user",
+  departments: "department",
+  items: "item",
+  contractRef: "contract",
+};
+const GUID = /^\{?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i;
+
+/**
+ * Отчёт пуст, а в отборе была ссылка: есть ли такой объект. Одно место на все инструменты чтения — иначе «продаж не
+ * было» и «такого склада нет» в новом отчёте снова не различались бы.
+ */
+export async function noteEmptyAnswer(
+  connOf: () => Connection,
+  args: Readonly<Record<string, unknown>>,
+  answer: Readonly<Record<string, unknown>> | undefined,
+): Promise<void> {
+  // notFound и missing — инструмент назвал ненайденное сам.
+  if (answer?.["count"] !== 0 || answer["notFound"] || answer["missing"]) return;
+  for (const [name, kind] of Object.entries(FILTERS)) {
+    const refs = [args[name]].flat().filter((v): v is string => typeof v === "string" && GUID.test(v.trim()));
+    if (refs.length) await noteUnknownRefs(connOf(), kind, refs);
+  }
 }

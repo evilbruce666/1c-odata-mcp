@@ -3514,8 +3514,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
     };
     const t = tracked(input);
     const result = await createTradeSales(conn, kind, t.input, a.confirm);
-    // Счета доходов и расходов — параметры Бухгалтерии: о них говорит notInTrade.
-    const unused = t.unused().filter((k) => !/^lines\[\]\.(income|expense)Account$/.test(k));
+    // Счета доходов и расходов — параметры Бухгалтерии: о них говорит notInTrade. Ставку схема подставляет сама, а в
+    // счёте с НДС в цене она на сумму не влияет; что строк товаров в счёте нет, сказано отдельно.
+    const unused = t
+      .unused()
+      .filter((k) => !/^lines\[\]\.(incomeAccount|expenseAccount|vatRate|nomenclatureRef)$/.test(k));
     return withUnusedNote(result, unused, {
       priceIncludesVat: "sumIncludesVat",
       basisSet: "baseDocumentEntity",

@@ -2,6 +2,7 @@ import { LOAN_CONTRACTS } from "../tools/loans.js";
 import { registerExistingBankSettlementTools } from "../tools/existing-bank-settlement.js";
 import { traitsOf, type ToolTraits } from "../tools/traits.js";
 import { collectGaps } from "../odata/gaps.js";
+import { noteEmptyAnswer } from "../odata/known-ref.js";
 import { registerCounterpartyGroupTools } from "../tools/counterparty-groups.js";
 import { registerAssemblyTools } from "../tools/assembly.js";
 import { registerOrganizationWriteTools } from "../tools/organization-write.js";
@@ -1310,7 +1311,16 @@ export function createServer(ctx: ServerContext): McpServer {
     run: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => {
     const handler = async (args: Record<string, unknown>, extra: unknown) => {
-      const { result, gaps } = await collectGaps(() => run(args, extra));
+      const { result, gaps } = await collectGaps(async () => {
+        const answer = await run(args, extra);
+        if (name.startsWith("read.") && !answer.isError)
+          await noteEmptyAnswer(
+            () => ctx.db(typeof args.database === "string" ? args.database : undefined),
+            args,
+            answer.structuredContent as Record<string, unknown> | undefined,
+          );
+        return answer;
+      });
       return withGapNote(result, gaps);
     };
     known.add(name);
