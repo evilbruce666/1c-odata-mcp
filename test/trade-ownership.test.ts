@@ -220,3 +220,19 @@ describe.each(["ut11", "ka26"] as const)("%s: законное проходит"
     },
   );
 });
+
+it("счета головной организации не прочитались — ошибка сервера, а не «счёт не найден»", async () => {
+  const [name, args] = DOCS[0]!;
+  const call = setup("ut11", { account: { Owner_Key: HEAD }, org: { ГоловнаяОрганизация_Key: HEAD } });
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+    const at = decodeURIComponent(String(url));
+    return at.includes("Catalog_БанковскиеСчетаОрганизаций") && at.includes(HEAD)
+      ? new Response("{}", { status: 500 })
+      : inner(url, init);
+  });
+  const r = await call(name, { ...args, orgBankAccount: ACCOUNT });
+  expect(r.error).toBe(true);
+  expect(r.text).toContain("500");
+  expect(r.text).not.toContain("не найден");
+});

@@ -291,8 +291,9 @@ async function orgAccount(
     if (!(e instanceof InputError)) throw e;
     const head = await headOrganization(conn, org);
     if (!head) throw e;
-    const ref = await ownedBy(conn, ORG_BANKS, head, query, label).catch(() => {
-      throw e;
+    const ref = await ownedBy(conn, ORG_BANKS, head, query, label).catch((other: unknown) => {
+      // «Не найден и у головной» — исходный отказ; сбой чтения — сам по себе.
+      throw other instanceof InputError ? e : other;
     });
     notes.push("Банковский счёт — головной организации.");
     return { [field]: ref };
