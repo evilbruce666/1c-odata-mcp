@@ -1145,6 +1145,35 @@ async function purchaseServiceRows(
 }
 
 /**
+ * Банковский счёт по Ref_Key принадлежит другому: отказ до записи. Форма 1С такой выбрать не даёт, а через OData его
+ * записывает — платёж ушёл бы другому получателю. Нет прав на справочник — запись идёт, владелец назван непроверенным.
+ */
+async function refuseForeignAccount(
+  conn: Connection,
+  accountRef: string | undefined,
+  ownerRef: string | undefined,
+  text: { param: string; owner: string; hint: string },
+): Promise<void> {
+  const set = resolveEntity(CATALOGS.bankAccounts, await conn.available());
+  if (!accountRef || !ownerRef || !set) return;
+  let account: ODataEntity;
+  try {
+    account = await conn.client.getEntity<ODataEntity>(
+      `${set}(${odataGuid(accountRef)})${buildQuery({ select: ["Ref_Key", "Owner"] })}`,
+    );
+  } catch (e) {
+    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
+    reportGap(`владелец счёта ${text.param} не проверен: нет доступа к справочнику банковских счетов`, e);
+    return;
+  }
+  const owner = refOrUndefined(account["Owner"])?.toLowerCase();
+  if (owner && owner !== refGuid(ownerRef).toLowerCase())
+    throw new InputError(
+      `Счёт ${text.param} принадлежит не ${text.owner}: ${text.hint}. Ничего не записано.`,
+    );
+}
+
+/**
  * Банковский счёт организации. Приоритет: явный Ref_Key → поиск по названию/номеру →
  * ОСНОВНОЙ счёт организации → первый по алфавиту. Раньше без названия брался
  * произвольный счёт (rows[0] без сортировки) — на счёте и в акте печатались
@@ -1154,9 +1183,19 @@ export async function resolveOrgBankAccount(
   conn: Connection,
   orgKey: string,
   query: string | undefined,
+  /** false — владельца счёта вызывающий сверит сам (счёт-получатель перевода). */
+  checkOwner = true,
 ): Promise<string | undefined> {
   const q = query?.trim();
-  if (q && GUID_RE.test(q)) return q.replace(/[{}]/g, "");
+  if (q && GUID_RE.test(q)) {
+    if (checkOwner)
+      await refuseForeignAccount(conn, q, orgKey, {
+        param: "orgBankAccount",
+        owner: "этой организации",
+        hint: "укажите её счёт (название, номер или Ref_Key) или другую organization",
+      });
+    return q.replace(/[{}]/g, "");
+  }
   if (!q) {
     const main = await mainOrgBankAccount(conn, orgKey);
     if (main) return main;
@@ -1907,7 +1946,7 @@ async function transferTarget(
     throw new InputError(
       "Для перевода укажите orgBankAccount — счёт-отправитель: основной счёт организации не определён. Ничего не записано.",
     );
-  const ref = (await resolveOrgBankAccount(conn, orgKey, a.targetBankAccount))?.toLowerCase();
+  const ref = (await resolveOrgBankAccount(conn, orgKey, a.targetBankAccount, false))?.toLowerCase();
   if (!ref) throw new InputError("Счёт-получатель не найден. Ничего не записано.");
   if (ref === source.toLowerCase())
     throw new InputError("Счёт-получатель совпадает со счётом-отправителем. Ничего не записано.");
@@ -4633,6 +4672,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           "Документ «Счёт на оплату поставщика»",
         );
         const org = await resolveOrg(conn, organization);
+        await refuseForeignAccount(conn, supplierBankAccountRef, counterpartyRef, {
+          param: "supplierBankAccountRef",
+          owner: "этому поставщику",
+          hint: "найдите его счёт в справочнике банковских счетов (read.schema.read_catalog)",
+        });
         const rows = withVat(buildGoodsRows(lines, noAccounts), sumIncludesVat);
         const payload = clean({
           Date: await docDate(conn, date),
@@ -4790,6 +4834,11 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const personInn = acc ? await personInnOf(conn, acc.personRef) : undefined;
         const responsible = await checkResponsible(conn, responsibleRef);
         const org = await resolveOrgOrDefault(conn, organization);
+        await refuseForeignAccount(conn, counterpartyAccountRef, acc?.personRef ?? counterpartyRef, {
+          param: "counterpartyAccountRef",
+          owner: "этому получателю",
+          hint: "найдите его счёт в справочнике банковских счетов (read.schema.read_catalog)",
+        });
         const [resolvedOrgAccount, resolvedCurrency] = await Promise.all([
           // Через общий резолвер: принимает название/номер счёта, а не только Ref_Key.
           resolveOrgBankAccount(conn, org.ref, orgBankAccount),
