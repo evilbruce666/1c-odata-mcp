@@ -1278,7 +1278,7 @@ export function createServer(ctx: ServerContext): McpServer {
     config: Record<string, unknown>,
     cb: (args: Record<string, unknown>, extra: unknown) => Promise<CallToolResult>,
   ) => unknown;
-  // Инструменты записи называют аргументы, которые схема отбросила (src/mcp/ignored-args.ts). Проверка — по итоговой
+  // Инструменты называют аргументы, которые схема отбросила (src/mcp/ignored-args.ts). Проверка — по итоговой
   // схеме, с добавленными обёрткой operationId и responsibleRef.
   keepRawArguments(server);
   const original = (
@@ -1290,7 +1290,9 @@ export function createServer(ctx: ServerContext): McpServer {
       name,
       config,
       // Формат дат и ссылок — до обработчика (src/mcp/input-format.ts); нераспознанные ключи — поверх ответа.
-      name.startsWith("write.") ? reportIgnoredArguments(config.inputSchema, checkInputFormat(name, cb)) : cb,
+      name.startsWith("write.")
+        ? reportIgnoredArguments(config.inputSchema, checkInputFormat(name, cb))
+        : reportIgnoredArguments(config.inputSchema, cb, true),
     );
   /**
    * Порядок обёртки, снаружи внутрь:
@@ -1300,7 +1302,7 @@ export function createServer(ctx: ServerContext): McpServer {
    *  4. защита по конфигурации базы (refuseWriteWithoutAccounting);
    *  5. пометки о неполноте ответа (collectGaps);
    *  6. сам инструмент: guard и обработчик.
-   * У чтения вместо 2–4 — отмена и срок вызова, страницы и предел размера ответа.
+   * У чтения формат не проверяется, а вместо 2–4 — отмена и срок вызова, страницы и предел размера ответа.
    */
   const registerTool = (
     name: string,

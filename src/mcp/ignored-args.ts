@@ -5,8 +5,9 @@ import { fail, renderJson } from "../tools/_shared.js";
 import { logger } from "../logger.js";
 
 /**
- * Нераспознанные аргументы инструментов записи. Схема входа отбрасывает незнакомые ключи молча: модель передала
- * `vat` вместо `vatRate` — ставка не применилась, а документ записан. Отказывать не будем: лишний ключ чаще безвреден,
+ * Нераспознанные аргументы инструментов. Схема входа отбрасывает незнакомые ключи молча: модель передала `vat` вместо
+ * `vatRate` — ставка не применилась, а документ записан; `organisation` вместо `organization` — выручка по всем
+ * организациям вместо одной. Отказывать не будем: лишний ключ чаще безвреден,
  * чем опасен, а отказ ломал бы клиентов, которые передают служебные поля. Вместо этого ответ называет ключи, которые
  * не применены, с похожим известным именем, если оно есть.
  *
@@ -37,7 +38,7 @@ export function keepRawArguments(server: object): boolean {
   if (typeof validate !== "function") {
     if (!warned)
       logger.warn(
-        "MCP SDK без validateToolInput: инструменты записи не будут называть нераспознанные аргументы (src/mcp/ignored-args.ts).",
+        "MCP SDK без validateToolInput: инструменты не будут называть нераспознанные аргументы (src/mcp/ignored-args.ts).",
       );
     warned = true;
     return false;
@@ -130,19 +131,20 @@ const UNKNOWN_UNIT = /\[\]\.unit(?= |$)/;
 const NOTE = "Не распознаны и не применены";
 
 /**
- * Обёртка обработчика записи: незнакомые ключи — в ответ. Успех: поле ignoredArguments и пояснение в
+ * Обёртка обработчика: незнакомые ключи — в ответ. Успех: поле ignoredArguments и пояснение в
  * ignoredArgumentsNote; отказ — строка в конце текста. Без исходных аргументов (прямой вызов обработчика в тестах)
  * — как раньше.
  */
 export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
   schema: unknown,
   handler: (args: A, extra: E) => Promise<CallToolResult>,
+  reading = false,
 ): (args: A, extra: E) => Promise<CallToolResult> {
   if (!(schema instanceof z.ZodType)) return handler;
   return async (args, extra) => {
     const raw = rawArgumentsOf(args);
     const ignored = raw ? unknownArguments(schema, raw) : [];
-    if (ignored.some((path) => UNKNOWN_UNIT.test(path)))
+    if (!reading && ignored.some((path) => UNKNOWN_UNIT.test(path)))
       return fail(
         "unit в строке: этот инструмент единицы не пересчитывает. Уберите unit и укажите количество (и цену) в единице " +
           "хранения номенклатуры. Ничего не записано.",
@@ -162,7 +164,9 @@ export function reportIgnoredArguments<A extends Record<string, unknown>, E>(
       else content.push({ type: "text", text: refusalNote });
       return { ...result, content };
     }
-    const note = `${NOTE}: ${ignored.join(", ")}. Запись идёт без них — проверьте имена по описанию инструмента.`;
+    const note = `${NOTE}: ${ignored.join(", ")}. ${
+      reading ? "Ответ построен без них и может быть шире вопроса" : "Запись идёт без них"
+    } — проверьте имена по описанию инструмента.`;
     const structuredContent = { ...sc, ignoredArguments: ignored, ignoredArgumentsNote: note };
     const rendered = renderJson(sc);
     let replaced = false;

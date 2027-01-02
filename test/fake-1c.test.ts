@@ -1108,11 +1108,11 @@ describe("проводки документа на схеме БП 3.0 — су�
 });
 
 /**
- * Нераспознанные аргументы записи (src/mcp/ignored-args.ts): лишний ключ в корне и в строке не меняет предпросмотр,
+ * Нераспознанные аргументы (src/mcp/ignored-args.ts): лишний ключ в корне и в строке не меняет ответ,
  * а ответ его называет — и при успехе, и при отказе. Вызов — настоящим клиентом: исходные аргументы видит только
  * проверка входа SDK.
  */
-describe("инструменты записи называют нераспознанные аргументы", () => {
+describe("инструменты называют нераспознанные аргументы", () => {
   const viaClient = async (name: string, args: Record<string, unknown>) => {
     const fake = fake1C({ READ_ONLY: "true" }, TOOL_SCHEMA[name] ? { schema: TOOL_SCHEMA[name] } : {});
     const [a, b] = InMemoryTransport.createLinkedPair();
@@ -1143,13 +1143,12 @@ describe("инструменты записи называют нераспоз�
         .replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, "<uuid>")
         // Дата документа по умолчанию — «сейчас» до секунды: два вызова могут попасть в разные секунды.
         .replace(/T\d\d:\d\d:\d\d/g, "T<время>")
+        .replace(/"(elapsedMs|ms)":\d+/g, '"$1":0')
         // В читаемом виде предпросмотра — до минуты: «2026-12-16 17:06».
         .replace(/\d{4}-\d\d-\d\d \d\d:\d\d/g, "<дата и время>")
     );
   };
-  const writes = manifest.tools.filter((t) => t.name.startsWith("write."));
-
-  it.each(writes.map((t) => [t.name, t] as const))("%s", async (name, tool) => {
+  it.each(manifest.tools.map((t) => [t.name, t] as const))("%s", async (name, tool) => {
     const args = argsFor(tool);
     const extra: Record<string, unknown> = { ...args, zzLishniy: 1 };
     const arrays = Object.entries(args).filter(

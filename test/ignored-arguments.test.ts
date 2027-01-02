@@ -7,7 +7,7 @@ import { keepRawArguments, reportIgnoredArguments, unknownArguments } from "../s
 import { fake1C } from "./helpers/fake-1c.js";
 
 /**
- * Нераспознанные аргументы записи: схема их отбрасывает, ответ называет. Проверка на всех инструментах записи — в
+ * Нераспознанные аргументы: схема их отбрасывает, ответ называет. Проверка на всех инструментах — в
  * test/fake-1c.test.ts; здесь — разбор схемы, подсказка имени, отказ, подтверждение и чтение.
  */
 
@@ -108,10 +108,23 @@ describe("ответ инструмента записи", () => {
     expect(text).toMatch(/\nНе распознаны и не применены/);
   });
 
-  it("чтение не трогается", async () => {
+  it("чтение: опечатка в отборе названа — иначе ответ по всем организациям сошёл бы за ответ по одной", async () => {
     const fake = fake1C();
-    const { r } = await call(fake, "read.counterparty.find_counterparty", { query: "Ромашка", zz: 1 });
-    expect(r.structuredContent).not.toHaveProperty("ignoredArguments");
+    const args = { from: "2026-01-01", to: "2026-01-31" };
+    const { r, text } = await call(fake, "read.analytics.get_sales", { ...args, organisation: "Ромашка" });
+    expect(r.isError, text).toBeFalsy();
+    expect(r.structuredContent).toMatchObject({
+      ignoredArguments: ["organisation (возможно, organization)"],
+    });
+    expect(text).toContain("может быть шире вопроса");
+    expect(text).not.toContain("Запись идёт");
+    const clean = await call(fake, "read.analytics.get_sales", args);
+    expect(clean.r.structuredContent).not.toHaveProperty("ignoredArguments");
+  });
+
+  it("инструмент без параметров тоже называет лишний", async () => {
+    const { r } = await call(fake1C(), "read.system.list_databases", { zz: 1 });
+    expect(r.structuredContent).toMatchObject({ ignoredArguments: ["zz"] });
   });
 });
 
