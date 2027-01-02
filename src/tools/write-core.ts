@@ -3,7 +3,7 @@ import { currentWriteOperationId } from "../odata/write-operation-context.js";
 import { resolveOrgOrDefault } from "../odata/orgs.js";
 import { type ODataEntity } from "../types/odata.js";
 import { InputError } from "../errors.js";
-import { and, cmp, odataGuid, odataString, contains, buildQuery } from "../odata/query.js";
+import { and, cmp, odataGuid, odataString, contains, buildQuery, refGuid } from "../odata/query.js";
 import { fetchAll } from "../odata/pagination.js";
 import { resolveEntity, CATALOGS, WRITE_DOCUMENTS } from "../config/mapping.js";
 import { requireEntity } from "../odata/publication.js";
@@ -606,6 +606,40 @@ export function replayNote(created: ODataEntity): Record<string, unknown> {
   return {};
 }
 
+/** Типы ссылок в «Поле_Type» составного поля; перечисления и примитивы туда не входят. */
+const REF_TYPE_RE = /^StandardODATA\.(Catalog|Document|ChartOf[A-Za-z]+|BusinessProcess|Task|ExchangePlan)_/;
+
+/**
+ * Название вместо Ref_Key («Ручка» в nomenclatureRef) — отказ уже в предпросмотре: иначе он показывал бы документ,
+ * который не записать. Ссылочные поля — по типам схемы, у составного поля — по соседнему «Поле_Type».
+ */
+async function refuseNotRefs(
+  conn: Connection,
+  entitySet: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const { entities } = await conn.getMetadata();
+  const check = (set: string, row: Record<string, unknown>, where: string) => {
+    const types = new Map(entities.get(set)?.properties.map((p) => [p.name, p.type]));
+    for (const [field, value] of Object.entries(row)) {
+      if (Array.isArray(value)) {
+        value.forEach((r: unknown, i) => {
+          if (r && typeof r === "object")
+            check(`${set}_${field}`, r as Record<string, unknown>, `${field}, строка ${i + 1}: `);
+        });
+        continue;
+      }
+      if (typeof value !== "string" || !value || GUID_RE.test(value.trim())) continue;
+      if (types.get(field) === "Edm.Guid" || REF_TYPE_RE.test(String(row[`${field}_Type`] ?? "")))
+        throw new InputError(
+          `${where}${field.replace(/_Key$/, "")} — «${value}», а нужен Ref_Key (GUID); найдите его инструментом ` +
+            "чтения (find_counterparty, list_items…). Ничего не записано.",
+        );
+    }
+  };
+  check(entitySet, payload, "");
+}
+
 export async function createCore(
   conn: Connection,
   entitySet: string,
@@ -632,6 +666,7 @@ export async function createCore(
     payload = { ...payload, [field]: responsible };
   }
   payload = await withOperationMarker(conn, entitySet, payload);
+  await refuseNotRefs(conn, entitySet, payload);
   if (await erpBase(conn)) allNotes.push(ERP_NOTE);
   else if (entitySet.startsWith("Document_") && (await familyOf(conn)) === "unknown")
     allNotes.push(UNKNOWN_BASE_NOTE);
@@ -813,7 +848,8 @@ export async function patchOrPreview(
   confirm: boolean,
   notes?: string[],
 ) {
-  const guid = ref.replace(/[{}']/g, "");
+  const guid = refGuid(ref);
+  await refuseNotRefs(conn, entitySet, fields);
   const extra = notes?.length ? { notes } : {};
   // Проверка не зависит от состояния документа — одинаково в предпросмотре и при подтверждении.
   const refusal = bankSettlementPatchRefusal(entitySet, fields);
