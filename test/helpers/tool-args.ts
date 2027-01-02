@@ -380,3 +380,52 @@ export const TRADE_CASES: Record<string, Record<string, unknown>> = {
   "write.counterparty.create_counterparty": { name: "Тест", partnerRef: id, legalType: "ЮридическоеЛицо" },
   "write.catalog.create_nomenclature": { name: "Тест", kind: id, vatRate: id },
 };
+
+/** Розница: склад обязателен, договор — по роли контрагента, ставки и тип номенклатуры — из справочников. */
+const retailParty = { counterpartyRef: id, contractRef: id, warehouse: id, lines: [line] };
+export const RETAIL_CASES: Record<string, Record<string, unknown>> = {
+  "write.sales.create_invoice": { counterpartyRef: id, contractRef: id, lines: [line] },
+  "write.sales.create_shipment": retailParty,
+  "write.sales.create_customer_order": retailParty,
+  "write.purchase.create_purchase": retailParty,
+  "write.purchase.create_supplier_invoice": { counterpartyRef: id, contractRef: id, lines: [line] },
+  "write.purchase.create_supplier_order": retailParty,
+  "write.warehouse.create_return_from_customer": retailParty,
+  "write.warehouse.create_return_to_supplier": retailParty,
+  "write.warehouse.create_surplus": { warehouse: id, lines: [stockLine] },
+  "write.warehouse.create_writeoff": { warehouse: id, lines: [stockLine] },
+};
+const RETAIL_RATES: Array<[string, number]> = [
+  ["БезНДС", 0],
+  ["Нулевая", 0],
+  ["Пониженная", 10],
+  ["Общая", 20],
+  ["Общая", 22],
+];
+export const retailData =
+  (tool: string) =>
+  (q: { base: string; fn?: string }): Record<string, unknown>[] | undefined => {
+    if (q.fn) return undefined;
+    if (q.base === "Catalog_СтавкиНДС")
+      return RETAIL_RATES.map(([kind, rate], i) => ({
+        Ref_Key: `44444444-0000-4000-8000-00000000000${i}`,
+        Description: `${kind} ${rate}`,
+        ВидСтавкиНДС: kind,
+        Ставка: rate,
+      }));
+    if (q.base === "Catalog_Номенклатура")
+      return [
+        { Ref_Key: id, Description: "Товар", IsFolder: false, DeletionMark: false, ТипНоменклатуры: "Запас" },
+      ];
+    if (q.base === "Catalog_ДоговорыКонтрагентов")
+      return [
+        {
+          Ref_Key: id,
+          Description: "Договор",
+          ВидДоговора: /purchase|to_supplier/.test(tool) ? "СПоставщиком" : "СПокупателем",
+          Организация_Key: id,
+          Недействителен: false,
+        },
+      ];
+    return undefined;
+  };

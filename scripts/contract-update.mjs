@@ -33,6 +33,8 @@ writeFileSync(
   join(root, "test/fixtures/api-contract/release.json"),
   JSON.stringify({ version, tools, prompts }),
 );
+// Задуманные отличия описаны относительно прежнего выпуска: с новым эталоном список начинается заново.
+writeFileSync(join(root, "test/fixtures/release-diff.json"), "[]\n");
 process.stdout.write(
   `Эталон API — версия ${version}: инструментов ${tools.length}, сценариев ${prompts.length}.\n`,
 );

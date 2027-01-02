@@ -52,6 +52,7 @@
     "test:live:ut": "npm run build && node --env-file=.env dist/scripts/live-trade-write.js",
     "package:check": "node scripts/package-check.mjs",
     "compat": "node scripts/compat.mjs",
+    "compare:release": "node scripts/compare-release.mjs",
     "contract:update": "node scripts/contract-update.mjs"
   },
   "keywords": [

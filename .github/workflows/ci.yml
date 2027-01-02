@@ -37,6 +37,21 @@ jobs:
       # Пакет, каким его получит пользователь: состав архива, установка и запуск по stdio и HTTP.
       - run: npm run package:check
 
+  # Одни и те же вызовы кодом последнего выпуска и этим: то, что работало, не должно молча сломаться (docs/TESTING.md).
+  compare-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Код выпуска берётся из его тега.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run compare:release
+
   # Хранилище паролей у каждой системы своё: DPAPI и связка ключей проверяются на настоящих Windows и macOS.
   passwords:
     runs-on: ${{ matrix.os }}
