@@ -266,6 +266,30 @@ describe("get_deals", () => {
     expect(sc["ordersAmount"]).toBe(700);
   });
 
+  it("заказы в разных валютах не складываются: итог в рублях, валюта — у каждого заказа", async () => {
+    const t = setup();
+    const [RUB, USD] = [g("7", 1), g("7", 2)];
+    t.db["Catalog_Валюты"] = [
+      { Ref_Key: RUB, Description: "RUB", Code: "643" },
+      { Ref_Key: USD, Description: "USD", Code: "840" },
+    ];
+    const orders = t.db["Document_ЗаказКлиента"]!;
+    orders[0]!["Валюта_Key"] = RUB;
+    orders.push({ ...orders[0]!, Ref_Key: g("9", 3), Number: "3", СуммаДокумента: 30, Валюта_Key: USD });
+    const { sc } = await t.call(GET, { customerRef: CP, status: "all" });
+    expect(sc).toMatchObject({
+      ordersAmount: 700,
+      otherCurrencies: [{ currency: "USD", documents: 1, amount: 30 }],
+    });
+    expect((sc["orders"] as Row[]).map((o) => [o["number"], o["currency"]])).toEqual(
+      expect.arrayContaining([
+        ["1", "RUB"],
+        ["3", "USD"],
+      ]),
+    );
+    expect(sc["note"]).toContain("Итоги — в валюте RUB");
+  });
+
   it("одна сделка: история по порядку этапов, что впереди, свои заказы", async () => {
     const { sc } = await setup().call(GET, { dealRef: DEAL });
     expect(sc["history"]).toEqual([

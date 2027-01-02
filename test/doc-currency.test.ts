@@ -97,7 +97,8 @@ describe.each(["bp30", "ut11", "ka26", "rtl30"] as const)("%s", (schema) => {
     const one = await report(schema, name, set, [rub, doc(schema, 13, 1, RUB)]);
     expect(one.sc[field]).toBe(100_001);
     expect(one.sc).not.toHaveProperty("otherCurrencies");
-    expect(one.currencies, "валюта одна — справочник не читается").toBe(0);
+    expect(one.currencies, "одна валюта — одно чтение справочника").toBeLessThanOrEqual(1);
+    expect(String(one.sc["note"] ?? "")).not.toContain("Итоги — в валюте");
   });
 });
 
@@ -110,6 +111,36 @@ it("основная — рубль, даже если долларовых до
   ];
   const { sc } = await report("bp30", "read.analytics.get_cashflow", SETS.bp30.bank, docs);
   expect(sc).toMatchObject({ inflow: 8, otherCurrencies: [{ currency: "USD", documents: 2, inflow: 30 }] });
+});
+
+describe("одна чужая валюта", () => {
+  const NONE = "00000000-0000-0000-0000-000000000000";
+  const ask = (docs: unknown[]) =>
+    report("bp30", "read.analytics.get_cashflow", SETS.bp30.bank, docs).then((r) => r.sc);
+
+  it("документы без валюты рядом с долларами — рубли: не складываются", async () => {
+    const sc = await ask([doc("bp30", 1, 100_000, NONE), doc("bp30", 2, 500, USD), doc("bp30", 3, 1, USD)]);
+    expect(sc).toMatchObject({
+      inflow: 100_000,
+      otherCurrencies: [{ currency: "USD", documents: 2, inflow: 501 }],
+    });
+    expect(sc["note"]).toContain("Итоги — в валюте учёта");
+  });
+
+  it("все документы в долларах: итог назван долларовым", async () => {
+    const sc = await ask([doc("bp30", 1, 500, USD), doc("bp30", 2, 1, USD)]);
+    expect(sc["inflow"]).toBe(501);
+    expect(sc).not.toHaveProperty("otherCurrencies");
+    expect(sc["note"]).toContain("Итоги — в валюте USD");
+  });
+
+  it("все без валюты или в рублях с пустыми — ответ прежний", async () => {
+    for (const docs of [[doc("bp30", 1, 5, NONE)], [doc("bp30", 1, 5, NONE), doc("bp30", 2, 6, RUB)]]) {
+      const sc = await ask(docs);
+      expect(sc["inflow"]).toBe(docs.length === 1 ? 5 : 11);
+      expect(String(sc["note"] ?? "")).not.toContain("Итоги — в валюте");
+    }
+  });
 });
 
 it("история сделки: валюта — у каждого события, итоги — в рублях", async () => {

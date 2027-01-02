@@ -1,3 +1,4 @@
+import { currencyField, currencySplit } from "../odata/doc-currency.js";
 import { noteUnknownRef } from "../odata/known-ref.js";
 import { outcomeUnknown } from "./write-core.js";
 import { traits } from "./traits.js";
@@ -396,11 +397,21 @@ async function customerOrders(conn: Connection, filter: string, notes: string[])
     notes.push("Заказы не показаны: «Заказ клиента» не опубликован или в нём нет сделки.");
     return {};
   }
+  const currency = currencyField(new Set(fields.map((p) => p.name)));
   const { rows, truncated } = await fetchAll<ODataEntity>(
     conn.client,
     ORDERS,
     {
-      select: ["Ref_Key", "Number", "Date", "Posted", "СуммаДокумента", "Статус", "Сделка_Key"],
+      select: [
+        "Ref_Key",
+        "Number",
+        "Date",
+        "Posted",
+        "СуммаДокумента",
+        "Статус",
+        "Сделка_Key",
+        ...(currency ? [currency] : []),
+      ],
       filter: and("DeletionMark eq false", filter),
       orderby: "Date desc",
     },
@@ -408,11 +419,18 @@ async function customerOrders(conn: Connection, filter: string, notes: string[])
     MAX_ORDERS,
   );
   if (truncated) notes.push(`Показаны последние ${MAX_ORDERS} заказов, итог — только по ним.`);
+  const currencyOf = (r: ODataEntity) => (currency ? r[currency] : undefined);
+  const split = await currencySplit(conn, rows.map(currencyOf));
+  let total = 0;
+  for (const r of rows) {
+    const cents = Math.round(num(r["СуммаДокумента"]) * 100);
+    if (r["Posted"] === true && split.main(currencyOf(r), { cents, isIn: true })) total += cents;
+  }
+  const mixed = split.note();
+  if (mixed) notes.push(mixed);
   return {
-    ordersAmount:
-      Math.round(
-        rows.filter((r) => r["Posted"] === true).reduce((t, r) => t + num(r["СуммаДокумента"]), 0) * 100,
-      ) / 100,
+    ordersAmount: total / 100,
+    ...split.extra(true),
     orders: rows.map((r) => ({
       ref: String(r["Ref_Key"]),
       number: String(r["Number"] ?? "").trim(),
@@ -420,6 +438,7 @@ async function customerOrders(conn: Connection, filter: string, notes: string[])
       posted: r["Posted"] === true,
       status: String(r["Статус"] ?? ""),
       amount: num(r["СуммаДокумента"]),
+      ...(split.label(currencyOf(r)) ? { currency: split.label(currencyOf(r)) } : {}),
       ...(key(r["Сделка_Key"]) ? { dealRef: key(r["Сделка_Key"]) } : {}),
     })),
   };

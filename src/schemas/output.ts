@@ -1220,6 +1220,9 @@ export const dealsResultSchema = z
     nextStages: z.array(z.object({ ref: z.string(), name: z.string() })).optional(),
     files: z.array(z.object({ name: z.string(), date: z.string().optional() })).optional(),
     ordersAmount: z.number().optional(),
+    otherCurrencies: z
+      .array(z.object({ currency: z.string(), documents: z.number(), amount: z.number() }))
+      .optional(),
     orders: z
       .array(
         z.object({
@@ -1229,6 +1232,7 @@ export const dealsResultSchema = z
           posted: z.boolean(),
           status: z.string(),
           amount: z.number(),
+          currency: z.string().optional(),
           dealRef: z.string().optional(),
         }),
       )
