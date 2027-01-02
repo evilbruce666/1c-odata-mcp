@@ -458,6 +458,16 @@ export function buildInvoiceRows(lines: GoodsLine[]): Array<Record<string, unkno
   );
 }
 
+/** Параметры Управления торговлей, которые документ Бухгалтерии не применяет: заметкой, а не молча. */
+function tradeOnlyNotes(given: Record<string, unknown>): string[] {
+  const unused = Object.keys(given).filter((k) => given[k] !== undefined);
+  return unused.length
+    ? [
+        `Не применены: ${unused.join(", ")} — это параметры Управления торговлей, в Бухгалтерии их некуда записать.`,
+      ]
+    : [];
+}
+
 /** Строит и создаёт/предпросматривает товарный документ (поступление/реализация). */
 async function createGoodsDoc(
   conn: Connection,
@@ -474,6 +484,7 @@ async function createGoodsDoc(
     bankAccountKey?: string | undefined; // БанковскийСчетОрганизации_Key (есть у реализации)
     lineAccountsFor: LineAccountsFor; // счета строки
     invoiceKey?: string | undefined; // счёт покупателю, по которому реализация (Бухгалтерия)
+    notes: string[];
   },
   confirm: boolean,
 ) {
@@ -491,7 +502,7 @@ async function createGoodsDoc(
     СуммаДокумента: documentTotal(rows, p.sumIncludesVat),
     Товары: rows,
   });
-  return createOrPreview(conn, entitySet, withInvoiceLink(payload, p.invoiceKey), confirm);
+  return createOrPreview(conn, entitySet, withInvoiceLink(payload, p.invoiceKey), confirm, p.notes);
 }
 
 /**
@@ -507,6 +518,7 @@ async function createServicesPurchase(
     warehouse?: string | undefined;
     date?: string | undefined;
     sumIncludesVat: boolean;
+    notes: string[];
     services: Array<{
       nomenclatureRef: string;
       quantity: number;
@@ -565,7 +577,7 @@ async function createServicesPurchase(
     СуммаДокумента: documentTotal(rows, p.sumIncludesVat),
     Услуги: rows,
   });
-  return createOrPreview(conn, set, payload, p.confirm);
+  return createOrPreview(conn, set, payload, p.confirm, p.notes);
 }
 
 /**
@@ -3275,7 +3287,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           ДолжностьРуководителяКонтрагента: headPosition,
           ...(foreign !== undefined ? { Валютный: foreign } : {}),
         });
-        return createOrPreview(conn, set, payload, confirm);
+        return createOrPreview(conn, set, payload, confirm, tradeOnlyNotes({ settlementOrder }));
       }),
   );
 
@@ -4157,6 +4169,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             warehouse,
             date,
             sumIncludesVat,
+            notes: tradeOnlyNotes({ operationKind: ut.operationKind }),
             services,
             confirm,
           });
@@ -4260,6 +4273,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             lineAccountsFor: bpExtras.size
               ? (l) => ({ ...lineAccountsFor(l), ...(bpExtras.get(l) ?? {}) })
               : lineAccountsFor,
+            notes: tradeOnlyNotes({ operationKind: ut.operationKind }),
           },
           confirm,
         );
@@ -5050,6 +5064,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
             bankAccountKey: bank,
             lineAccountsFor,
             invoiceKey: await invoiceLinkOf(conn, set, invoiceRef, org.key, counterpartyRef),
+            notes: tradeOnlyNotes({ operationKind: ut.operationKind }),
           },
           confirm,
         );
@@ -5382,7 +5397,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СуммаДокумента: documentTotal(rows, included),
           Товары: rows,
         });
-        return createOrPreview(conn, set, payload, confirm);
+        return createOrPreview(
+          conn,
+          set,
+          payload,
+          confirm,
+          tradeOnlyNotes({ operationKind: ut.operationKind }),
+        );
       }),
   );
 
@@ -5459,7 +5480,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СуммаДокумента: documentTotal(rows, included),
           Товары: rows,
         });
-        return createOrPreview(conn, set, payload, confirm);
+        return createOrPreview(
+          conn,
+          set,
+          payload,
+          confirm,
+          tradeOnlyNotes({ operationKind: ut.operationKind }),
+        );
       }),
   );
 
@@ -5658,7 +5685,13 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Комментарий: comment,
           Товары: rows,
         });
-        return createOrPreview(conn, set, payload, confirm);
+        return createOrPreview(
+          conn,
+          set,
+          payload,
+          confirm,
+          tradeOnlyNotes({ priceKind, incomeItem, department }),
+        );
       }),
   );
 
@@ -5758,7 +5791,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           Комментарий: comment,
           Товары: rows,
         });
-        return createOrPreview(conn, set, payload, confirm);
+        return createOrPreview(conn, set, payload, confirm, tradeOnlyNotes({ expenseItem, department }));
       }),
   );
 
@@ -6477,7 +6510,14 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           СуммаДокумента: documentTotal(rows, sumIncludesVat),
           Услуги: rows,
         });
-        return createOrPreview(conn, set, payload, confirm);
+        const seriesRef = lines.find((l) => l.seriesRef)?.seriesRef;
+        return createOrPreview(
+          conn,
+          set,
+          payload,
+          confirm,
+          tradeOnlyNotes({ "lines[].seriesRef": seriesRef }),
+        );
       }),
   );
 
