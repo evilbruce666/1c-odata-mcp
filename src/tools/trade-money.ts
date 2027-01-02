@@ -272,7 +272,7 @@ export async function ownedBy(
       `${label}: у организации ${rows.length ? `их несколько (${rows.map((r) => `«${r["Description"]}»`).join(", ")})` : "нет ни одного"} — укажите. Ничего не записано.`,
     );
   }
-  const q = query.trim();
+  const q = query.trim().replace(/^\{(.*)\}$/, "$1");
   const hit = rows.filter((r) =>
     GUID.test(q)
       ? String(r["Ref_Key"]).toLowerCase() === refGuid(q).toLowerCase()
@@ -398,7 +398,12 @@ export async function createTradeMoney(
     refuse(
       "Укажите cashflowItem — статью движения денежных средств (название, код или Ref_Key); коннектор её не угадывает.",
     );
-  if (kind === "bankIn" && input.operationKind === "ПоступлениеОплатыПоПлатежнойКарте" && !cf)
+  const byCard = input.operationKind === "ПоступлениеОплатыПоПлатежнойКарте";
+  if (cf && spec.noRows && kind !== "request" && !byCard)
+    notes.push(
+      "Не применены: cashflowItem — у перемещения денег статьи в документе нет, 1С берёт её из настройки.",
+    );
+  if (kind === "bankIn" && byCard && !cf)
     refuse("Оплата картой: укажите cashflowItem — статью движения денежных средств.");
   const row: Record<string, unknown> = {
     LineNumber: 1,
@@ -460,7 +465,12 @@ export async function createTradeMoney(
     } else if (partner) head["Партнер_Key"] = partner;
     if (input.contractRef) {
       notes.push(
-        ...(await checkContract(conn, { contract: input.contractRef, counterparty: cp, organization: org })),
+        ...(await checkContract(conn, {
+          contract: input.contractRef,
+          counterparty: cp,
+          partner,
+          organization: org,
+        })),
       );
       head["Договор"] = refGuid(input.contractRef);
       head["Договор_Type"] = "StandardODATA.Catalog_ДоговорыКонтрагентов";

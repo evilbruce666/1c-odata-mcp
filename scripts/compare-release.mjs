@@ -84,9 +84,18 @@ function diff(before, after, path = "") {
   return [{ kind: "изменилось", at: path, detail: change(before, after) }];
 }
 
+/** Меньше — прогон ничего не доказывает: сломались аргументы или поддельная 1С. Сейчас отвечают около 550 вызовов. */
+const MIN_ANSWERED = 400;
+
 const before = answers(oldTree(), "old");
 const after = answers(root, "new");
 rmSync(work, { recursive: true, force: true });
+
+const answered = Object.values(before).filter((a) => !a.error).length;
+if (answered < MIN_ANSWERED) {
+  process.stderr.write(`Сравнивать нечего: код ${base} ответил на ${answered} вызовов из ${Object.keys(before).length}.\n`);
+  process.exit(2);
+}
 
 const expected = read("test/fixtures/release-diff.json");
 const used = new Set();
@@ -115,7 +124,7 @@ for (const [call, was] of Object.entries(before)) {
   }
 }
 
-out(`Сравнение с ${base}: вызовов ${Object.keys(before).length}, из них с ответом ${Object.values(before).filter((a) => !a.error).length}.`);
+out(`Сравнение с ${base}: вызовов ${Object.keys(before).length}, из них с ответом ${answered}; остальные не сравнивались.`);
 out(`Задуманных отличий: ${used.size} из ${expected.length} описанных; добавлено в ответах: ${added.length}.`);
 if (process.argv.includes("--all")) for (const line of added) out(`  + ${line}`);
 const stale = expected.filter((_, n) => !used.has(n));

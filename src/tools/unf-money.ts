@@ -1,3 +1,4 @@
+import { refuseForeignContract } from "./ownership.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -133,6 +134,7 @@ export async function createUnfMoney(
       select: ["Ref_Key", "Description", "ВидДоговора", "Организация_Key", "Недействителен"],
     })}`,
   );
+  const notes: string[] = [];
   let contract: string;
   if (input.contractRef) {
     const c = contracts.find((r) => String(r["Ref_Key"]).toLowerCase() === guid(input.contractRef!));
@@ -141,8 +143,7 @@ export async function createUnfMoney(
       return fail(
         `Договор «${String(c["Description"])}» — вида ${String(c["ВидДоговора"])}, нужен ${op.contract}. Ничего не записано.`,
       );
-    if (![org, EMPTY_REF].includes(String(c["Организация_Key"] ?? EMPTY_REF).toLowerCase()))
-      return fail(`Договор «${String(c["Description"])}» — другой организации. Ничего не записано.`);
+    notes.push(...(await refuseForeignContract(conn, { organization: org }, c)));
     contract = String(c["Ref_Key"]);
   } else {
     const fit = contracts.filter(
@@ -161,7 +162,6 @@ export async function createUnfMoney(
   }
 
   // Документ расчётов: накладная того же контрагента и договора, проведённая.
-  const notes: string[] = [];
   let doc: Record<string, unknown> = { ПризнакАванса: true };
   if (input.settlementDocRef) {
     const ref = guid(input.settlementDocRef);

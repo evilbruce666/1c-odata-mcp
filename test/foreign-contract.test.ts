@@ -103,7 +103,7 @@ describe("договор чужого контрагента или органи
   it.each(WITHOUT_ACCOUNTS)("%s: нет прав на договоры — заметка, а не отказ", async (name, args) => {
     const denied = await run(name, args, { Owner_Key: OTHER }, 403);
     expect(denied.r.isError, denied.text).toBeFalsy();
-    expect(denied.text).toContain("Владелец договора не проверен: нет доступа к справочнику договоров.");
+    expect(denied.text).toContain("Договор: владелец не проверен — нет прав на чтение.");
 
     const missing = await run(name, args, {}, 404);
     expect(missing.r.isError, missing.text).toBe(true);
@@ -235,7 +235,7 @@ describe("договор сверяется и там, где счёт расч�
   it("справочник договоров не опубликован — документ создаётся, заметка это называет", async () => {
     const r = await bp({}, { hidden: ["Catalog_ДоговорыКонтрагентов"] })("write.sales.create_invoice", head);
     expect(r.error, r.text).toBe(false);
-    expect(r.text).toContain("справочник договоров не опубликован");
+    expect(r.text).toContain("Договор: владелец не проверен — объект не опубликован");
   });
 
   it.each(["write.sales.create_shipment", "write.sales.create_invoice"])(
@@ -310,7 +310,7 @@ describe("копия денежного документа: стороны не 
 it("справочник договоров не опубликован: заметка и у документа со счетами расчётов", async () => {
   const r = await bp({}, { hidden: ["Catalog_ДоговорыКонтрагентов"] })("write.sales.create_shipment", head);
   expect(r.error, r.text).toBe(false);
-  expect(r.text).toContain("справочник договоров не опубликован");
+  expect(r.text).toContain("Договор: владелец не проверен — объект не опубликован");
 });
 
 it("филиал: счёт головной организации допустим, посторонней — отказ", async () => {

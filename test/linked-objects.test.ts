@@ -12,6 +12,7 @@ import { argsFor, manifest, TRADE_CASES } from "./helpers/tool-args.js";
  * Раньше у всех объектов подделки была одна ссылка: владелец совпадал всегда, и чужой договор тесты увидеть не могли.
  */
 const ANY_OWNER: Record<string, string> = {
+  agreementRef: "предупреждение, а не отказ: 1С такое проводит (trade-ownership.test.ts)",
   seriesRef: "серия — характеристика товара, владельца-контрагента у неё нет",
   characteristicRef: "проверяется по товару: test/characteristic",
   baseDocumentRef: "организация, контрагент и договор берутся из самого основания",

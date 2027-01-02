@@ -482,9 +482,7 @@ async function inventoryNotes(conn: Connection, payload: Record<string, unknown>
   const ref = plainRef(payload["ИнвентаризацияТоваровНаСкладе_Key"]);
   const set = "Document_ИнвентаризацияТоваровНаСкладе";
   if (!ref) return [];
-  return (await conn.available()).has(set)
-    ? checkBasis(conn, set, ref, payload, "inventoryRef")
-    : ["Инвентаризация inventoryRef не проверена: документ не опубликован в OData."];
+  return checkBasis(conn, set, ref, payload, "inventoryRef");
 }
 
 /** Строит и создаёт/предпросматривает товарный документ (поступление/реализация). */

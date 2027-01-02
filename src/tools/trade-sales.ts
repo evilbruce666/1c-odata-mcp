@@ -15,7 +15,7 @@ import { dealForDocument } from "./deals.js";
 import { deliveryHead, orderDeliveryNote, type DeliveryInput } from "./delivery.js";
 import { createCore, docDate, resolveCatalogItem, resolveOrgRef } from "./write-core.js";
 import { partnerOf } from "./trade-counterparty.js";
-import { checkAgreement, checkBasis, checkContract } from "./ownership.js";
+import { checkAgreement, checkBasis, checkContract, headOrganization, NotFoundHere } from "./ownership.js";
 import {
   CHARACTERISTICS_SET,
   characteristicField,
@@ -268,6 +268,38 @@ const AGREEMENTS: Record<"client" | "supplier", string> = {
 };
 
 /**
+ * Банковский счёт организации или её головной — как в Бухгалтерии. Справочник счетов недоступен — документ создаётся без
+ * счёта, заметка это говорит: счёт в документе необязателен.
+ */
+async function orgAccount(
+  conn: Connection,
+  org: string,
+  query: string,
+  field: string,
+  notes: string[],
+): Promise<Record<string, string>> {
+  const label = "Банковский счёт организации";
+  const skipped = (why: string) => {
+    notes.push(`Счёт orgBankAccount не записан: ${why}. Укажите его в документе в 1С.`);
+    return {};
+  };
+  if (!(await conn.available()).has(ORG_BANKS)) return skipped(`${ORG_BANKS} не опубликован в OData`);
+  try {
+    return { [field]: await ownedBy(conn, ORG_BANKS, org, query, label) };
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "auth") return skipped("нет прав на счета организаций");
+    if (!(e instanceof InputError)) throw e;
+    const head = await headOrganization(conn, org);
+    if (!head) throw e;
+    const ref = await ownedBy(conn, ORG_BANKS, head, query, label).catch(() => {
+      throw e;
+    });
+    notes.push("Банковский счёт — головной организации.");
+    return { [field]: ref };
+  }
+}
+
+/**
  * Соглашение: задано — сверяется с партнёром; нет — единственное действующее соглашение партнёра с организацией (как договор по
  * умолчанию в Бухгалтерии), с заметкой; несколько или ни одного — отказ со списком.
  */
@@ -448,8 +480,7 @@ export function withOrderCharacteristics<T extends SalesLine>(
 }
 
 /**
- * Один этап оплаты на названную дату — самый частый вид графика на копии рабочей УТ 11.5 (02.01.2027): приобретения —
- * 141 из 200, заказы поставщику — все 141 с графиком, заказы клиента — 76 из 78.
+ * Один этап оплаты на названную дату — самый частый вид графика у приобретений и заказов на живой УТ 11.5.
  * Дата не названа — этапов не пишем, 1С заполняет их сама.
  */
 const PAYMENT_TERMS: Partial<Record<SalesKind, Row>> = {
@@ -581,20 +612,19 @@ export async function createTradeSales(
   // Договор заказа проверен вместе с заказом; названный вызывающим сверяем с контрагентом и организацией.
   if (input.contractRef && !order)
     notes.push(
-      ...(await checkContract(conn, { contract: input.contractRef, counterparty: cp, organization: org })),
+      ...(await checkContract(conn, {
+        contract: input.contractRef,
+        counterparty: cp,
+        partner,
+        organization: org,
+      })),
     );
 
   // Банковский счёт организации: в счёте и заказах поле называется иначе, чем в накладных, у возврата клиента его нет.
   const docFields = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
   const bankField = ["БанковскийСчетОрганизации_Key", "БанковскийСчет_Key"].find((f) => docFields.has(f));
   if (bankField && input.orgBankAccount)
-    head[bankField] = await ownedBy(
-      conn,
-      ORG_BANKS,
-      org,
-      input.orgBankAccount,
-      "Банковский счёт организации",
-    );
+    Object.assign(head, await orgAccount(conn, org, input.orgBankAccount, bankField, notes));
 
   // Счёт клиенту в УТ — сумма и график оплаты, без строк товаров.
   if (kind === "invoice") {
@@ -627,12 +657,12 @@ export async function createTradeSales(
       refuse("Счёт клиенту: baseDocumentEntity указан без basisRef — укажите и сам документ-основание.");
     if (input.basisRef) {
       const basisSet = input.basisSet ?? SALES_DOCS.shipment;
-      if (input.basisSet) await requirePublished(conn, input.basisSet, "Документ-основание");
+      await requirePublished(conn, basisSet, "Документ-основание");
       // Тип основания пишется по basisSet, а 1С ссылку не проверяет: чужой GUID дал бы битую ссылку (ревью #77).
       try {
         notes.push(...(await checkBasis(conn, basisSet, refGuid(input.basisRef), head, "basisRef")));
       } catch (e) {
-        if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
+        if (!(e instanceof NotFoundHere)) throw e;
         refuse(
           `Счёт клиенту: документ-основание ${input.basisRef} не найден среди ${basisSet === SALES_DOCS.customerOrder ? "заказов клиента" : "реализаций"}.` +
             (input.basisSet
@@ -669,7 +699,11 @@ export async function createTradeSales(
   const side: "client" | "supplier" =
     kind === "shipment" || kind === "returnFromCustomer" || kind === "customerOrder" ? "client" : "supplier";
   if (side === "client" || input.agreementRef) {
-    const a = await agreementOf(conn, side, partner!, org, input.agreementRef ?? order?.agreement);
+    // Соглашение проведённого заказа уже принято 1С: сверять его незачем.
+    const a =
+      !input.agreementRef && order?.agreement
+        ? { ref: order.agreement }
+        : await agreementOf(conn, side, partner!, org, input.agreementRef);
     head["Соглашение_Key"] = a.ref;
     if (a.note) notes.push(a.note);
   }

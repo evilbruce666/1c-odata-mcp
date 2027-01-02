@@ -1,3 +1,4 @@
+import { refuseForeignContract } from "./ownership.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { round2 as money, vatAmount } from "../odata/money.js";
 import type { Connection } from "../context.js";
@@ -228,6 +229,7 @@ async function unfContract(
   org: string,
   kind: string,
   given: string | undefined,
+  notes: string[],
 ): Promise<string | CallToolResult> {
   const { value } = await conn.client.getCollection<ODataEntity>(
     `Catalog_ДоговорыКонтрагентов${buildQuery({
@@ -249,8 +251,7 @@ async function unfContract(
         `Договор «${String(c["Description"])}» — вида ${String(c["ВидДоговора"])}, а документу нужен ${kind}. ` +
           "Ничего не записано.",
       );
-    if (![org, EMPTY_REF].includes(String(c["Организация_Key"] ?? EMPTY_REF).toLowerCase()))
-      return fail(`Договор «${String(c["Description"])}» — другой организации. Ничего не записано.`);
+    notes.push(...(await refuseForeignContract(conn, { organization: org }, c)));
     return String(c["Ref_Key"]);
   }
   const fit = value.filter(
@@ -437,14 +438,14 @@ export async function createUnfGoods(
     return fail(
       `Контрагент ${input.counterpartyRef} не найден, помечен на удаление или это группа. Ничего не записано.`,
     );
-  const contract = await unfContract(conn, counterparty, org, spec.contract, input.contractRef);
+  const notes: string[] = [];
+  const contract = await unfContract(conn, counterparty, org, spec.contract, input.contractRef, notes);
   if (typeof contract !== "string") return contract;
   if (!spec.warehouseField && input.warehouse)
     return fail(`${spec.label} в Рознице без склада: уберите warehouse. Ничего не записано.`);
   const warehouse = spec.warehouseField ? await unfWarehouse(conn, input.warehouse) : undefined;
   // Возврат: основание — накладная продажи (закупки) того же контрагента; с ним 1С уменьшает долг по ней, без него
   // записывает аванс (живая rtl, 17.12.2026: демо-возврат с основанием — «Долг» −175 по расходной накладной).
-  const notes: string[] = [];
   let basis: Record<string, string> = {};
   if (input.basisRef && !spec.basis)
     return fail("basisRef в Рознице — только у возвратов. Ничего не записано.");

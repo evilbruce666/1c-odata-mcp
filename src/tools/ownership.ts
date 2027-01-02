@@ -11,9 +11,9 @@ import type { ODataEntity } from "../types/odata.js";
  * через OData 1С их принимает, и долг ложится не туда. Сверка одна на все конфигурации и документы: раньше каждая ветка
  * решала сама, и УТ с КА остались без неё.
  *
- * Что сверяется, решено замером на копии рабочей УТ 11.5 (02.01.2027): договор, основание счёта и возврата, партнёр
- * соглашения не расходились ни в одном документе; организация соглашения с поставщиком расходилась во всех — её не
- * сверяем.
+ * Что сверяется и насколько строго, решено замером на копии рабочей УТ 11.5. Проведённые документы изредка ссылаются на договор
+ * другого контрагента того же партнёра и на соглашение другого клиента — предупреждение. Основания не расходились, а остальные
+ * чужие договоры похожи на ошибки ввода (карточка-дубль, не та организация) — отказ.
  */
 
 /** Ссылка для сравнения: без скобок, пробелов и регистра; пустая — undefined. */
@@ -32,25 +32,47 @@ const differs = (a: unknown, b: unknown): boolean => {
 export interface ContractParties {
   contract?: unknown;
   counterparty?: unknown;
+  /** Партнёр документа УТ, КА и ERP: у него бывает несколько контрагентов. */
+  partner?: unknown;
   organization?: unknown;
 }
 
-const CONTRACTS_HIDDEN = "Владелец договора не проверен: справочник договоров не опубликован в OData.";
+const CONTRACTS_HIDDEN = "Договор: владелец не проверен — объект не опубликован в OData.";
+/** Флаг договора УТ, КА и ERP: по нему работают и дочерние партнёры, у каждого — свой контрагент. */
+const FOR_CHILDREN = "РазрешенаРаботаСДочернимиПартнерами";
 const stop = (text: string): never => {
   throw new InputError(`${text} Ничего не записано.`);
 };
 
-/** Поля карточки, которые в этой конфигурации есть: в УТ владелец договора — «Контрагент», в Бухгалтерии — Owner. */
-async function readCard(
+/**
+ * Карточка связанного объекта — единственный способ прочитать её для сверки. Прочитать не дают (не опубликована, нет прав)
+ * — строка-заметка, документ создаётся; объекта нет — отказ с именем параметра. what — «Договор contractRef».
+ * Поля берутся те, что в этой конфигурации есть: в УТ владелец договора — «Контрагент», в Бухгалтерии — Owner.
+ */
+async function cardOf(
   conn: Connection,
-  set: string,
+  set: string | undefined,
   ref: string,
   fields: readonly string[],
-): Promise<ODataEntity> {
+  what: string,
+): Promise<ODataEntity | string> {
+  if (!set || !(await conn.available()).has(set))
+    return `${what}: владелец не проверен — объект не опубликован в OData.`;
   const props = new Set((await conn.getMetadata()).entities.get(set)?.properties.map((p) => p.name));
   const select = ["Ref_Key", ...fields.filter((f) => props.has(f))];
-  return conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(ref)})${buildQuery({ select })}`);
+  try {
+    return await conn.client.getEntity<ODataEntity>(`${set}(${odataGuid(ref)})${buildQuery({ select })}`);
+  } catch (e) {
+    if (e instanceof ODataError && e.kind === "auth")
+      return `${what}: владелец не проверен — нет прав на чтение.`;
+    if (e instanceof ODataError && e.kind === "not_found")
+      throw new NotFoundHere(`${what}: в базе нет такого объекта (${ref}). Ничего не записано.`);
+    throw e;
+  }
 }
+
+/** Связанного объекта в базе нет: вызывающий может дополнить подсказкой. */
+export class NotFoundHere extends InputError {}
 
 /**
  * Договор другого контрагента или другой организации: отказ до записи. contract — прочитанная карточка; undefined —
@@ -62,43 +84,41 @@ export async function refuseForeignContract(
   contract: ODataEntity | undefined,
 ): Promise<string[]> {
   if (!contract) return [CONTRACTS_HIDDEN];
-  if (differs(contract["Owner_Key"] ?? contract["Контрагент_Key"], parties.counterparty))
-    stop(
-      "Договор принадлежит другому контрагенту: возьмите договор этого контрагента из read.counterparty.list_contracts.",
-    );
-  if (!differs(contract["Организация_Key"], parties.organization)) return [];
+  const notes: string[] = [];
+  if (differs(contract["Owner_Key"] ?? contract["Контрагент_Key"], parties.counterparty)) {
+    const partner = plainRef(parties.partner);
+    const samePartner = partner !== undefined && partner === plainRef(contract["Партнер_Key"]);
+    if (samePartner || contract[FOR_CHILDREN] === true)
+      notes.push(
+        `ВНИМАНИЕ: договор — другого контрагента ${samePartner ? "того же партнёра" : "(по нему разрешена работа с дочерними партнёрами)"}. Проверьте, что выбран верный.`,
+      );
+    else
+      stop(
+        "Договор принадлежит другому контрагенту: возьмите договор этого контрагента из read.counterparty.list_contracts.",
+      );
+  }
+  if (!differs(contract["Организация_Key"], parties.organization)) return notes;
   // Филиал на отдельном балансе работает по договорам головной организации: это не чужой договор.
   if (
     (await headOrganization(conn, plainRef(parties.organization)!)) === plainRef(contract["Организация_Key"])
   )
-    return ["Договор заключён с головной организацией, документ — на её подразделение."];
+    return [...notes, "Договор заключён с головной организацией, документ — на её подразделение."];
   return stop(
     "Договор — другой организации: возьмите договор организации документа или смените организацию документа.",
   );
 }
 
 /** Головная организация филиала; undefined — её нет или прочитать не удалось. */
-export const headOrganization = (conn: Connection, orgRef: string): Promise<string | undefined> =>
-  parentOf(conn, resolveOrganizations, orgRef, "ГоловнаяОрганизация_Key");
-
-const resolveOrganizations = (available: ReadonlySet<string>) =>
-  resolveEntity(CATALOGS.organizations, available);
-
-/** Ссылка на вышестоящий объект из карточки; undefined — поля нет, оно пустое или карточку не прочитать. */
-async function parentOf(
-  conn: Connection,
-  setOf: (available: ReadonlySet<string>) => string | undefined,
-  ref: string,
-  field: string,
-): Promise<string | undefined> {
-  const set = setOf(await conn.available());
-  if (!set || !(await conn.getMetadata()).entities.get(set)?.properties.some((p) => p.name === field))
+export async function headOrganization(conn: Connection, orgRef: string): Promise<string | undefined> {
+  const FIELD = "ГоловнаяОрганизация_Key";
+  const set = resolveEntity(CATALOGS.organizations, await conn.available());
+  if (!set || !(await conn.getMetadata()).entities.get(set)?.properties.some((p) => p.name === FIELD))
     return undefined;
-  const card = await readCard(conn, set, ref, [field]).catch((e: unknown) => {
-    if (e instanceof ODataError && (e.kind === "auth" || e.kind === "not_found")) return undefined;
+  const card = await cardOf(conn, set, orgRef, [FIELD], "Организация").catch((e: unknown) => {
+    if (e instanceof NotFoundHere) return "";
     throw e;
   });
-  return plainRef(card?.[field]);
+  return typeof card === "string" ? undefined : plainRef(card[FIELD]);
 }
 
 /**
@@ -109,20 +129,19 @@ export async function checkContract(conn: Connection, parties: ContractParties):
   const ref = plainRef(parties.contract);
   if (!ref) return [];
   const set = resolveEntity(CATALOGS.contracts, await conn.available());
-  if (!set) return [CONTRACTS_HIDDEN];
-  let contract: ODataEntity;
-  try {
-    contract = await readCard(conn, set, ref, ["Owner_Key", "Контрагент_Key", "Организация_Key"]);
-  } catch (e) {
-    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
-    return ["Владелец договора не проверен: нет доступа к справочнику договоров."];
-  }
-  return refuseForeignContract(conn, parties, contract);
+  const contract = await cardOf(
+    conn,
+    set,
+    ref,
+    ["Owner_Key", "Контрагент_Key", "Партнер_Key", "Организация_Key", FOR_CHILDREN],
+    "Договор",
+  );
+  return typeof contract === "string" ? [contract] : refuseForeignContract(conn, parties, contract);
 }
 
 /**
- * Соглашение УТ, КА и ERP — этого партнёра. Типовое подходит любому клиенту, а подразделение партнёра работает по
- * соглашению вышестоящего партнёра.
+ * Соглашение УТ, КА и ERP другого партнёра — предупреждение, а не отказ: форма 1С такое допускает, и на копии рабочей УТ 11.5
+ * такие реализации проведены. Долг от соглашения не зависит — только цены и условия. Типовое подходит любому клиенту.
  */
 export async function checkAgreement(
   conn: Connection,
@@ -130,34 +149,27 @@ export async function checkAgreement(
   agreement: string,
   partner: string,
 ): Promise<string[]> {
-  if (!(await conn.available()).has(set))
-    return ["Партнёр соглашения не проверен: справочник соглашений не опубликован в OData."];
-  let card: ODataEntity;
-  try {
-    card = await readCard(conn, set, agreement, ["Партнер_Key", "Типовое"]);
-  } catch (e) {
-    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
-    return ["Партнёр соглашения не проверен: нет доступа к справочнику соглашений."];
-  }
-  if (card["Типовое"] === true || !differs(card["Партнер_Key"], partner)) return [];
-  const partners = (available: ReadonlySet<string>) =>
-    available.has("Catalog_Партнеры") ? "Catalog_Партнеры" : undefined;
-  if ((await parentOf(conn, partners, partner, "Parent_Key")) === plainRef(card["Партнер_Key"]))
-    return ["Соглашение — вышестоящего партнёра."];
-  return stop(
-    "Соглашение agreementRef — другого партнёра: возьмите соглашение этого клиента или поставщика либо типовое.",
-  );
+  const card = await cardOf(conn, set, agreement, ["Партнер_Key", "Типовое"], "Соглашение agreementRef");
+  if (typeof card === "string") return [card];
+  return card["Типовое"] === true || !differs(card["Партнер_Key"], partner)
+    ? []
+    : [
+        "ВНИМАНИЕ: соглашение agreementRef — другого партнёра. Проверьте, что цены и условия взяты из верного.",
+      ];
 }
 
 const BASIS_TEXT = [
   ["Организация_Key", "другой организации"],
   ["Партнер_Key", "другого партнёра"],
   ["Контрагент_Key", "другого контрагента"],
+  // У пересчёта УТ организации нет — только склад; на копии рабочей УТ 11.5 он не расходился ни в одном документе.
+  ["Склад_Key", "другого склада"],
 ] as const;
+type BasisField = (typeof BASIS_TEXT)[number][0];
 
 /**
- * Документ-основание — той же организации и того же контрагента. Сверяются поля, которые есть и у основания, и в head;
- * param — как параметр называется у инструмента.
+ * Документ-основание — той же организации и того же контрагента (пересчёт — того же склада). Сверяются поля из match,
+ * которые есть и у основания, и в head; param — как параметр называется у инструмента.
  */
 export async function checkBasis(
   conn: Connection,
@@ -165,45 +177,11 @@ export async function checkBasis(
   basis: string,
   head: Record<string, unknown>,
   param: string,
+  match: readonly BasisField[] = ["Организация_Key", "Партнер_Key", "Контрагент_Key"],
 ): Promise<string[]> {
-  let doc: ODataEntity;
-  try {
-    doc = await readCard(
-      conn,
-      set,
-      basis,
-      BASIS_TEXT.map(([f]) => f),
-    );
-  } catch (e) {
-    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
-    return [`Основание ${param} не проверено: нет доступа к документу.`];
-  }
-  const foreign = BASIS_TEXT.find(([f]) => differs(doc[f], head[f]));
+  const doc = await cardOf(conn, set, basis, match, `Документ-основание ${param}`);
+  if (typeof doc === "string") return [doc];
+  const foreign = BASIS_TEXT.find(([f]) => match.includes(f) && differs(doc[f], head[f]));
   if (foreign) stop(`Документ-основание ${param} — ${foreign[1]}: укажите основание этого документа.`);
-  return [];
-}
-
-/**
- * Пересчёт-основание оприходования и списания УТ — того же склада: организации у пересчёта нет. На копии рабочей УТ 11.5
- * (02.01.2027) склад совпадал у всех 1170 таких документов.
- */
-export async function checkRecount(
-  conn: Connection,
-  set: string,
-  basis: string,
-  warehouse: string,
-  param: string,
-): Promise<string[]> {
-  if (!(await conn.available()).has(set))
-    return [`Основание ${param} не проверено: документ не опубликован в OData.`];
-  let doc: ODataEntity;
-  try {
-    doc = await readCard(conn, set, basis, ["Склад_Key"]);
-  } catch (e) {
-    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
-    return [`Основание ${param} не проверено: нет доступа к документу.`];
-  }
-  if (differs(doc["Склад_Key"], warehouse))
-    stop(`Документ-основание ${param} — другого склада: укажите пересчёт этого склада.`);
   return [];
 }

@@ -13,7 +13,19 @@ const CASES: Record<string, Row> = {
   "write.purchase.create_supplier_order": { counterpartyRef: id, warehouse: id, lines: [line] },
 };
 async function preview(name: string, args: Row) {
-  const { result, violations } = await callTool(name, { ...CASES[name], ...args }, undefined, "ut11");
+  const { result, violations } = await callTool(
+    name,
+    { ...CASES[name], ...args },
+    // Второй счёт организации: отправитель и получатель денег — разные.
+    (q) =>
+      "fromBankAccount" in args && q.base === "Catalog_БанковскиеСчетаОрганизаций"
+        ? [
+            { Ref_Key: id, Description: "Первый" },
+            { Ref_Key: id.replace(/^./, "9"), Description: "Второй" },
+          ]
+        : undefined,
+    "ut11",
+  );
   expect(result.isError, result.content?.[0]?.text).toBeFalsy();
   expect(violations).toEqual([]);
   const sc = result.structuredContent as { payload: Row; notes?: string[] };
@@ -56,6 +68,18 @@ describe("лишнее названо", () => {
     ["write.purchase.create_purchase", { basisRef: id }, "basisRef"],
     ["write.warehouse.create_return_to_supplier", { paymentDueDate: "2027-02-15" }, "paymentDueDate"],
     ["write.money.create_payment", { person: "Тест", incomeItem: "x" }, "incomeItem, person"],
+    [
+      "write.money.create_payment",
+      {
+        operationKind: "ПоступлениеДенежныхСредствСДругогоСчета",
+        counterpartyRef: undefined,
+        contractRef: undefined,
+        orgBankAccount: id,
+        fromBankAccount: "Второй",
+        cashflowItem: id,
+      },
+      "cashflowItem",
+    ],
   ] as Array<[string, Row, string]>)("%s %j", async (name, args, names) => {
     expect((await preview(name, args)).notes).toContain(`Не применены: ${names} —`);
   });

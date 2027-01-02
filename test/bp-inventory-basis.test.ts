@@ -16,5 +16,5 @@ it.each(["write.warehouse.create_surplus", "write.warehouse.create_writeoff"])("
   const foreign = await run(OTHER);
   expect(foreign.result.content?.[0]?.text).toContain("Документ-основание inventoryRef — другой организации");
   const hidden = await callTool(name, args, undefined, undefined, [SET]);
-  expect(hidden.result.content?.[0]?.text).toContain("Инвентаризация inventoryRef не проверена");
+  expect(hidden.result.content?.[0]?.text).toContain("Документ-основание inventoryRef: владелец не проверен");
 });
