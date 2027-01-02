@@ -23,6 +23,9 @@ export const allowedOnly = (conn: Pick<ConnectionConfig, "allowedOnly">): boolea
 export const cacheKey = (owner: object, key: string): string =>
   allowedOnly((owner as { cfg?: Pick<ConnectionConfig, "allowedOnly"> }).cfg ?? {}) ? `allowed:${key}` : key;
 
+/** Все ключи этой записи — для сброса. */
+export const cacheKeys = (key: string): string[] => [key, `allowed:${key}`];
+
 /**
  * Добавляет allowedOnly к запросу списка или виртуальной таблицы. Объект по ключу 1С проверяет и так. $inlinecount с этим
  * параметром 1С не исполняет (500: «РАЗРЕШЕННЫЕ доступно только у первого запроса»), поэтому число строк не запрашивается.
@@ -35,8 +38,10 @@ export function withAllowedOnly(path: string): string {
   return `${resource}?${[...params, "allowedOnly=true"].join("&")}`;
 }
 
-export const allowedOnlyNote = (conn: Pick<ConnectionConfig, "username">): string =>
-  `Показаны только записи, доступные в 1С пользователю «${conn.username}»: итоги могут быть меньше, чем по всей базе.`;
+/** Логин не называется: по сети его не отдаёт и health_check. */
+export const allowedOnlyNote = (conn: Pick<ConnectionConfig, "name">): string =>
+  `Показаны только записи, доступные подключению «${conn.name}» по правам в 1С: итоги могут быть меньше, чем по всей базе, ` +
+  "а «нет», «не найдено» и «всё в порядке» относятся только к ним.";
 
 /** Имя настройки этой базы — для подсказок. */
 export const allowedOnlyEnv = (conn: Pick<ConnectionConfig, "name" | "writableEnv">): string =>

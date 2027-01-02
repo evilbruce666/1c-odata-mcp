@@ -1,6 +1,7 @@
 import type { Behavior, ConnectionConfig, RuntimeConfig } from "./config/env.js";
 import { ODataClient, type ClientTools } from "./odata/client.js";
 import { ODataError } from "./odata/errors.js";
+import { SchemaCache } from "./odata/schema-cache.js";
 import type { MetadataMap } from "./types/odata.js";
 
 /**
@@ -13,7 +14,7 @@ export class Connection {
   readonly client: ODataClient;
   readonly regulatedCurrencySource: "database" | "global" | "default";
 
-  constructor(cfg: ConnectionConfig, behavior: Behavior, tools?: ClientTools) {
+  constructor(cfg: ConnectionConfig, behavior: Behavior, tools?: ClientTools, schema?: SchemaCache) {
     this.cfg = cfg;
     this.behavior = {
       ...behavior,
@@ -22,7 +23,7 @@ export class Connection {
     this.regulatedCurrencySource = cfg.regulatedCurrencyCode
       ? "database"
       : (behavior.regulatedCurrencySource ?? (behavior.regulatedCurrencyCode ? "global" : "default"));
-    this.client = new ODataClient(cfg, this.behavior, tools);
+    this.client = new ODataClient(cfg, this.behavior, tools, schema);
   }
 
   getMetadata(): Promise<MetadataMap> {
@@ -48,11 +49,33 @@ export class ServerContext {
   readonly configWarnings: readonly string[];
   private readonly map = new Map<string, Connection>();
 
-  constructor(rc: RuntimeConfig, tools?: ClientTools) {
+  constructor(
+    private readonly rc: RuntimeConfig,
+    private readonly tools?: ClientTools,
+  ) {
     this.defaultName = rc.defaultName;
     this.behavior = rc.behavior;
     this.configWarnings = rc.warnings;
-    for (const c of rc.connections) this.map.set(c.name, new Connection(c, rc.behavior, tools));
+    const schemas = new Map<string, SchemaCache>();
+    for (const c of rc.connections) {
+      const schema = schemas.get(c.baseUrl) ?? new SchemaCache();
+      schemas.set(c.baseUrl, schema);
+      this.map.set(c.name, new Connection(c, rc.behavior, tools, schema));
+    }
+  }
+
+  /**
+   * Тот же сервер, в котором есть только одна база: для токена этого логина (ODATA_DB_<ИМЯ>_HTTP_TOKEN). Остальные не
+   * «запрещены», а неизвестны — ни одному инструменту не нужно об этом помнить. Подключение и его кэши общие.
+   */
+  only(name: string): ServerContext {
+    const conn = this.db(name);
+    const scoped = new ServerContext(
+      { ...this.rc, connections: [], defaultName: conn.cfg.name, warnings: [] },
+      this.tools,
+    );
+    scoped.map.set(conn.cfg.name, conn);
+    return scoped;
   }
 
   /** Подключение по имени; без имени — база по умолчанию. Бросает понятную ошибку. */
@@ -67,6 +90,13 @@ export class ServerContext {
       });
     }
     return conn;
+  }
+
+  /** Токены, выданные отдельным логинам (HTTP). */
+  httpTokens(): Array<{ name: string; token: string }> {
+    return [...this.map.values()].flatMap(({ cfg }) =>
+      cfg.httpToken ? [{ name: cfg.name, token: cfg.httpToken }] : [],
+    );
   }
 
   /** Приложение закрылось: остановить загрузку описаний баз, иначе процесс жил бы до её конца. */

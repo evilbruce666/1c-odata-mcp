@@ -84,10 +84,10 @@ describe.each(ALLOWED_SCHEMAS)("режим включён, %s", (schema) => {
       // Отказ по другой причине (не та конфигурация) — одинаковый в обоих режимах.
       expect(!!r.isError, textOf(r).slice(0, 300)).toBe(!!plain.isError);
       for (const p of paths) expect(p, "счёт строк").not.toContain("$inlinecount");
-      if (!r.isError)
-        expect(/Показаны только записи, доступные в 1С/.test(textOf(r)), textOf(r).slice(0, 300)).toBe(
-          !NO_ROWS.test(name),
-        );
+      if (r.isError) return;
+      const named = /Показаны только записи, доступные подключению/.test(textOf(r));
+      expect(named, textOf(r).slice(0, 300)).toBe(!NO_ROWS.test(name));
+      if (named) expect(r.structuredContent?.["allowedOnly"]).toBe(true);
     },
   );
 });
@@ -138,4 +138,89 @@ it("настройка: своя у каждой базы, опечатка и �
   });
   expect(cfg.warnings.join("\n")).toContain("ODATA_DB_BUH_ALLOWED_ONLY=да");
   expect(cfg.warnings.join("\n")).toContain("ODATA_ALLOWED_ONLY не действует");
+});
+
+describe("находки ревью", () => {
+  const ORG = (name: string, n: number) => ({
+    Ref_Key: `11111111-0000-4000-8000-00000000000${n}`,
+    Description: name,
+  });
+  const reading = (rows: () => object[]) =>
+    fake1C({ READ_ONLY: "true", ...ON }, {
+      data: (q: { base: string; fn?: string }) =>
+        q.base === "Catalog_Организации" && !q.fn ? rows() : undefined,
+    } as never);
+
+  it("логин 1С в ответах не называется", async () => {
+    const r = await callServer(reading(() => [ORG("Альфа", 1)]).ctx, "read.system.list_organizations", {});
+    expect(textOf(r)).toContain("доступные подключению «");
+    expect(JSON.stringify(r)).not.toMatch(/доступн[^.]*пользовател/);
+  });
+
+  it("«не найдено» под ограничением предупреждает, что объект мог быть закрыт", async () => {
+    const r = await callServer(reading(() => [ORG("Альфа", 1)]).ctx, "read.analytics.get_cash_balance", {
+      organization: "Бета",
+    });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toContain("«не найдено» и «всё в порядке» относятся только к ним");
+  });
+
+  it("неизвестная база — обычный отказ, заметка его не роняет", async () => {
+    const r = await callServer(reading(() => []).ctx, "read.system.list_organizations", {
+      database: "нет-такой",
+    });
+    expect(textOf(r)).toContain("не настроена");
+    expect(textOf(r)).not.toContain("доступные подключению");
+  });
+
+  it("организацию открыли — находится через полминуты, а не через 10 минут; сброс кэша задевает оба режима", async () => {
+    const { lookupWithRefresh, cached, invalidate } = await import("../src/odata/cache.js");
+    const { withRestrictedReads } = await import("../src/odata/allowed-only.js");
+    const owner = { cfg: { allowedOnly: true } };
+    let rows = ["Альфа"];
+    let at = 0;
+    const find = () =>
+      withRestrictedReads(() =>
+        lookupWithRefresh(
+          owner,
+          "orgs",
+          async () => rows,
+          (v) => v.includes("Бета"),
+          (found) => !found,
+          () => at,
+        ),
+      );
+    expect(await find()).toBe(false);
+    rows = ["Альфа", "Бета"];
+    at = 31_000;
+    expect(await find()).toBe(true);
+    const read = () => cached(owner, "orgs", async () => rows.join());
+    invalidate(owner, "orgs");
+    rows = ["Гамма"];
+    expect([await read(), await withRestrictedReads(read)]).toEqual(["Гамма", "Гамма"]);
+  });
+
+  it("data_freshness по всем базам предупреждает, даже если ограничена не база по умолчанию", async () => {
+    const db = (n: string) => ({
+      [`ODATA_DB_${n}_BASE_URL`]: "https://fake-1c.invalid/odata/standard.odata/",
+      [`ODATA_DB_${n}_USERNAME`]: n,
+      [`ODATA_DB_${n}_PASSWORD`]: "p",
+    });
+    const fake = fake1C({ READ_ONLY: "true" });
+    const { ServerContext } = await import("../src/context.js");
+    const ctx = new ServerContext(parseConfig({ ...db("A"), ...db("B"), ODATA_DB_B_ALLOWED_ONLY: "true" }));
+    expect(fake.violations).toEqual([]);
+    expect(textOf(await callServer(ctx, "read.system.data_freshness", {}))).toContain(
+      "доступные подключению «b»",
+    );
+  });
+});
+
+it("отказ в правах узнаётся в JSON и XML, на любом языке; страница прокси — нет", () => {
+  const xml =
+    '<m:error xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"><m:code>20</m:code><m:message>Доступ запрещен</m:message></m:error>';
+  for (const body of [DENIED, xml, DENIED.replace("Доступ запрещен", "Access denied")])
+    expect(fromHttpStatus(401, "u", body).denied, body).toBe(true);
+  for (const body of ["", "<html><body>Error 401: Доступ запрещен</body></html>", "Unauthorized"])
+    expect(fromHttpStatus(401, "u", body).denied, body).toBe(false);
 });

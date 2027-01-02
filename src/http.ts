@@ -49,10 +49,20 @@ const MAX_BODY_BYTES = 1024 * 1024;
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-/** Сравнение за постоянное время: хэши одной длины, а время ответа не выдаёт совпавшее начало токена. */
-function validToken(header: string | null, token: string): boolean {
+/**
+ * Кому выдан токен. Сравнение за постоянное время: хэши одной длины, перебираются все — время ответа не выдаёт ни
+ * совпавшее начало токена, ни чей он.
+ */
+function holderOf<T>(
+  header: string | null,
+  holders: ReadonlyArray<{ token: Buffer; value: T }>,
+): T | undefined {
   const presented = /^Bearer (.+)$/i.exec(header ?? "")?.[1];
-  return !!presented && timingSafeEqual(digest(presented), digest(token));
+  if (!presented) return undefined;
+  const given = digest(presented);
+  let found: T | undefined;
+  for (const h of holders) if (timingSafeEqual(given, h.token)) found = h.value;
+  return found;
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -63,13 +73,19 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 
 /** Обработчик запроса: проверки до передачи в MCP. Отдельно от сокета, чтобы проверять его напрямую. */
 export function createHttpHandler(ctx: ServerContext, cfg: HttpTransport) {
-  const mcp = createMcpHandler(() => createServer(ctx), {
-    maxRequestBodySize: MAX_BODY_BYTES,
-    onerror: (e) => logger.warn({ err: e.message }, "http: запрос отклонён"),
-  });
+  const serve = (own: ServerContext) =>
+    createMcpHandler(() => createServer(own), {
+      maxRequestBodySize: MAX_BODY_BYTES,
+      onerror: (e) => logger.warn({ err: e.message }, "http: запрос отклонён"),
+    });
+  // Общий токен — все базы; токен логина — сервер, в котором других баз нет (ServerContext.only).
+  const holders = [
+    ...(cfg.token ? [{ token: digest(cfg.token), value: serve(ctx) }] : []),
+    ...ctx.httpTokens().map(({ name, token }) => ({ token: digest(token), value: serve(ctx.only(name)) })),
+  ];
   const allowedHosts = cfg.allowedHosts ?? localhostAllowedHostnames();
   return {
-    close: () => mcp.close(),
+    close: async () => void (await Promise.all(holders.map((h) => h.value.close()))),
     fetch: async (request: Request): Promise<Response> => {
       const { pathname } = new URL(request.url);
       // Для проверки живости контейнера: без токена, без обращения к 1С и без сведений о сервере.
@@ -83,7 +99,8 @@ export function createHttpHandler(ctx: ServerContext, cfg: HttpTransport) {
         hostHeaderValidationResponse(request, allowedHosts) ??
         originValidationResponse(request, allowedHosts);
       if (rejected) return rejected;
-      if (!validToken(request.headers.get("authorization"), cfg.token)) {
+      const mcp = holderOf(request.headers.get("authorization"), holders);
+      if (!mcp) {
         return json(401, { error: "unauthorized" }, { "WWW-Authenticate": "Bearer" });
       }
       return withConnection(request.signal, () => mcp.fetch(request));

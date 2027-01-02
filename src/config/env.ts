@@ -34,6 +34,8 @@ export interface ConnectionConfig {
   writableEnv?: string;
   /** Читать только записи, разрешённые пользователю 1С (RLS): src/odata/allowed-only.ts. */
   allowedOnly?: boolean;
+  /** Токен HTTP, которому видна только эта база. */
+  httpToken?: string | undefined;
   accounting?: AccountingConfig;
   /** Явное значение только для этой базы; иначе используется общая настройка. */
   regulatedCurrencyCode?: string;
@@ -101,7 +103,8 @@ export interface Behavior {
 export interface HttpTransport {
   host: string;
   port: number;
-  token: string;
+  /** Общий токен: видны все базы. Не задан — у каждой базы свой (ConnectionConfig.httpToken). */
+  token?: string | undefined;
   /** Допустимые имена в заголовках Host и Origin; без списка — только loopback. */
   allowedHosts?: string[] | undefined;
 }
@@ -211,6 +214,7 @@ const ConnSchema = z.object({
   writable: z.preprocess((v) => v === true || v === "true", z.boolean()).default(false),
   writableEnv: z.string().optional(),
   allowedOnly: z.preprocess((v) => v === true || v === "true", z.boolean()).default(false),
+  httpToken: z.string().optional(),
 });
 
 type Env = Record<string, string | undefined>;
@@ -235,6 +239,7 @@ function collectRawConnections(env: Env): Array<Record<string, unknown>> {
       writable: env[`ODATA_DB_${tag}_WRITABLE`],
       writableEnv: `ODATA_DB_${tag}_WRITABLE`,
       allowedOnly: env[`ODATA_DB_${tag}_ALLOWED_ONLY`],
+      httpToken: nonblank(env[`ODATA_DB_${tag}_HTTP_TOKEN`]),
       regulatedCurrencyCode: env[`ODATA_DB_${tag}_REGULATED_CURRENCY_CODE`],
       accounting: nonblank(env[`ODATA_DB_${tag}_ACCOUNTING_CONFIG`]) ?? nonblank(env.ODATA_ACCOUNTING_CONFIG),
     });
@@ -277,20 +282,43 @@ const MIN_TOKEN_LENGTH = 32;
  * всем в сети, а запись в этом режиме не защищена. Журнал без тома теряется вместе с контейнером и повтор создаёт
  * дубль, а держатель токена неотличим от человека, подтверждающего запись.
  */
+const TOKEN_RULE = `не короче ${MIN_TOKEN_LENGTH} символов, латиница и цифры, без пробелов и кавычек`;
+const goodToken = (token: string): boolean =>
+  token.length >= MIN_TOKEN_LENGTH && /^[\x21-\x7e]+$/.test(token) && !/["']/.test(token);
+
+/**
+ * Токены логинов: у каждого свой. Совпавшие не отличить, и второй логин открылся бы тому, кому дали первый, — так
+ * бывает, когда строку шаблона скопировали. База без токена при отсутствии общего недоступна никому.
+ */
+function tokenIssues(common: string | undefined, connections: readonly ConnectionConfig[]): string[] {
+  const issues: string[] = [];
+  const owners = new Map<string, string>(common ? [[common, "MCP_HTTP_TOKEN"]] : []);
+  for (const c of connections) {
+    const variable = `ODATA_DB_${c.name.toUpperCase()}_HTTP_TOKEN`;
+    if (!c.httpToken) {
+      if (!common)
+        issues.push(
+          connections.length > 1
+            ? `не задан ${variable} (или общий MCP_HTTP_TOKEN): к базе "${c.name}" никто не обратится`
+            : `MCP_HTTP_TOKEN обязателен при MCP_TRANSPORT=http: ${TOKEN_RULE}`,
+        );
+      continue;
+    }
+    if (!goodToken(c.httpToken)) issues.push(`${variable}: ${TOKEN_RULE}`);
+    const twin = owners.get(c.httpToken);
+    if (twin) issues.push(`${variable} совпадает с ${twin}: у каждого подключения свой токен`);
+    owners.set(c.httpToken, variable);
+  }
+  return issues;
+}
+
 function httpIssues(b: z.infer<typeof BehaviorSchema>): string[] {
   if (b.MCP_TRANSPORT !== "http") return [];
   const issues: string[] = [];
   // Пробел или кавычка в значении — обычно комментарий или кавычки из шаблона .env, попавшие в токен;
   // не-ASCII нельзя передать в заголовке HTTP.
-  if (
-    (b.MCP_HTTP_TOKEN?.length ?? 0) < MIN_TOKEN_LENGTH ||
-    !/^[\x21-\x7e]+$/.test(b.MCP_HTTP_TOKEN ?? "") ||
-    /["']/.test(b.MCP_HTTP_TOKEN ?? "")
-  ) {
-    issues.push(
-      `MCP_HTTP_TOKEN обязателен при MCP_TRANSPORT=http: не короче ${MIN_TOKEN_LENGTH} символов, латиница и цифры, без пробелов и кавычек`,
-    );
-  }
+  if (b.MCP_HTTP_TOKEN !== undefined && b.MCP_HTTP_TOKEN !== "" && !goodToken(b.MCP_HTTP_TOKEN))
+    issues.push(`MCP_HTTP_TOKEN: ${TOKEN_RULE}`);
   // Запись по HTTP (#67): рубильник — READ_ONLY=false, и тогда обязательны журнал на томе и инструменты записи
   // поимённо. Кто подтверждает — ответственность интеграции: ядро не отличает человека от программы.
   const writeTools = toolList(b.TOOLS_ALLOW)?.filter((name) => !name.startsWith("read.")) ?? [];
@@ -452,6 +480,9 @@ export function parseConfig(env: Env): RuntimeConfig {
     connections.push(parsed.data);
   }
 
+  if (behaviorParsed.data?.MCP_TRANSPORT === "http" && connections.length)
+    issues.push(...tokenIssues(behaviorParsed.data.MCP_HTTP_TOKEN || undefined, connections));
+
   // Запись по HTTP без единой базы на запись — включённый режим, которым ничего не записать: отказ с причиной.
   if (
     behaviorParsed.success &&
@@ -486,7 +517,7 @@ export function parseConfig(env: Env): RuntimeConfig {
         ? {
             host: b.MCP_HTTP_HOST,
             port: b.MCP_HTTP_PORT,
-            token: b.MCP_HTTP_TOKEN!,
+            token: b.MCP_HTTP_TOKEN || undefined,
             allowedHosts: toolList(b.MCP_HTTP_ALLOWED_HOSTS)?.map((host) => host.toLowerCase()),
           }
         : undefined,

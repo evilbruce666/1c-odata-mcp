@@ -572,6 +572,27 @@ describe.skipIf(process.platform === "linux" && !process.env.SECRET_SERVICE)(
 );
 
 describe("верный пароль, но нет прав", () => {
+  it("отказ на чтении текста ($count) — тоже не повод отвергать пароль", async () => {
+    vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+      sent.push(init.headers.Authorization!);
+      if (!url.includes("$count")) return new Response('{"value":[]}', { status: 200 });
+      expect(init.headers["Accept"]).toBe("application/json");
+      return new Response("<m:error><m:message>Доступ запрещен</m:message></m:error>", { status: 401 });
+    });
+    const client = connect({ store: memoryStore({ [ACCOUNT]: GOOD }).store });
+    await expect(client.getText("Catalog_Х/$count")).rejects.toThrow(/Нет прав в 1С/);
+    await read(client);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("проверка введённого пароля: нет прав на корень — пароль верный", async () => {
+    vi.stubGlobal("fetch", async () => new Response(DENIED, { status: 401 }));
+    const { verifyPassword } = await import("../src/secrets/verify.js");
+    expect(await verifyPassword({ baseUrl: URL_1C, username: "u" }, "p")).toBe("ok");
+    vi.stubGlobal("fetch", async () => new Response("", { status: 401 }));
+    expect(await verifyPassword({ baseUrl: URL_1C, username: "u" }, "p")).toBe("wrong");
+  });
+
   const DENIED = '{"odata.error":{"code":"20","message":{"lang":"ru","value":"Доступ запрещен"}}}';
 
   it("401 с отказом в правах не отвергает пароль: следующие запросы идут с ним", async () => {
@@ -600,5 +621,8 @@ describe("верный пароль, но нет прав", () => {
     open = true;
     await read(client);
     expect(data.get(ACCOUNT)).toBe(GOOD);
+    // Пароль снова в работе: следующий запрос окна не открывает.
+    await read(client);
+    expect(w.texts).toHaveLength(2);
   });
 });

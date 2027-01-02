@@ -47,12 +47,12 @@ export class ODataError extends Error {
 }
 
 /**
- * 401 у 1С двух видов: неверный логин или пароль — пустое тело, нет прав — ошибка OData («Доступ запрещен», «недостаточно
- * прав»). Раньше второй считался неверным паролем, и коннектор переставал его отправлять.
+ * 401 у 1С двух видов: неверный логин или пароль — пустое тело, нет прав — ошибка OData в JSON или XML (живая КА 2.6).
+ * Раньше второй считался неверным паролем, и коннектор переставал его отправлять. Язык сообщения зависит от базы, поэтому
+ * смотрим на вид тела, а не на текст; страница промежуточного сервера ошибкой OData не бывает.
  */
 export const isRightsRefusal = (status: number, body: string | undefined): boolean =>
-  status === 401 &&
-  /Доступ запрещ[её]н|недостаточно прав|Нарушение прав доступа/i.test(extract1cMessage(body) ?? "");
+  status === 401 && /"odata\.error"|<(\w+:)?error[\s>]/i.test(body ?? "");
 
 const RETRYABLE_DEFAULT: Record<ODataErrorKind, boolean> = {
   auth: false,
@@ -182,7 +182,7 @@ function extract1cMessage(body?: string): string | undefined {
     if (m?.value) return m.value;
   } catch {
     // не JSON — пробуем грубо выдрать <message> из XML
-    const match = body.match(/<message[^>]*>([^<]+)<\/message>/i);
+    const match = body.match(/<(?:\w+:)?message[^>]*>([^<]+)<\/(?:\w+:)?message>/i);
     if (match?.[1]) return match[1].trim();
   }
   return undefined;

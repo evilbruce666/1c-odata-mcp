@@ -5,7 +5,7 @@
  * вместе с ним). Хранится промис: параллельные вызовы ждут одну загрузку. Ошибка не кэшируется.
  */
 
-import { cacheKey } from "./allowed-only.js";
+import { cacheKey, cacheKeys } from "./allowed-only.js";
 import { callAbortError, detachedFromCall, untilCallAborted } from "./call-context.js";
 
 export const REFERENCE_TTL_MS = 10 * 60_000;
@@ -44,7 +44,8 @@ export function cached<T>(
 
 /** Сбросить запись — например, когда нужного объекта в кэше нет (его могли только что создать в 1С). */
 export function invalidate(owner: object, key: string): void {
-  store.get(owner)?.delete(cacheKey(owner, key));
+  // Обе записи: созданный объект должны увидеть и проверки записи, и чтение под «только разрешённые записи».
+  for (const k of cacheKeys(key)) store.get(owner)?.delete(k);
 }
 
 /** Перечитывать при промахе не чаще: несуществующий код не должен каждый раз сбрасывать кэш. */
@@ -64,7 +65,7 @@ export async function lookupWithRefresh<T, R>(
   now: () => number = Date.now,
 ): Promise<R> {
   const first = pick(await cached(owner, key, load, REFERENCE_TTL_MS, now));
-  const entry = store.get(owner)?.get(key);
+  const entry = store.get(owner)?.get(cacheKey(owner, key));
   if (!missing(first) || !entry || now() - entry.at < REFRESH_MIN_AGE_MS) return first;
   invalidate(owner, key);
   return pick(await cached(owner, key, load, REFERENCE_TTL_MS, now));

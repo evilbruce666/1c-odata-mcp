@@ -2,6 +2,7 @@ import { writableHint, type Behavior, type ConnectionConfig } from "../config/en
 import { logger } from "../logger.js";
 import { InputError } from "../errors.js";
 import { isRightsRefusal, ODataError, fromHttpStatus } from "./errors.js";
+import { SchemaCache } from "./schema-cache.js";
 import { allowedOnly, allowedOnlyEnv, withAllowedOnly } from "./allowed-only.js";
 import type { ODataCollection, ODataEntity } from "../types/odata.js";
 import { currentWriteOperationId, currentWriteRequestHash } from "./write-operation-context.js";
@@ -49,16 +50,8 @@ export class ODataClient {
   private readonly authHeader: string | undefined;
   private readonly passwords: PasswordSource | undefined;
   private connected = false;
-  /** Прочитанная схема: остаётся в работе, пока не скачана новая. */
-  private meta: MetadataMap | undefined;
-  /** Загрузка схемы, которая идёт сейчас, — одна на всех, кому нужна схема. */
-  private metaLoading: Promise<MetadataMap> | undefined;
   /** Прекращает загрузку схемы, когда приложение закрылось. */
   private readonly closing = new AbortController();
-  /** С какого момента схема считается устаревшей. */
-  private metaStaleAt = 0;
-  /** Когда схему читали в последний раз (или пытались перечитать перед отказом). */
-  private metaLoadedAt: number | undefined;
   private recheck: Promise<boolean> | undefined;
   private journal: WriteOperationJournal | undefined;
   /** Необязательный предел одновременных HTTP этого подключения (#57); 0 — без предела. */
@@ -68,6 +61,8 @@ export class ODataClient {
     private readonly conn: ConnectionConfig,
     private readonly behavior: Behavior,
     private readonly tools: ClientTools = {},
+    /** Общая у подключений к одному адресу (ServerContext). */
+    private readonly schema: SchemaCache = new SchemaCache(),
   ) {
     if (conn.password) this.authHeader = basicAuth(conn.username, conn.password);
     else this.passwords = new PasswordSource(conn, tools);
@@ -97,10 +92,11 @@ export class ODataClient {
   }
 
   getMetadata(): Promise<MetadataMap> {
-    if (!this.meta) return this.refreshMetadata();
+    const { meta } = this.schema;
+    if (!meta) return this.refreshMetadata();
     // Устаревшая схема: ответ не ждёт обновления.
-    if (Date.now() >= this.metaStaleAt) this.loadSchema().catch(() => undefined);
-    return untilCallAborted(Promise.resolve(this.meta));
+    if (Date.now() >= this.schema.staleAt && !this.schema.loading) this.loadSchema().catch(() => undefined);
+    return untilCallAborted(Promise.resolve(meta));
   }
 
   /** Явно перечитывает схему; если загрузка уже идёт, ждёт её, а не начинает вторую. */
@@ -110,20 +106,26 @@ export class ODataClient {
 
   /**
    * Схему ждут и другие вызовы: отмена начавшего загрузку прерывает только его ожидание. При сбое остаётся прежняя
-   * схема и предупреждение в журнале.
+   * схема и предупреждение в журнале. Загрузку под другим логином ждём, а если она сорвалась (его пароль не подошёл) —
+   * загружаем под своим.
    */
   private loadSchema(): Promise<MetadataMap> {
-    this.metaLoading ??= detachedFromCall(() => loadMetadata(this))
+    const { schema } = this;
+    if (schema.loading)
+      return schema.loading.owner === this
+        ? schema.loading.promise
+        : schema.loading.promise.catch(() => this.loadSchema());
+    const promise = detachedFromCall(() => loadMetadata(this))
       .then(
         (meta) => {
-          this.meta = meta;
-          this.metaLoadedAt = Date.now();
-          this.metaStaleAt = Date.now() + METADATA_TTL_MS;
+          schema.meta = meta;
+          schema.loadedAt = Date.now();
+          schema.staleAt = Date.now() + METADATA_TTL_MS;
           return meta;
         },
         (error: unknown) => {
-          this.metaStaleAt = Date.now() + METADATA_RETRY_MS;
-          if (this.meta && !this.closing.signal.aborted)
+          schema.staleAt = Date.now() + METADATA_RETRY_MS;
+          if (schema.meta && !this.closing.signal.aborted)
             logger.warn(
               { database: this.conn.name, err: error instanceof Error ? error.message : String(error) },
               "Схему 1С обновить не удалось, ответы строятся на прежней",
@@ -131,8 +133,9 @@ export class ODataClient {
           throw error;
         },
       )
-      .finally(() => (this.metaLoading = undefined));
-    return this.metaLoading;
+      .finally(() => (schema.loading = undefined));
+    schema.loading = { owner: this, promise };
+    return promise;
   }
 
   /** Приложение закрылось: описание базы качать больше не для кого. Отправленную запись это не трогает. */
@@ -147,9 +150,9 @@ export class ODataClient {
    */
   refreshIfOlderThan(minAgeMs: number): Promise<boolean> {
     if (this.recheck) return untilCallAborted(this.recheck);
-    if (this.metaLoadedAt === undefined || Date.now() - this.metaLoadedAt < minAgeMs)
+    if (this.schema.loadedAt === undefined || Date.now() - this.schema.loadedAt < minAgeMs)
       return Promise.resolve(false);
-    this.metaLoadedAt = Date.now();
+    this.schema.loadedAt = Date.now();
     this.recheck = this.loadSchema()
       .then(
         () => true,
@@ -252,7 +255,8 @@ export class ODataClient {
         else {
           const body = await res.text().catch(() => undefined);
           this.answered(res.status, authorization, body);
-          const hint = method === "GET" && !restricted ? this.restrictedHint() : undefined;
+          const list = method === "GET" && withAllowedOnly(path) !== path;
+          const hint = list && !restricted ? this.restrictedHint() : undefined;
           const err = fromHttpStatus(res.status, url, body, { method, path, hint });
           logger.warn({ url: withoutQuery(url), status: res.status, ms, kind: err.kind }, "odata error");
           if (err.retryable && attempt < maxAttempts) {
@@ -546,7 +550,8 @@ export class ODataClient {
     try {
       const res = await fetch(url, {
         method: "GET",
-        headers: { Authorization: authorization },
+        // Без Accept 1С отвечает на отказ в XML.
+        headers: { Authorization: authorization, ...(schema ? {} : { Accept: "application/json" }) },
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
       // 1С уже отвечает — дальше время уходит на передачу. Молчащая база по-прежнему отваливается по timeoutMs.

@@ -96,6 +96,7 @@ import { registerWriteTools } from "../tools/write.js";
 import { registerAuditTools } from "../tools/audit.js";
 import { registerFreshnessTools } from "../tools/freshness.js";
 import {
+  ERROR_KIND_META,
   READ_HINTS,
   WRITE_HINTS,
   DESTRUCTIVE_HINTS,
@@ -181,16 +182,26 @@ function withAllowedOnlyNote(
   result: CallToolResult,
 ): CallToolResult {
   const data = result.structuredContent as Record<string, unknown> | undefined;
-  if (!name.startsWith("read.") || NO_ROWS.has(name) || result.isError || !data) return result;
-  const names =
-    name === "read.system.data_freshness" && typeof args["database"] !== "string"
-      ? ctx.databases().map((d) => d.name)
-      : [typeof args["database"] === "string" ? args["database"] : undefined];
+  if (!name.startsWith("read.") || NO_ROWS.has(name)) return result;
+  const wanted = typeof args["database"] === "string" ? args["database"].toLowerCase() : undefined;
+  // Неизвестную базу назвал в отказе сам инструмент: здесь её просто нет в списке.
+  const bases = ctx
+    .databases()
+    .filter((d) => (wanted ? d.name === wanted : d.isDefault || name === "read.system.data_freshness"));
   const notes = new Set(
-    names.map((n) => ctx.db(n).cfg).flatMap((cfg) => (cfg.allowedOnly ? [allowedOnlyNote(cfg)] : [])),
+    bases.map((d) => ctx.db(d.name).cfg).flatMap((cfg) => (cfg.allowedOnly ? [allowedOnlyNote(cfg)] : [])),
   );
-  return notes.size ? addNote(result, data, [...notes].join(" ")) : result;
+  if (!notes.size) return result;
+  const note = [...notes].join(" ");
+  // «Организация не найдена» у ограниченного пользователя может значить «закрыта». Сбой сети или прав говорит сам за себя.
+  if (result.isError)
+    return ABOUT_ROWS.has(String(result._meta?.[ERROR_KIND_META]))
+      ? { ...result, content: [...result.content, { type: "text", text: note }] }
+      : result;
+  // Признак — программе (бот по нему решает, годится ли итог), заметка — человеку и модели.
+  return data ? addNote(result, { ...data, allowedOnly: true }, note) : result;
 }
+const ABOUT_ROWS = new Set(["refused", "input", "not_found"]);
 /** Ответ — о базе и её схеме, а не о записях. */
 const NO_ROWS = new Set([
   "read.system.list_databases",

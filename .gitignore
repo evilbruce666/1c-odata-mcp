@@ -9,3 +9,6 @@ coverage/
 *.mcpb
 scripts/bench/out/
 __pycache__/
+
+# Ссылка на зависимости в рабочей копии: шаблон с косой чертой ловит только папку.
+node_modules
