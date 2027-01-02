@@ -29,6 +29,10 @@ const SERIES = g("f", 1);
 const EMPTY = "00000000-0000-0000-0000-000000000000";
 
 const TABLES: Record<string, Record<string, unknown>[]> = {
+  Document_ПересчетТоваров: [
+    { Ref_Key: g("9", 9), Склад_Key: WH_A },
+    { Ref_Key: g("9", 8), Склад_Key: WH_B },
+  ],
   Catalog_Склады: [
     { Ref_Key: WH_A, Description: "Основной", Code: "1" },
     { Ref_Key: WH_B, Description: "Брак", Code: "2" },
@@ -465,6 +469,19 @@ describe("складские документы в Управлении торг
       СтатьяДоходов_Key: INCOME,
       ПересчетТоваров_Key: g("9", 9),
     });
+  });
+
+  it.each([S, W])("%s: пересчёт другого склада — отказ", async (tool) => {
+    const s = setup();
+    const r = await s.call(tool, {
+      organization: "ТЕСТ",
+      warehouse: "Основной",
+      ...(tool === S ? { priceKind: PRICE_KIND, incomeItem: "1" } : { expenseItem: "Списание брака" }),
+      inventoryRef: g("9", 8),
+      lines: [line(1, { price: 2 })],
+    });
+    expect(r.isError, r.text).toBe(true);
+    expect(r.text).toContain("другого склада");
   });
 
   it("списание: без статьи расходов — отказ; статья — составное поле с типом; цены нет", async () => {

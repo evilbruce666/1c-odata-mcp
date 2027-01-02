@@ -104,3 +104,59 @@ describe("создание: ответ 1С потерян, а сверка по 
     },
   );
 });
+
+it("write.operation.status: ответ не тем объектом — не «найдено»; потом 404 — «нет», запись создаётся один раз", async () => {
+  const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_RETRIES: "0" });
+  const inner = globalThis.fetch;
+  let answer: Response | undefined;
+  let posts = 0;
+  vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      posts += 1;
+      if (posts === 1) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      return inner(url, init);
+    }
+    return posts === 1 && /\(guid'/.test(decodeURIComponent(String(url)))
+      ? answer!.clone()
+      : inner(url, init);
+  });
+  const TOOL = "write.counterparty.create_counterparty";
+  const preview = await callServer(fake.ctx, TOOL, { name: "Ромашка" });
+  const operationId = preview.structuredContent?.["operationId"];
+  const confirm = { name: "Ромашка", confirm: true, operationId };
+  answer = new Response("{}", { status: 404 });
+  expect((await callServer(fake.ctx, TOOL, confirm)).isError).toBe(true);
+  for (const body of ["{}", '{"error":"upstream"}', `{"Ref_Key":"${id}"}`]) {
+    answer = new Response(body, { status: 200 });
+    const status = await callServer(fake.ctx, "write.operation.status", { operationId });
+    expect(status.isError, text(status)).toBe(true);
+    expect(text(status)).toContain("Новый предпросмотр не делайте");
+  }
+  answer = new Response(
+    JSON.stringify({ "odata.error": { code: "9", message: { value: "Экземпляр сущности не найден" } } }),
+    {
+      status: 404,
+    },
+  );
+  const absent = await callServer(fake.ctx, "write.operation.status", { operationId });
+  expect(absent.structuredContent).toMatchObject({ status: "not_found", retrySafe: true });
+  expect((await callServer(fake.ctx, TOOL, confirm)).structuredContent).toMatchObject({ created: true });
+  expect(posts).toBe(2);
+});
+
+it("создание: ответ 200 без назначенной ссылки — исход неизвестен, а не «создано»", async () => {
+  const fake = fake1C({ READ_ONLY: "false", ODATA_WRITABLE: "true", ODATA_RETRIES: "0" });
+  const inner = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) =>
+    init?.method === "POST" ? new Response("{}", { status: 200 }) : inner(url, init),
+  );
+  const TOOL = "write.counterparty.create_counterparty";
+  const preview = await callServer(fake.ctx, TOOL, { name: "Ромашка" });
+  const r = await callServer(fake.ctx, TOOL, {
+    name: "Ромашка",
+    confirm: true,
+    operationId: preview.structuredContent?.["operationId"],
+  });
+  expect(r.isError, text(r)).toBe(true);
+  expect(text(r)).toMatch(/неизвестен/);
+});

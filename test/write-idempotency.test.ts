@@ -383,7 +383,6 @@ describe("write.operation.status по назначенному Ref_Key", () => {
   const status = async (exists: boolean, ageMs: number, markNotApplied?: boolean) => {
     const reconcileOperation = vi.fn(async () => undefined);
     const markOperationNotApplied = vi.fn(async () => undefined);
-    const { ODataError } = await import("../src/odata/errors.js");
     const connection = {
       cfg: { name: "default" },
       client: {
@@ -393,10 +392,7 @@ describe("write.operation.status по назначенному Ref_Key", () => {
           refKey,
           updatedAt: new Date(Date.now() - ageMs).toISOString(),
         }),
-        getEntity: async () => {
-          if (exists) return { Ref_Key: refKey };
-          throw new ODataError({ kind: "not_found", message: "нет" });
-        },
+        findCreated: async () => (exists ? { Ref_Key: refKey } : undefined),
         reconcileOperation,
         markOperationNotApplied,
         isOperationLive: () => false,

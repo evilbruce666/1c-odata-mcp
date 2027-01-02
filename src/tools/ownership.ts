@@ -182,3 +182,28 @@ export async function checkBasis(
   if (foreign) stop(`Документ-основание ${param} — ${foreign[1]}: укажите основание этого документа.`);
   return [];
 }
+
+/**
+ * Пересчёт-основание оприходования и списания УТ — того же склада: организации у пересчёта нет. На копии рабочей УТ 11.5
+ * (02.01.2027) склад совпадал у всех 1170 таких документов.
+ */
+export async function checkRecount(
+  conn: Connection,
+  set: string,
+  basis: string,
+  warehouse: string,
+  param: string,
+): Promise<string[]> {
+  if (!(await conn.available()).has(set))
+    return [`Основание ${param} не проверено: документ не опубликован в OData.`];
+  let doc: ODataEntity;
+  try {
+    doc = await readCard(conn, set, basis, ["Склад_Key"]);
+  } catch (e) {
+    if (!(e instanceof ODataError && e.kind === "auth")) throw e;
+    return [`Основание ${param} не проверено: нет доступа к документу.`];
+  }
+  if (differs(doc["Склад_Key"], warehouse))
+    stop(`Документ-основание ${param} — другого склада: укажите пересчёт этого склада.`);
+  return [];
+}

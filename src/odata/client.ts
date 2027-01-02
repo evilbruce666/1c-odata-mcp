@@ -295,9 +295,15 @@ export class ODataClient {
   async create<T extends ODataEntity = ODataEntity>(entitySet: string, payload: object): Promise<T> {
     // Гард — до резервирования в журнале: в режиме только-чтение операция не должна оставлять следов.
     this.assertWritable("POST");
-    const send = async (body: object) => {
+    const send = async (body: object, refKey?: string) => {
       const created = await this.request<T>(`${entitySet}?$format=json`, "POST", body);
-      if (!created || typeof created !== "object" || Array.isArray(created)) {
+      if (
+        !created ||
+        typeof created !== "object" ||
+        Array.isArray(created) ||
+        // Ссылку назначили мы: ответ без неё — не объект 1С, а чужой JSON, и «создано» он не доказывает.
+        (refKey && !isObject(created, refKey))
+      ) {
         throw new ODataError({
           kind: "unknown",
           message: "1С ответила на создание без объекта; результат записи нужно сверить вручную.",
@@ -318,9 +324,9 @@ export class ODataClient {
         entitySet,
         payload as Record<string, unknown>,
         requestHash,
-        () => send(body),
+        () => send(body, refKey),
         undefined,
-        refKey ? () => this.findByRef<T>(entitySet, refKey) : undefined,
+        refKey ? () => this.findCreated<T>(entitySet, refKey) : undefined,
       );
     }
     return send(payload);
@@ -330,11 +336,14 @@ export class ODataClient {
    * Объект по назначенной ссылке; undefined — 1С ответила «не найден». Ответ без этого объекта (пустой, чужой JSON) не
    * говорит ни «записан», ни «не записан». Прочие сбои чтения — ошибкой.
    */
-  private async findByRef<T extends ODataEntity>(entitySet: string, ref: string): Promise<T | undefined> {
+  async findCreated<T extends ODataEntity = ODataEntity>(
+    entitySet: string,
+    ref: string,
+  ): Promise<T | undefined> {
     const path = `${entitySet}(guid'${ref}')?$format=json`;
     try {
       const found = await this.getEntity<T>(path);
-      if (typeof found["Ref_Key"] === "string") return found;
+      if (isObject(found, ref)) return found;
       throw notOData(this.url(path), "нет объекта");
     } catch (error) {
       if (!(error instanceof ODataError)) throw error;
@@ -463,7 +472,7 @@ export class ODataClient {
       );
     if (entry && isRetryableCreate(entry) && entry.requestHash === requestHash) {
       if (this.writeJournal.isLive(operationId)) throw inProgressError(operationId);
-      const found = await this.findByRef(entry.entitySet, entry.refKey);
+      const found = await this.findCreated(entry.entitySet, entry.refKey);
       if (!found) return undefined; // объекта нет — инструмент соберёт запись, журнал повторит POST с той же ссылкой
       await this.writeJournal.reconcile(operationId, found);
       const result: Record<string, string> = {};
@@ -599,6 +608,10 @@ function parseBody<T>(text: string, contentType: string | null, url: string, met
     });
   }
 }
+
+/** Ответ — объект именно с этой ссылкой. */
+const isObject = (entity: object, ref: string): boolean =>
+  String((entity as Record<string, unknown>)["Ref_Key"]).toLowerCase() === ref.toLowerCase();
 
 /**
  * Чтение: 200 с пустым телом, null или чужим JSON (так отвечает сбойный промежуточный сервер). Это не «данных нет»:

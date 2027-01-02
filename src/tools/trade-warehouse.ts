@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { checkRecount } from "./ownership.js";
 import { round2 } from "../odata/money.js";
 import type { Connection } from "../context.js";
 import type { ODataEntity } from "../types/odata.js";
@@ -442,6 +443,15 @@ export async function createTradeSurplus(
   };
   const notes = [
     ...(department.note ? [department.note] : []),
+    ...(input.inventoryRef
+      ? await checkRecount(
+          conn,
+          STOCK_DOCS.inventory,
+          refGuid(input.inventoryRef),
+          input.warehouse,
+          "inventoryRef",
+        )
+      : []),
     ...(await stockLineNotes(conn, "surplus", input.lines, SERIES_IN_1C)),
   ];
   return createCore(conn, STOCK_DOCS.surplus, payload, confirm, notes, (created) =>
@@ -488,6 +498,16 @@ export async function createTradeWriteoff(
     notes.push("Цена в списании Управления торговлей не указывается: 1С списывает по себестоимости.");
   const department = await departmentOf(conn, input.department);
   if (department.note) notes.unshift(department.note);
+  if (input.inventoryRef)
+    notes.push(
+      ...(await checkRecount(
+        conn,
+        STOCK_DOCS.inventory,
+        refGuid(input.inventoryRef),
+        input.warehouse,
+        "inventoryRef",
+      )),
+    );
   const built = stockRows("writeoff", input.lines);
   const payload = {
     Date: await docDate(conn, input.date),

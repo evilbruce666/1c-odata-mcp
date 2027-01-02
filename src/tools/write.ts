@@ -2564,17 +2564,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         }
         // Создание с назначенным Ref_Key — сверка простым GET по ссылке (справочники тоже).
         if (entry.refKey) {
-          let exists: boolean;
-          try {
-            await conn.client.getEntity(
-              `${entry.entitySet}(guid'${entry.refKey}')?$format=json&$select=Ref_Key`,
-            );
-            exists = true;
-          } catch (e) {
-            if (!(e instanceof ODataError && e.kind === "not_found")) throw e;
-            exists = false;
-          }
-          if (exists) {
+          if (await conn.client.findCreated(entry.entitySet, entry.refKey)) {
             await conn.client.reconcileOperation(operationId, { Ref_Key: entry.refKey });
             return ok({
               ...common,
