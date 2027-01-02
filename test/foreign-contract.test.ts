@@ -253,3 +253,62 @@ describe("договор сверяется и там, где счёт расч�
     },
   );
 });
+
+describe("копия денежного документа: стороны не меняются", () => {
+  const WRITEOFF = "Document_СписаниеСРасчетногоСчета";
+  const source = {
+    Ref_Key: DOC,
+    Posted: true,
+    ВидОперации: "ОплатаПоставщику",
+    Организация_Key: SNAPSHOT_REF,
+    Контрагент: SNAPSHOT_REF,
+    Контрагент_Type: "StandardODATA.Catalog_Контрагенты",
+    ДоговорКонтрагента_Key: CONTRACT,
+    СуммаДокумента: 100,
+    РасшифровкаПлатежа: [{ LineNumber: "1", ДоговорКонтрагента_Key: CONTRACT, СуммаПлатежа: 100 }],
+  };
+  const copy = async (entitySet: string, doc: Record<string, unknown>, fields: Record<string, unknown>) => {
+    const fake = fake1C({ READ_ONLY: "true" }, { data: (q) => (q.base === entitySet ? [doc] : undefined) });
+    const r = await callServer(fake.ctx, "write.document.copy_document", { entitySet, ref: DOC, fields });
+    return { error: !!r.isError, text: (r.content ?? []).map((c) => c.text).join("\n") };
+  };
+
+  it.each([
+    [WRITEOFF, source, { Контрагент: OTHER, ДоговорКонтрагента_Key: g(11) }],
+    [WRITEOFF, source, { Контрагент: OTHER }],
+    [WRITEOFF, source, { ДоговорКонтрагента_Key: null }],
+    [WRITEOFF, source, { Организация_Key: BRANCH }],
+    ["Document_ПоступлениеНаРасчетныйСчет", source, { ДоговорКонтрагента_Key: g(11) }],
+    [
+      "Document_РасходныйКассовыйОрдер",
+      { Ref_Key: DOC, ВидОперации: "ПрочийРасход", СубконтоДт1: SNAPSHOT_REF, СубконтоДт2: CONTRACT },
+      { СубконтоДт1: OTHER },
+    ],
+    [
+      "Document_ПлатежноеПоручение",
+      { Ref_Key: DOC, Контрагент: SNAPSHOT_REF, СчетКонтрагента_Key: g(13) },
+      { Контрагент: OTHER },
+    ],
+  ])("%s: %#", async (entitySet, doc, fields) => {
+    const r = await copy(entitySet, doc, fields);
+    expect(r.error, r.text).toBe(true);
+    expect(r.text).toContain("Создайте новый документ");
+  });
+
+  it("сумма, комментарий и те же стороны — копия создаётся", async () => {
+    for (const fields of [
+      { Комментарий: "x" },
+      { СуммаДокумента: 200 },
+      { Контрагент: `{${SNAPSHOT_REF.toUpperCase()}}`, ДоговорКонтрагента_Key: CONTRACT },
+    ]) {
+      const r = await copy(WRITEOFF, source, fields);
+      expect(r.error, r.text).toBe(false);
+    }
+  });
+});
+
+it("справочник договоров не опубликован: заметка и у документа со счетами расчётов", async () => {
+  const r = await bp({}, { hidden: ["Catalog_ДоговорыКонтрагентов"] })("write.sales.create_shipment", head);
+  expect(r.error, r.text).toBe(false);
+  expect(r.text).toContain("справочник договоров не опубликован");
+});

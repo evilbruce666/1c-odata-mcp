@@ -1743,6 +1743,31 @@ async function strictSettlementDefaults(
   };
 }
 
+/**
+ * Копия денежного документа со сменой сторон: договор и контрагент живут ещё и в «Расшифровке платежа», субконто и счёте
+ * получателя, а 1С берёт их оттуда — копия осталась бы на прежнем договоре. Текст отказа или undefined.
+ */
+function moneyCopyRefusal(
+  entitySet: string,
+  source: Record<string, unknown>,
+  fields: Record<string, unknown> | undefined,
+): string | undefined {
+  if (
+    !MONEY_DOCUMENTS.has(entitySet) &&
+    !(WRITE_DOCUMENTS.paymentOrder as readonly string[]).includes(entitySet)
+  )
+    return undefined;
+  const changed = Object.keys(fields ?? {}).filter(
+    (k) => MONEY_PARTY_FIELDS.test(k) && plainRef(fields![k]) !== plainRef(source[k]),
+  );
+  return changed.length
+    ? `Копия не создана: ${changed.join(", ")} при копировании денежного документа не меняются — в строках и субконто ` +
+        "остался бы прежний договор. Создайте новый документ: create_payment, create_bank_writeoff, create_cash_receipt, " +
+        "create_cash_payment или create_payout_order. Дату и назначение в копии менять можно. Ничего не записано."
+    : undefined;
+}
+const MONEY_PARTY_FIELDS = /^(Контрагент(_Key)?|ДоговорКонтрагента_Key|Организация_Key|Субконто(Дт|Кт)?\d)$/;
+
 /** Чей договор сверять; по умолчанию — поля шапки, у прочих кассовых операций договор — субконто счёта. */
 interface ContractParties {
   contract?: unknown;
@@ -1755,6 +1780,8 @@ const headerParties = (payload: Record<string, unknown>): ContractParties => ({
   counterparty: payload["Контрагент_Key"] ?? payload["Контрагент"],
   organization: payload["Организация_Key"],
 });
+
+const CONTRACTS_HIDDEN = "Владелец договора не проверен: справочник договоров не опубликован в OData.";
 
 /** Ссылка для сравнения: без скобок, пробелов и регистра; пустая — undefined. */
 const plainRef = (v: unknown): string | undefined => {
@@ -1771,7 +1798,7 @@ async function refuseForeignContract(
   parties: ContractParties,
   contract: ODataEntity | undefined,
 ): Promise<string[]> {
-  if (!contract) return [];
+  if (!contract) return [CONTRACTS_HIDDEN];
   const differs = (a: unknown, b: unknown) => {
     const [x, y] = [plainRef(a), plainRef(b)];
     return x !== undefined && y !== undefined && x !== y;
@@ -1787,7 +1814,7 @@ async function refuseForeignContract(
   )
     return ["Договор заключён с головной организацией, документ — на её подразделение."];
   throw new InputError(
-    "Договор — другой организации: укажите её в organization или возьмите другой договор. Ничего не записано.",
+    "Договор — другой организации: возьмите договор организации документа или смените организацию документа. Ничего не записано.",
   );
 }
 
@@ -1814,7 +1841,7 @@ async function checkContract(conn: Connection, parties: ContractParties): Promis
   const ref = plainRef(parties.contract);
   if (!ref) return [];
   const set = resolveEntity(CATALOGS.contracts, await conn.available());
-  if (!set) return ["Владелец договора не проверен: справочник договоров не опубликован в OData."];
+  if (!set) return [CONTRACTS_HIDDEN];
   let contract: ODataEntity;
   try {
     contract = await conn.client.getEntity<ODataEntity>(
@@ -5927,7 +5954,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         "Копия создаётся НЕПРОВЕДЁННОЙ, с новым номером (1С нумерует сама) и датой (по умолчанию — момент предпросмотра). " +
         "Правки: date — дата; fields — реквизиты шапки техническими именами (как в update_entity); " +
         "lines — правки строк по номеру (напр. количество и содержание). Сумма документа " +
-        "пересчитывается по строкам, если не задана явно в fields. Счета расчётов — как в исходном документе; если в fields сменён договор — по настройке нового договора. Posted, DeletionMark, Ref_Key и DataVersion в fields не задаются: копия всегда непроведённая, со своей ссылкой. По умолчанию dry-run; запись — при confirm=true.",
+        "пересчитывается по строкам, если не задана явно в fields. Счета расчётов — как в исходном документе; если в fields сменён договор — по настройке нового договора. В банковских и кассовых документах Бухгалтерии контрагент, договор и организация в копии не меняются — создайте новый документ. Posted, DeletionMark, Ref_Key и DataVersion в fields не задаются: копия всегда непроведённая, со своей ссылкой. По умолчанию dry-run; запись — при confirm=true.",
       inputSchema: z.object({
         database: databaseField,
         entitySet: z.string().describe("Имя документа, напр. Document_СчетНаОплатуПокупателю"),
@@ -5999,6 +6026,8 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
           );
         const guid = ref.replace(/[{}']/g, "");
         const source = await conn.client.getEntity(`${entitySet}(guid'${guid}')${buildQuery({})}`);
+        const moneyCopy = moneyCopyRefusal(entitySet, source, fields);
+        if (moneyCopy) return fail(moneyCopy);
         const payload = stripForCopy(source);
         payload["Date"] = await docDate(conn, date);
         payload["Posted"] = false;
@@ -6061,7 +6090,7 @@ export function registerWriteTools(server: McpServer, ctx: ServerContext): void 
         const has = (k: string) => !!fields && Object.hasOwn(fields, k);
         const contractChanged =
           has("ДоговорКонтрагента_Key") &&
-          fields?.["ДоговорКонтрагента_Key"] !== source["ДоговорКонтрагента_Key"];
+          plainRef(fields?.["ДоговорКонтрагента_Key"]) !== plainRef(source["ДоговорКонтрагента_Key"]);
         const keepSettlement = !contractChanged || has(SETTLE_FIELD) || has(ADVANCE_FIELD);
         return createOrPreview(
           conn,
