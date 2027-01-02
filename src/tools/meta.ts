@@ -80,7 +80,7 @@ export function registerMetaTools(server: McpServer, ctx: ServerContext): void {
     ({ database }) =>
       guard("read.system.health_check", async () => {
         const conn = ctx.db(database);
-        const meta = await conn.client.refreshMetadata();
+        const meta = await conn.client.checkAccess();
         const journal = await conn.client.journalSummary();
         // Сбой справочника организаций не делает базу недоступной: проверка соединения уже прошла.
         const organizations = await listOrganizations(conn).catch((e: unknown) => {

@@ -104,12 +104,24 @@ export class ODataClient {
     return untilCallAborted(this.loadSchema());
   }
 
+  /** Перечитывает схему и убеждается, что 1С пускает именно этот логин: описание мог скачать другой. */
+  async checkAccess(): Promise<MetadataMap> {
+    const meta = await this.refreshMetadata();
+    if (this.schema.loadedBy !== this) await this.getText("?$format=json");
+    return meta;
+  }
+
   /**
    * Схему ждут и другие вызовы: отмена начавшего загрузку прерывает только его ожидание. При сбое остаётся прежняя
    * схема и предупреждение в журнале. Загрузку под другим логином ждём, а если она сорвалась (его пароль не подошёл) —
-   * загружаем под своим.
+   * загружаем под своим. Пароль находим до загрузки: окно или команду одного логина остальные ждать не должны.
    */
   private loadSchema(): Promise<MetadataMap> {
+    if (this.authHeader || this.schema.loading?.owner === this) return this.sharedSchema();
+    return detachedFromCall(() => this.authorization()).then(() => this.sharedSchema());
+  }
+
+  private sharedSchema(): Promise<MetadataMap> {
     const { schema } = this;
     if (schema.loading)
       return schema.loading.owner === this
@@ -119,6 +131,7 @@ export class ODataClient {
       .then(
         (meta) => {
           schema.meta = meta;
+          schema.loadedBy = this;
           schema.loadedAt = Date.now();
           schema.staleAt = Date.now() + METADATA_TTL_MS;
           return meta;

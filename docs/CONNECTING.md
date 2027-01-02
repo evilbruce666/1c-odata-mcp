@@ -460,7 +460,7 @@ services:
       ODATA_DB_BUH_PASSWORD_COMMAND: cat /run/secrets/onec_buh
     secrets: [onec_sklad, onec_buh]
 secrets:
-  onec_sklad: { file: ./secrets/onec_sklad }   # chmod 600, вне git
+  onec_sklad: { file: ./secrets/onec_sklad }   # вне git; читать файл должен пользователь контейнера
   onec_buh: { file: ./secrets/onec_buh }
 ```
 
@@ -523,8 +523,8 @@ secrets:
 
 **Чего нельзя:**
 
-- **Подключать веб-чаты и открывать сервер в интернет.** Здесь один статический токен, без OAuth и без
-  разделения пользователей.
+- **Подключать веб-чаты и открывать сервер в интернет.** Здесь статические токены, без OAuth: кто знает
+  токен, тот и пользователь.
 
 ```bash
 MCP_TRANSPORT=http

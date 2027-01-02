@@ -7,6 +7,8 @@ import type { MetadataMap } from "../types/odata.js";
 export class SchemaCache {
   /** Прочитанная схема: остаётся в работе, пока не скачана новая. */
   meta: MetadataMap | undefined;
+  /** Чей логин скачал схему: остальным она не доказывает, что их пароль подошёл. */
+  loadedBy: object | undefined;
   /** Загрузка, которая идёт сейчас, и кто её ведёт: сбой у чужого логина — не повод отказывать своему. */
   loading: { owner: object; promise: Promise<MetadataMap> } | undefined;
   /** С какого момента схема считается устаревшей. */

@@ -31,7 +31,7 @@ const realFetch = globalThis.fetch;
 afterEach(() => vi.unstubAllGlobals());
 
 /** 1С помнит, кто и за чем пришёл; refuse — логины, которым отказано во входе. */
-function onec(refuse: string[] = []) {
+function onec(refuse: string[] = [], delayMs = 5) {
   const calls: Array<{ user: string; path: string }> = [];
   vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
@@ -39,7 +39,7 @@ function onec(refuse: string[] = []) {
     const header = (init!.headers as Record<string, string>)["Authorization"]!;
     const user = Buffer.from(header.slice(6), "base64").toString().split(":")[0]!;
     calls.push({ user, path: url.slice(URL_1C.length).split("?")[0]! });
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, delayMs));
     if (refuse.includes(user)) return new Response("", { status: 401 });
     if (url.endsWith("$metadata"))
       return new Response(SCHEMA, { headers: { "Content-Type": "application/xml" } });
@@ -190,6 +190,63 @@ describe("описание базы — одно на все логины к н�
     expect(bad.status).toBe("rejected");
     expect(good.status).toBe("fulfilled");
     expect(calls.map((c) => c.user)).toEqual(["sklad", "buh"]);
+  });
+
+  it("health_check не отвечает «ok» логину с неверным паролем, даже если описание скачал другой", async () => {
+    const calls = onec(["sklad"], 200);
+    await withServer(TWO, async (port) => {
+      const [sklad, buh] = await Promise.all([TOKEN.sklad, TOKEN.buh].map((t) => connect(port, t)));
+      const check = (c: Client) => c.callTool({ name: "read.system.health_check", arguments: {} });
+      const good = check(buh!);
+      await vi.waitFor(() => expect(calls.map((c) => c.path)).toContain("$metadata"), { interval: 1 });
+      const [ok, bad] = await Promise.all([good, check(sklad!)]);
+      expect(calls.filter((c) => c.path === "$metadata")).toHaveLength(1);
+      expect(ok.isError ?? false).toBe(false);
+      expect(bad.isError, JSON.stringify(bad).slice(0, 300)).toBe(true);
+      await Promise.all([sklad!.close(), buh!.close()]);
+    });
+  });
+
+  it("чужая загрузка описания: логин проверяется отдельно, свой — без лишнего запроса", async () => {
+    const calls = onec(["sklad"]);
+    const ctx = context();
+    const [buh, sklad] = await Promise.allSettled([
+      ctx.db("buh").client.checkAccess(),
+      ctx.db("sklad").client.checkAccess(),
+    ]);
+    expect(buh.status).toBe("fulfilled");
+    expect(sklad).toMatchObject({ status: "rejected", reason: { kind: "auth" } });
+    expect(calls).toEqual([
+      { user: "buh", path: "$metadata" },
+      { user: "sklad", path: "" },
+    ]);
+  });
+
+  it("логин, который ждёт свой пароль, не держит остальных", async () => {
+    onec();
+    const env = { ...TWO, ODATA_DB_SKLAD_PASSWORD: "", ODATA_DB_SKLAD_PASSWORD_COMMAND: "secret" };
+    let give!: () => void;
+    const typed = new Promise<void>((r) => (give = r));
+    const run = async () => (await typed, { code: 0, stdout: "p\n" });
+    const ctx = new ServerContext(parseConfig(env), { run } as never);
+    const sklad = ctx.db("sklad").getMetadata();
+    const first = await Promise.race([
+      ctx
+        .db("buh")
+        .getMetadata()
+        .then(() => "buh"),
+      new Promise((r) => setTimeout(() => r("ждёт чужой пароль"), 1000)),
+    ]);
+    expect(first).toBe("buh");
+    give();
+    expect((await sklad).entities.size).toBe(1);
+  });
+
+  it("предупреждения о настройках держателю токена логина не видны: в них имена чужих баз", () => {
+    const cfg = parseConfig(TWO);
+    const ctx = new ServerContext({ ...cfg, warnings: ["ODATA_DB_BUH_…"] });
+    expect(ctx.configWarnings).toHaveLength(1);
+    expect(ctx.only("sklad").configWarnings).toEqual([]);
   });
 
   it("описание общее, данные и кэш — нет: каждый логин читает справочники сам", async () => {
