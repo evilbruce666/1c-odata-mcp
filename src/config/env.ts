@@ -384,6 +384,18 @@ export function unencryptedDatabases(connections: readonly ConnectionConfig[]): 
     .map((c) => c.name);
 }
 
+const PER_DB = /^ODATA_DB_(.+)_(USERNAME|PASSWORD|PASSWORD_COMMAND|WRITABLE|ALLOWED_ONLY|HTTP_TOKEN)$/;
+
+/** Переменные базы, у которой нет адреса: обычно опечатка в имени. Значение не называем — там бывает пароль. */
+function orphanSettings(env: Env): string[] {
+  return Object.entries(env).flatMap(([k, v]) => {
+    const tag = PER_DB.exec(k)?.[1];
+    return tag && nonblank(v) && !nonblank(env[`ODATA_DB_${tag}_BASE_URL`])
+      ? [`${k} не действует: нет ODATA_DB_${tag}_BASE_URL. Проверьте имя базы.`]
+      : [];
+  });
+}
+
 /** Настройки, которые раньше подменялись молча: опечатка в имени базы, переменная без действия, «True» вместо true. */
 function settingWarnings(env: Env, connections: readonly ConnectionConfig[]): string[] {
   const names = connections.map((c) => c.name).sort();
@@ -408,6 +420,10 @@ function settingWarnings(env: Env, connections: readonly ConnectionConfig[]): st
       .map(([k, v]) => `${k}=${v}: ожидается true или false — режим «только разрешённые записи» выключен.`),
     ...(indexed && nonblank(env.ODATA_ALLOWED_ONLY)
       ? ["ODATA_ALLOWED_ONLY не действует: базы заданы поимённо, нужна ODATA_DB_<ИМЯ>_ALLOWED_ONLY."]
+      : []),
+    ...orphanSettings(env),
+    ...(env.MCP_TRANSPORT !== "http" && connections.some((c) => c.httpToken)
+      ? ["ODATA_DB_<ИМЯ>_HTTP_TOKEN действует только при MCP_TRANSPORT=http: сейчас видны все базы."]
       : []),
   ];
 }

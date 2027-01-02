@@ -53,6 +53,9 @@ export class ODataClient {
   /** Прекращает загрузку схемы, когда приложение закрылось. */
   private readonly closing = new AbortController();
   private recheck: Promise<boolean> | undefined;
+  /** Когда этот логин перечитывал схему перед отказом: сбой одного не запрещает повтор другому. */
+  private recheckedAt = 0;
+  private staleRetryAt = 0;
   private journal: WriteOperationJournal | undefined;
   /** Необязательный предел одновременных HTTP этого подключения (#57); 0 — без предела. */
   readonly limiter: RequestLimiter;
@@ -95,7 +98,10 @@ export class ODataClient {
     const { meta } = this.schema;
     if (!meta) return this.refreshMetadata();
     // Устаревшая схема: ответ не ждёт обновления.
-    if (Date.now() >= this.schema.staleAt && !this.schema.loading) this.loadSchema().catch(() => undefined);
+    const now = Date.now();
+    if (now >= Math.max(this.schema.staleAt, this.staleRetryAt) && !this.schema.loading)
+      // Сбой до загрузки (команда пароля) общую схему не трогает: повтор откладывается только у этого логина.
+      this.loadSchema().catch(() => (this.staleRetryAt = Date.now() + METADATA_RETRY_MS));
     return untilCallAborted(Promise.resolve(meta));
   }
 
@@ -126,7 +132,11 @@ export class ODataClient {
     if (schema.loading)
       return schema.loading.owner === this
         ? schema.loading.promise
-        : schema.loading.promise.catch(() => this.loadSchema());
+        : schema.loading.promise.catch((e: unknown) => {
+            // 1С не отвечает или сломалась — ответ будет тот же, а ждать его по очереди каждому логину незачем.
+            if (e instanceof ODataError && ["timeout", "network", "server"].includes(e.kind)) throw e;
+            return this.loadSchema();
+          });
     const promise = detachedFromCall(() => loadMetadata(this))
       .then(
         (meta) => {
@@ -163,9 +173,12 @@ export class ODataClient {
    */
   refreshIfOlderThan(minAgeMs: number): Promise<boolean> {
     if (this.recheck) return untilCallAborted(this.recheck);
-    if (this.schema.loadedAt === undefined || Date.now() - this.schema.loadedAt < minAgeMs)
+    const { loadedAt, loading } = this.schema;
+    if (loadedAt === undefined) return Promise.resolve(false);
+    // Другой логин уже перечитывает схему — ждём его, а не отказываем по старой.
+    if (!loading && Date.now() - Math.max(loadedAt, this.recheckedAt) < minAgeMs)
       return Promise.resolve(false);
-    this.schema.loadedAt = Date.now();
+    this.recheckedAt = Date.now();
     this.recheck = this.loadSchema()
       .then(
         () => true,

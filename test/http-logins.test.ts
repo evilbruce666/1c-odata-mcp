@@ -150,6 +150,11 @@ describe("настройка токенов", () => {
     ],
     ["такой же, как общий", { ...TWO, MCP_HTTP_TOKEN: TOKEN.buh }, /совпадает с MCP_HTTP_TOKEN/],
     ["короткий", { ...HTTP, ...login("SKLAD", { HTTP_TOKEN: "123" }) }, /не короче 32/],
+    [
+      "опечатка в имени базы, общего токена нет",
+      { ...HTTP, ...login("SKLAD"), ODATA_DB_SKLD_HTTP_TOKEN: TOKEN.sklad },
+      /MCP_HTTP_TOKEN обязателен/,
+    ],
   ])("%s — отказ при старте, сам токен не назван", (_, env, message) => {
     expect(() => parseConfig(env)).toThrow(message);
     try {
@@ -157,6 +162,34 @@ describe("настройка токенов", () => {
     } catch (e) {
       for (const t of Object.values(TOKEN)) expect(String(e)).not.toContain(t);
     }
+  });
+});
+
+describe("настройка, которая не действует, названа при старте", () => {
+  const warnings = (env: Record<string, string>) => parseConfig(env).warnings.join("\n");
+
+  it("опечатка в имени базы — без значения: там бывает пароль", () => {
+    const text = warnings({
+      ...TWO,
+      MCP_HTTP_TOKEN: TOKEN.all,
+      ODATA_DB_SKLD_HTTP_TOKEN: "r".repeat(32),
+      ODATA_DB_SKLD_PASSWORD: "тайна",
+      ODATA_DB_SKLD_PASSWORD_COMMAND: "cat /тайна",
+    });
+    for (const k of ["HTTP_TOKEN", "PASSWORD", "PASSWORD_COMMAND"])
+      expect(text).toContain(`ODATA_DB_SKLD_${k} не действует: нет ODATA_DB_SKLD_BASE_URL`);
+    expect(text).not.toMatch(/тайна|rrrr/);
+  });
+
+  it("токен логина без HTTP", () => {
+    const { MCP_TRANSPORT: _http, ...stdio } = TWO;
+    expect(warnings(stdio)).toContain("действует только при MCP_TRANSPORT=http");
+  });
+
+  it("верная настройка и одиночная база с именем — предупреждений нет", () => {
+    expect(warnings(TWO)).toBe("");
+    const one = { ODATA_BASE_URL: URL_1C, ODATA_USERNAME: "u", ODATA_PASSWORD: "p" };
+    expect(warnings({ ...one, ODATA_DB_NAME: "ip", ODATA_DB_LABEL: "ИП" })).toBe("");
   });
 });
 

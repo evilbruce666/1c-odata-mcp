@@ -25,6 +25,16 @@ describe("семейство конфигурации", () => {
     expect(await familyOf(fake1C(ENV, { schema }).conn)).toBe(family);
   });
 
+  it("схема у логинов одной базы общая, настройка регистра — своя: ответ одного не становится ответом другого", async () => {
+    const { conn } = fake1C(ENV, { schema: "bp30" });
+    const other = Object.create(conn, {
+      cfg: { value: { ...conn.cfg, accounting: { register: "AccountingRegister_Другой" } } },
+    }) as typeof conn;
+    expect(await familyOf(conn)).toBe("accounting");
+    expect(await familyOf(other)).not.toBe("accounting");
+    expect(await familyOf(conn)).toBe("accounting");
+  });
+
   it("неполный «Состав OData» семейства не меняет, пока признаки есть", async () => {
     const part = (schema: "bp30" | "ut11", hidden: string[]) =>
       familyOf(fake1C(ENV, { schema, hidden }).conn);

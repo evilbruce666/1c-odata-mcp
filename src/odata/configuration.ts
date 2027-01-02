@@ -220,16 +220,19 @@ export const UNKNOWN_BASE_NOTE =
 /** Семейство конфигурации: как устроены документы и справочники базы. */
 export type Family = "accounting" | "trade" | "tradeAccounting" | "unf" | "unknown";
 
-const families = new WeakMap<object, Family>();
+const families = new WeakMap<object, Map<string, Family>>();
 
 /**
  * Семейство базы одним словом, для нового кода: один признак вместо сочетания предикатов выше. Считается один раз на
- * схему ($metadata). accounting — по положительному признаку: регистр бухгалтерии и документы Бухгалтерии 3.0, а не «всё,
+ * схему ($metadata) и регистр бухгалтерии: схема у логинов одной базы общая, а настройка регистра у каждого своя. accounting — по положительному признаку: регистр бухгалтерии и документы Бухгалтерии 3.0, а не «всё,
  * что не узнано»; незнакомая база — unknown.
  */
 export async function familyOf(conn: Connection): Promise<Family> {
   const { entities } = await conn.getMetadata();
-  let family = families.get(entities);
+  const register = accountingRegister(conn.cfg).join();
+  const known = families.get(entities) ?? new Map<string, Family>();
+  families.set(entities, known);
+  let family = known.get(register);
   if (!family) {
     if (await unfRetail(conn)) family = "unf";
     else if (await tradeWithAccounting(conn)) family = "tradeAccounting";
@@ -239,7 +242,7 @@ export async function familyOf(conn: Connection): Promise<Family> {
         !(await withoutAccounting(conn)) && ACCOUNTING_MARKERS.some((m) => entities.has(m))
           ? "accounting"
           : "unknown";
-    families.set(entities, family);
+    known.set(register, family);
   }
   return family;
 }

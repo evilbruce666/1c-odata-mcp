@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { METADATA_TTL_MS, ODataClient } from "../src/odata/client.js";
+import { SchemaCache } from "../src/odata/schema-cache.js";
 import { logger } from "../src/logger.js";
 import { withToolCall } from "../src/odata/call-context.js";
 
@@ -137,6 +138,90 @@ describe("описание базы загружается одно на все�
     await base.ok(1, "Catalog_Б");
     expect(await recheck).toBe(true);
     expect(names(await check)).toEqual(["Catalog_Б"]);
+  });
+
+  describe("два логина к одной базе", () => {
+    const pair = (o: { password?: string; run?: () => Promise<unknown> } = {}) => {
+      const schema = new SchemaCache();
+      const conn = (name: string, password = "p") =>
+        ({
+          name,
+          baseUrl: "http://localhost/odata/",
+          username: name,
+          password,
+          passwordCommand: "x",
+        }) as never;
+      const behavior = {
+        readOnly: true,
+        writeJournalDir: "/nonexistent",
+        retries: 0,
+        timeoutMs: 30_000,
+      } as never;
+      return [
+        new ODataClient(conn("a", o.password), behavior, { run: o.run } as never, schema),
+        new ODataClient(conn("b"), behavior, {}, schema),
+      ] as const;
+    };
+
+    it("1С сломалась: второй получает тот же ответ сразу, а не ждёт свою очередь", async () => {
+      const base = manual1C();
+      const [a, b] = pair();
+      const both = Promise.allSettled([a.getMetadata(), b.getMetadata()]);
+      await base.fail(0);
+      expect((await both).map((r) => r.status)).toEqual(["rejected", "rejected"]);
+      expect(base.requests()).toBe(1);
+    });
+
+    it("объект только что опубликован, схему перечитывает другой: ждём его", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const base = manual1C();
+      const [a, b] = pair();
+      const first = a.getMetadata();
+      await base.ok(0, "Catalog_А");
+      await first;
+      vi.setSystemTime(Date.now() + 120_000);
+      const both = Promise.all([a.refreshIfOlderThan(60_000), b.refreshIfOlderThan(60_000)]);
+      await base.ok(1, "Catalog_Б");
+      expect(await both).toEqual([true, true]);
+      expect(names(await b.getMetadata())).toEqual(["Catalog_Б"]);
+      expect(base.requests()).toBe(2);
+    });
+
+    it("перечитать не удалось: этот логин ждёт минуту, другой пробует сам", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const base = manual1C();
+      const [a, b] = pair();
+      const first = a.getMetadata();
+      await base.ok(0, "Catalog_А");
+      await first;
+      vi.setSystemTime(Date.now() + 120_000);
+      const failed = a.refreshIfOlderThan(60_000);
+      await base.fail(1);
+      expect(await failed).toBe(false);
+      expect(await a.refreshIfOlderThan(60_000)).toBe(false);
+      const second = b.refreshIfOlderThan(60_000);
+      await base.ok(2, "Catalog_Б");
+      expect(await second).toBe(true);
+    });
+
+    it("команда пароля не работает, схема устарела: команда запускается один раз, а не на каждый вызов", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const base = manual1C();
+      const run = vi.fn(async () => ({ code: 1, stdout: "" }));
+      const [a, b] = pair({ password: "", run });
+      const first = b.getMetadata();
+      await base.ok(0, "Catalog_А");
+      await first;
+      vi.setSystemTime(Date.now() + METADATA_TTL_MS + 1);
+      for (let i = 0; i < 5; i++) {
+        await a.getMetadata();
+        await settle();
+      }
+      expect(run).toHaveBeenCalledTimes(1);
+      void b.getMetadata();
+      await settle();
+      expect(base.requests(), "другой логин схему обновляет").toBe(2);
+    });
   });
 
   it("отмена начавшего загрузку не отменяет её остальным", async () => {

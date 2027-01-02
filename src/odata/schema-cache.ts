@@ -13,6 +13,6 @@ export class SchemaCache {
   loading: { owner: object; promise: Promise<MetadataMap> } | undefined;
   /** С какого момента схема считается устаревшей. */
   staleAt = 0;
-  /** Когда схему читали в последний раз (или пытались перечитать перед отказом). */
+  /** Когда схему прочитали в последний раз. */
   loadedAt: number | undefined;
 }
